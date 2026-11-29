@@ -148,7 +148,7 @@ export function selectFvgs(
   return fvgs
     .filter((f) => {
       if (f.status === "expired") return false;
-      if (hideFilled && f.status === "filled") return false;
+      if (hideFilled && (f.status === "filled" || f.high <= f.low)) return false;
       return true;
     })
     .sort((a, b) => {

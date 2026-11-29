@@ -161,4 +161,19 @@ describe("detectFvgs", () => {
     expect(atExpiry[0]?.status).toBe("expired");
     expect(atExpiry[0]?.expiredAt).toBe(candles[502]?.time);
   });
+
+  it("excludes zero-height wick-mitigated FVGs from selectFvgs when hideFilled is true", () => {
+    const candles = [
+      bar(0, 99, 100, 98, 99.5),
+      bar(1, 100, 108, 99.5, 107),
+      bar(2, 107, 110, 106, 109), // Bullish FVG [100, 106]
+      bar(3, 109, 110, 99, 102), // Wick pierces far edge 100, closes inside at 102 -> low===high===100
+    ];
+    const atr = [10, 10, 10, 10];
+    const fvgs = detectFvgs(candles, atr);
+    expect(fvgs[0]?.status).toBe("partially_mitigated");
+    expect(fvgs[0]?.low).toBe(100);
+    expect(fvgs[0]?.high).toBe(100);
+    expect(selectFvgs(fvgs, 102, true, 10)).toEqual([]);
+  });
 });
