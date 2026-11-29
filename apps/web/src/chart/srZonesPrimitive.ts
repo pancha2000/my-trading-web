@@ -177,7 +177,7 @@ export class SrZonesPrimitive implements ISeriesPrimitive {
         fillColor: hexToRgba(baseHex, 0.14),
         borderColor: hexToRgba(baseHex, 0.5),
         labelColor: hexToRgba(baseHex, 0.95),
-        label: `${prefix}${String(z.strength)}`,
+        label: `${prefix} x${String(z.strength)}`,
       });
     }
 

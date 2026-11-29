@@ -122,4 +122,65 @@ describe("detectSrZones", () => {
     expect(top2[0]?.strength).toBe(3);
     expect(top2[1]?.mid).toBeCloseTo(104.1, 1);
   });
+
+  it("merges overlapping and touching S/R zones causally with union bounds and summed strength", () => {
+    // Candles 0..17 have ATR=10 (tol=5, pad=1):
+    //   Z1 from 96 & 100 -> [95, 101] (mid=98, strength 2)
+    //   Z2 from 106 & 110 -> [105, 111] (mid=108, strength 2) -> Wait: use 104 & 108 -> [103, 109] (mid=106)
+    // Candles 18..27 have ATR=4 (tol=2, pad=0.4):
+    //   100.8 (dist to 98=2.8 > 2, dist to 106=5.2 > 2) -> pending
+    //   102.7 (dist to 106=3.3 > 2, dist to 100.8=1.9 <= 2) -> candidate [100.4, 103.1] overlaps BOTH Z1 & Z2!
+    const candles = flatCandles(28, 120, 2);
+    const atr = Array.from({ length: 28 }, (_, idx) => (idx < 18 ? 10 : 4));
+    const swings = [
+      majorLow(2, 96),
+      majorLow(8, 100),
+      majorLow(10, 104),
+      majorLow(14, 108),
+      majorLow(16, 100.8),
+      majorLow(20, 102.7),
+    ];
+
+    const zones = detectSrZones(candles, swings, atr, {
+      srLookbackCandles: 500,
+      srAtrTolerance: 0.5,
+    });
+
+    const active = zones.filter((z) => z.status === "active");
+    expect(active).toHaveLength(1);
+    expect(active[0]?.low).toBeCloseTo(95, 8);
+    expect(active[0]?.high).toBeCloseTo(109, 8);
+    expect(active[0]?.strength).toBe(6);
+    expect(active[0]?.formedAt).toBe(candles[22]?.time);
+
+    // Prior overlapping zones remain in history with status="merged"
+    const merged = zones.filter((z) => z.status === "merged");
+    expect(merged).toHaveLength(2);
+    expect(merged.every((z) => z.mergedAt === candles[22]?.time)).toBe(true);
+  });
+
+  it("merges zones whose edges touch exactly (z1.high === z2.low)", () => {
+    const candles = flatCandles(24, 120, 2);
+    // Z1 forms at idx 8 with ATR=5 (tol=2.5, pad=0.5) from 98 & 100 -> [97.5, 100.5] (mid=99)
+    // Z2 forms at idx 16 with ATR=2 (tol=1.0, pad=0.2) from 100.7 & 101.5 -> [100.5, 101.7]
+    // Notice |100.7 - 99| = 1.7 > tol 1.0 so it forms Z2, whose low 100.5 touches Z1.high 100.5!
+    const atr = Array.from({ length: 24 }, (_, idx) => (idx < 12 ? 5 : 2));
+    const swings = [
+      majorLow(2, 98),
+      majorLow(6, 100),
+      majorLow(10, 100.7),
+      majorLow(14, 101.5),
+    ];
+
+    const zones = detectSrZones(candles, swings, atr, {
+      srLookbackCandles: 500,
+      srAtrTolerance: 0.5,
+    });
+
+    const active = zones.filter((z) => z.status === "active");
+    expect(active).toHaveLength(1);
+    expect(active[0]?.low).toBeCloseTo(97.5, 8);
+    expect(active[0]?.high).toBeCloseTo(101.7, 8);
+    expect(active[0]?.strength).toBe(4);
+  });
 });

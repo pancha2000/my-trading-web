@@ -70,16 +70,20 @@ describe("no look-ahead property", () => {
       // S/R zones invariance (immutable bounds + causal status as of cutoff)
       const expectedZones = full.srZones
         .filter((z) => z.formedAt <= cutoff)
-        .map((z) => ({
-          id: z.id,
-          low: z.low,
-          high: z.high,
-          mid: z.mid,
-          formedAt: z.formedAt,
-          formIndex: z.formIndex,
-          startTime: z.startTime,
-          isExpired: z.expiredAt !== undefined && z.expiredAt <= cutoff,
-        }));
+        .map((z) => {
+          const isExpired = z.expiredAt !== undefined && z.expiredAt <= cutoff;
+          const isMerged = z.mergedAt !== undefined && z.mergedAt <= cutoff;
+          return {
+            id: z.id,
+            low: z.low,
+            high: z.high,
+            mid: z.mid,
+            formedAt: z.formedAt,
+            formIndex: z.formIndex,
+            startTime: z.startTime,
+            status: isExpired ? "expired" : isMerged ? "merged" : "active",
+          };
+        });
       const actualZones = prefix.srZones.map((z) => ({
         id: z.id,
         low: z.low,
@@ -88,9 +92,19 @@ describe("no look-ahead property", () => {
         formedAt: z.formedAt,
         formIndex: z.formIndex,
         startTime: z.startTime,
-        isExpired: z.status === "expired",
+        status: z.status,
       }));
       expect(actualZones).toEqual(expectedZones);
+
+      // Active S/R zones must never overlap or touch
+      const activePrefix = prefix.srZones
+        .filter((z) => z.status === "active")
+        .sort((a, b) => a.low - b.low);
+      for (let i = 1; i < activePrefix.length; i++) {
+        const prev = activePrefix[i - 1];
+        const curr = activePrefix[i];
+        expect((prev?.high ?? 0) < (curr?.low ?? 0)).toBe(true);
+      }
     }
   });
 });

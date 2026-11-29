@@ -43,7 +43,7 @@ export interface StructureLabel {
 }
 
 export type SrRole = "support" | "resistance";
-export type SrStatus = "active" | "expired";
+export type SrStatus = "active" | "expired" | "merged";
 
 export interface SrZone {
   readonly id: string;
@@ -61,6 +61,7 @@ export interface SrZone {
   readonly role: SrRole;
   readonly status: SrStatus;
   readonly expiredAt?: number;
+  readonly mergedAt?: number;
 }
 
 export interface EngineConfig {

@@ -21,13 +21,131 @@ interface MutableSrZone {
   role: SrRole;
   status: SrStatus;
   expiredAt?: number;
+  mergedAt?: number;
+}
+
+function rangesOverlapOrTouch(
+  lowA: number,
+  highA: number,
+  lowB: number,
+  highB: number
+): boolean {
+  return lowA <= highB && lowB <= highA;
+}
+
+function insertAndMergeZone(
+  zones: MutableSrZone[],
+  candidate: MutableSrZone,
+  cIdx: number,
+  candle: Candle
+): void {
+  let unionLow = candidate.low;
+  let unionHigh = candidate.high;
+  const overlappingIndices = new Set<number>();
+
+  // Fixed-point expansion in case candidate bridges two previously disjoint zones.
+  let expanded = true;
+  while (expanded) {
+    expanded = false;
+    for (let i = 0; i < zones.length; i++) {
+      if (overlappingIndices.has(i)) continue;
+      const z = zones[i];
+      if (!z || z.status !== "active") continue;
+      if (rangesOverlapOrTouch(unionLow, unionHigh, z.low, z.high)) {
+        overlappingIndices.add(i);
+        if (z.low < unionLow) {
+          unionLow = z.low;
+          expanded = true;
+        }
+        if (z.high > unionHigh) {
+          unionHigh = z.high;
+          expanded = true;
+        }
+      }
+    }
+  }
+
+  if (overlappingIndices.size === 0) {
+    zones.push(candidate);
+    return;
+  }
+
+  let startTime = candidate.startTime;
+  let lastPivotTime = candidate.lastPivotTime;
+  let lastPivotIndex = candidate.lastPivotIndex;
+  let pivotCount = candidate.pivotCount;
+  let touchCount = candidate.touchCount;
+  let strength = candidate.strength;
+
+  const sameCandleIndicesToRemove: number[] = [];
+  for (const idx of overlappingIndices) {
+    const z = zones[idx];
+    if (!z) continue;
+    startTime = Math.min(startTime, z.startTime);
+    lastPivotTime = Math.max(lastPivotTime, z.lastPivotTime);
+    lastPivotIndex = Math.max(lastPivotIndex, z.lastPivotIndex);
+    pivotCount += z.pivotCount;
+    touchCount += z.touchCount;
+    strength += z.strength;
+
+    if (z.formIndex === cIdx) {
+      sameCandleIndicesToRemove.push(idx);
+    } else {
+      z.status = "merged";
+      z.mergedAt = candle.time;
+    }
+  }
+
+  sameCandleIndicesToRemove.sort((a, b) => b - a);
+  for (const idx of sameCandleIndicesToRemove) {
+    zones.splice(idx, 1);
+  }
+
+  const mid = (unionLow + unionHigh) / 2;
+  zones.push({
+    id: `sr:merge:${String(candle.time)}:${unionLow.toFixed(6)}:${unionHigh.toFixed(6)}`,
+    low: unionLow,
+    high: unionHigh,
+    mid,
+    formedAt: candle.time,
+    formIndex: cIdx,
+    startTime,
+    lastPivotTime,
+    lastPivotIndex,
+    pivotCount,
+    touchCount,
+    strength,
+    role: candle.close >= mid ? "support" : "resistance",
+    status: "active",
+  });
+}
+
+function toImmutableZone(z: MutableSrZone): SrZone {
+  return {
+    id: z.id,
+    low: z.low,
+    high: z.high,
+    mid: z.mid,
+    formedAt: z.formedAt,
+    formIndex: z.formIndex,
+    startTime: z.startTime,
+    lastPivotTime: z.lastPivotTime,
+    lastPivotIndex: z.lastPivotIndex,
+    pivotCount: z.pivotCount,
+    touchCount: z.touchCount,
+    strength: z.strength,
+    role: z.role,
+    status: z.status,
+    ...(z.expiredAt !== undefined ? { expiredAt: z.expiredAt } : {}),
+    ...(z.mergedAt !== undefined ? { mergedAt: z.mergedAt } : {}),
+  };
 }
 
 /**
  * Detects causal Support/Resistance zones by clustering confirmed major pivots
  * within srAtrTolerance * ATR(14). Zone bounds are frozen at formation using the
- * confirmation candle's ATR(14) and expire once their latest pivot leaves the
- * lookback window.
+ * confirmation candle's ATR(14). Overlapping or touching zones merge causally
+ * into a new zone (union bounds, summed strength) at the later formedAt.
  */
 export function detectSrZones(
   candles: readonly Candle[],
@@ -141,64 +259,34 @@ export function detectSrZones(
         const high = rawHigh + pad;
         const mid = (low + high) / 2;
 
-        zones.push({
-          id: `sr:${String(candle.time)}:${String(partner.pivotTime)}:${String(p.pivotTime)}`,
-          low,
-          high,
-          mid,
-          formedAt: candle.time,
-          formIndex: cIdx,
-          startTime: Math.min(p.pivotTime, partner.pivotTime),
-          lastPivotTime: p.pivotTime,
-          lastPivotIndex: p.pivotIndex,
-          pivotCount: 2,
-          touchCount: 0,
-          strength: 2,
-          role: candle.close >= mid ? "support" : "resistance",
-          status: "active",
-        });
+        insertAndMergeZone(
+          zones,
+          {
+            id: `sr:${String(candle.time)}:${String(partner.pivotTime)}:${String(p.pivotTime)}`,
+            low,
+            high,
+            mid,
+            formedAt: candle.time,
+            formIndex: cIdx,
+            startTime: Math.min(p.pivotTime, partner.pivotTime),
+            lastPivotTime: p.pivotTime,
+            lastPivotIndex: p.pivotIndex,
+            pivotCount: 2,
+            touchCount: 0,
+            strength: 2,
+            role: candle.close >= mid ? "support" : "resistance",
+            status: "active",
+          },
+          cIdx,
+          candle
+        );
       } else {
         pendingPivots.push(p);
       }
     }
   }
 
-  return zones.map((z) =>
-    z.expiredAt !== undefined
-      ? {
-          id: z.id,
-          low: z.low,
-          high: z.high,
-          mid: z.mid,
-          formedAt: z.formedAt,
-          formIndex: z.formIndex,
-          startTime: z.startTime,
-          lastPivotTime: z.lastPivotTime,
-          lastPivotIndex: z.lastPivotIndex,
-          pivotCount: z.pivotCount,
-          touchCount: z.touchCount,
-          strength: z.strength,
-          role: z.role,
-          status: z.status,
-          expiredAt: z.expiredAt,
-        }
-      : {
-          id: z.id,
-          low: z.low,
-          high: z.high,
-          mid: z.mid,
-          formedAt: z.formedAt,
-          formIndex: z.formIndex,
-          startTime: z.startTime,
-          lastPivotTime: z.lastPivotTime,
-          lastPivotIndex: z.lastPivotIndex,
-          pivotCount: z.pivotCount,
-          touchCount: z.touchCount,
-          strength: z.strength,
-          role: z.role,
-          status: z.status,
-        }
-  );
+  return zones.map(toImmutableZone);
 }
 
 /**
