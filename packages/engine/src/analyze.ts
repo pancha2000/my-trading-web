@@ -1,5 +1,6 @@
 import { computeAtr } from "./atr.js";
 import { detectStructureBreaks } from "./bosChoch.js";
+import { detectFvgs } from "./fvg.js";
 import { detectSrZones } from "./sr.js";
 import { detectMarketStructure } from "./structure.js";
 import { detectSwings } from "./swings.js";
@@ -32,6 +33,7 @@ export function analyze(
   );
   const majorBreaks = detectStructureBreaks(candles, majorSwings, "major");
   const srZones = detectSrZones(candles, majorSwings, atr, config);
+  const fvgs = detectFvgs(candles, atr, config);
   const lastCandle = candles[candles.length - 1];
 
   return {
@@ -53,6 +55,7 @@ export function analyze(
       major: majorBreaks.sweeps,
     },
     srZones,
+    fvgs,
     lastClosedTime: lastCandle ? lastCandle.time : null,
   };
 }

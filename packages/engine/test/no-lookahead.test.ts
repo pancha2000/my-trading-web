@@ -81,6 +81,43 @@ describe("no look-ahead property", () => {
         full.sweeps.major.filter((s) => s.formedAt <= cutoff)
       );
 
+      // FVG invariance (immutable formation bounds + causal status as of cutoff)
+      const expectedFvgs = full.fvgs
+        .filter((f) => f.formedAt <= cutoff)
+        .map((f) => {
+          const isFilled = f.filledAt !== undefined && f.filledAt <= cutoff;
+          const isExpired = f.expiredAt !== undefined && f.expiredAt <= cutoff;
+          const isMitigated =
+            f.mitigatedAt !== undefined && f.mitigatedAt <= cutoff;
+          return {
+            id: f.id,
+            direction: f.direction,
+            initialLow: f.initialLow,
+            initialHigh: f.initialHigh,
+            formedAt: f.formedAt,
+            formIndex: f.formIndex,
+            startTime: f.startTime,
+            status: isFilled
+              ? "filled"
+              : isExpired
+                ? "expired"
+                : isMitigated
+                  ? "partially_mitigated"
+                  : "open",
+          };
+        });
+      const actualFvgs = prefix.fvgs.map((f) => ({
+        id: f.id,
+        direction: f.direction,
+        initialLow: f.initialLow,
+        initialHigh: f.initialHigh,
+        formedAt: f.formedAt,
+        formIndex: f.formIndex,
+        startTime: f.startTime,
+        status: f.status,
+      }));
+      expect(actualFvgs).toEqual(expectedFvgs);
+
       // S/R zones invariance (immutable bounds + causal status as of cutoff)
       const expectedZones = full.srZones
         .filter((z) => z.formedAt <= cutoff)

@@ -64,12 +64,32 @@ export interface SrZone {
   readonly mergedAt?: number;
 }
 
+export type FvgDirection = "bullish" | "bearish";
+export type FvgStatus = "open" | "partially_mitigated" | "filled" | "expired";
+
+export interface FvgZone {
+  readonly id: string;
+  readonly direction: FvgDirection;
+  readonly initialLow: number;
+  readonly initialHigh: number;
+  readonly low: number;
+  readonly high: number;
+  readonly formedAt: number;
+  readonly formIndex: number;
+  readonly startTime: number;
+  readonly status: FvgStatus;
+  readonly mitigatedAt?: number;
+  readonly filledAt?: number;
+  readonly expiredAt?: number;
+}
+
 export interface EngineConfig {
   readonly internalSwingN: number;
   readonly majorSwingN: number;
   readonly srLookbackCandles: number;
   readonly srAtrTolerance: number;
   readonly srMaxZones: number;
+  readonly fvgMinAtrMultiple: number;
 }
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
@@ -78,6 +98,7 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   srLookbackCandles: 500,
   srAtrTolerance: 0.5,
   srMaxZones: 6,
+  fvgMinAtrMultiple: 0.1,
 };
 
 export type StructureBreakType = "BOS" | "CHoCH";
@@ -128,5 +149,6 @@ export interface AnalysisResult {
     readonly major: readonly LiquiditySweepRecord[];
   };
   readonly srZones: readonly SrZone[];
+  readonly fvgs: readonly FvgZone[];
   readonly lastClosedTime: number | null;
 }
