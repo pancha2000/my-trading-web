@@ -40,5 +40,6 @@ export { detectSwings } from "./swings.js";
 export { detectMarketStructure } from "./structure.js";
 export { detectStructureBreaks, selectStructureBreaks } from "./bosChoch.js";
 export { detectFvgs, selectFvgs } from "./fvg.js";
+export { detectOrderBlocks, selectOrderBlocks } from "./ob.js";
 export { detectSrZones, selectTopSrZones } from "./sr.js";
 export { analyze } from "./analyze.js";

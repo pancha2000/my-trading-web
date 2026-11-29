@@ -1,6 +1,7 @@
 import { computeAtr } from "./atr.js";
 import { detectStructureBreaks } from "./bosChoch.js";
 import { detectFvgs } from "./fvg.js";
+import { detectOrderBlocks } from "./ob.js";
 import { detectSrZones } from "./sr.js";
 import { detectMarketStructure } from "./structure.js";
 import { detectSwings } from "./swings.js";
@@ -34,6 +35,13 @@ export function analyze(
   const majorBreaks = detectStructureBreaks(candles, majorSwings, "major");
   const srZones = detectSrZones(candles, majorSwings, atr, config);
   const fvgs = detectFvgs(candles, atr, config);
+  const internalObs = detectOrderBlocks(
+    candles,
+    internalBreaks.breaks,
+    fvgs,
+    config
+  );
+  const majorObs = detectOrderBlocks(candles, majorBreaks.breaks, fvgs, config);
   const lastCandle = candles[candles.length - 1];
 
   return {
@@ -56,6 +64,10 @@ export function analyze(
     },
     srZones,
     fvgs,
+    orderBlocks: {
+      internal: internalObs,
+      major: majorObs,
+    },
     lastClosedTime: lastCandle ? lastCandle.time : null,
   };
 }

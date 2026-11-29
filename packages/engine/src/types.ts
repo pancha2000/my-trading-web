@@ -83,6 +83,31 @@ export interface FvgZone {
   readonly expiredAt?: number;
 }
 
+export type ObQuality = "valid" | "weak";
+export type ObStatus = "active" | "tested" | "invalidated";
+
+export interface OrderBlock {
+  readonly id: string;
+  readonly direction: "bullish" | "bearish";
+  readonly scope: SwingScope;
+  readonly originTime: number;
+  readonly obTime: number;
+  readonly startTime: number;
+  readonly bodyLow: number;
+  readonly bodyHigh: number;
+  readonly wickLow: number;
+  readonly wickHigh: number;
+  readonly low: number;
+  readonly high: number;
+  readonly quality: ObQuality;
+  readonly status: ObStatus;
+  readonly testCount: number;
+  readonly formedAt: number;
+  readonly formIndex: number;
+  readonly testedAt?: number;
+  readonly invalidatedAt?: number;
+}
+
 export interface EngineConfig {
   readonly internalSwingN: number;
   readonly majorSwingN: number;
@@ -90,6 +115,8 @@ export interface EngineConfig {
   readonly srAtrTolerance: number;
   readonly srMaxZones: number;
   readonly fvgMinAtrMultiple: number;
+  readonly obUseWick: boolean;
+  readonly obRequireFvg: boolean;
 }
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
@@ -99,6 +126,8 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   srAtrTolerance: 0.5,
   srMaxZones: 6,
   fvgMinAtrMultiple: 0.1,
+  obUseWick: false,
+  obRequireFvg: true,
 };
 
 export type StructureBreakType = "BOS" | "CHoCH";
@@ -150,5 +179,9 @@ export interface AnalysisResult {
   };
   readonly srZones: readonly SrZone[];
   readonly fvgs: readonly FvgZone[];
+  readonly orderBlocks: {
+    readonly internal: readonly OrderBlock[];
+    readonly major: readonly OrderBlock[];
+  };
   readonly lastClosedTime: number | null;
 }

@@ -118,6 +118,47 @@ describe("no look-ahead property", () => {
       }));
       expect(actualFvgs).toEqual(expectedFvgs);
 
+      // Order Blocks invariance (immutable formation + causal status as of cutoff)
+      for (const scope of ["internal", "major"] as const) {
+        const expectedObs = full.orderBlocks[scope]
+          .filter((ob) => ob.formedAt <= cutoff)
+          .map((ob) => {
+            const isInvalid =
+              ob.invalidatedAt !== undefined && ob.invalidatedAt <= cutoff;
+            const isTested =
+              ob.testedAt !== undefined && ob.testedAt <= cutoff;
+            return {
+              id: ob.id,
+              direction: ob.direction,
+              scope: ob.scope,
+              originTime: ob.originTime,
+              obTime: ob.obTime,
+              low: ob.low,
+              high: ob.high,
+              quality: ob.quality,
+              formedAt: ob.formedAt,
+              status: isInvalid
+                ? "invalidated"
+                : isTested
+                  ? "tested"
+                  : "active",
+            };
+          });
+        const actualObs = prefix.orderBlocks[scope].map((ob) => ({
+          id: ob.id,
+          direction: ob.direction,
+          scope: ob.scope,
+          originTime: ob.originTime,
+          obTime: ob.obTime,
+          low: ob.low,
+          high: ob.high,
+          quality: ob.quality,
+          formedAt: ob.formedAt,
+          status: ob.status,
+        }));
+        expect(actualObs).toEqual(expectedObs);
+      }
+
       // S/R zones invariance (immutable bounds + causal status as of cutoff)
       const expectedZones = full.srZones
         .filter((z) => z.formedAt <= cutoff)
