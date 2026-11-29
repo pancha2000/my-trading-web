@@ -6,7 +6,7 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "dev": "pnpm --parallel --filter @trading-app/server --filter @trading-app/web dev",
+    "dev": "pnpm --stream --parallel --filter @trading-app/server --filter @trading-app/web dev",
     "build": "pnpm -r build",
     "test": "vitest run",
     "lint": "eslint .",

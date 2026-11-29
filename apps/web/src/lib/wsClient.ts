@@ -2,7 +2,7 @@ import type { Timeframe } from "@trading-app/engine";
 import type { ConnectionStatus } from "../types.js";
 import { parseWsKlineMessage, type ParsedWsKline } from "./candles.js";
 
-const BINANCE_WS_BASE = "wss://fstream.binance.com/ws";
+const BINANCE_WS_BASE = "wss://fstream.binance.com/market/ws";
 
 export interface BinanceSocketCallbacks {
   readonly onStatus: (status: ConnectionStatus) => void;
