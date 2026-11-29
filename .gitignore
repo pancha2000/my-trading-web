@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+*.env
+*.pem
+*.key
+*service-account*.json
+*firebase*.json
+.DS_Store
+*.tsbuildinfo
