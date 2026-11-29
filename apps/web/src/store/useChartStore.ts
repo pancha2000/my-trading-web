@@ -4,11 +4,13 @@ import {
   isTimeframe,
   type AnalysisResult,
   type EngineConfig,
+  type StructureBreakScopeSetting,
   type Timeframe,
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v2";
+const STORAGE_KEY = "trading-app:settings:v3";
+const LEGACY_STORAGE_KEY = "trading-app:settings:v2";
 
 export interface LayerSettings {
   swings: {
@@ -20,6 +22,13 @@ export interface LayerSettings {
   };
   structure: {
     enabled: boolean;
+    bullishColor: string;
+    bearishColor: string;
+  };
+  bosChoch: {
+    enabled: boolean;
+    scope: StructureBreakScopeSetting;
+    showLabels: boolean;
     bullishColor: string;
     bearishColor: string;
   };
@@ -43,6 +52,13 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
   },
   structure: {
     enabled: true,
+    bullishColor: "#26a69a",
+    bearishColor: "#ef5350",
+  },
+  bosChoch: {
+    enabled: true,
+    scope: "both",
+    showLabels: true,
     bullishColor: "#26a69a",
     bearishColor: "#ef5350",
   },
@@ -86,11 +102,21 @@ function pickColor(val: unknown, fallback: string): string {
   return typeof val === "string" && /^#[0-9a-fA-F]{6}$/.test(val) ? val : fallback;
 }
 
+function pickScope(
+  val: unknown,
+  fallback: StructureBreakScopeSetting
+): StructureBreakScopeSetting {
+  return val === "internal" || val === "major" || val === "both"
+    ? val
+    : fallback;
+}
+
 function mergeLayerSettings(raw: unknown): LayerSettings {
   if (typeof raw !== "object" || raw === null) return DEFAULT_LAYER_SETTINGS;
   const r = raw as Partial<LayerSettings>;
   const sw = r.swings;
   const st = r.structure;
+  const bc = r.bosChoch;
   const sr = r.sr;
   return {
     swings: {
@@ -133,6 +159,25 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         DEFAULT_LAYER_SETTINGS.structure.bearishColor
       ),
     },
+    bosChoch: {
+      enabled:
+        typeof bc?.enabled === "boolean"
+          ? bc.enabled
+          : DEFAULT_LAYER_SETTINGS.bosChoch.enabled,
+      scope: pickScope(bc?.scope, DEFAULT_LAYER_SETTINGS.bosChoch.scope),
+      showLabels:
+        typeof bc?.showLabels === "boolean"
+          ? bc.showLabels
+          : DEFAULT_LAYER_SETTINGS.bosChoch.showLabels,
+      bullishColor: pickColor(
+        bc?.bullishColor,
+        DEFAULT_LAYER_SETTINGS.bosChoch.bullishColor
+      ),
+      bearishColor: pickColor(
+        bc?.bearishColor,
+        DEFAULT_LAYER_SETTINGS.bosChoch.bearishColor
+      ),
+    },
     sr: {
       enabled:
         typeof sr?.enabled === "boolean"
@@ -170,7 +215,9 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
 
 function loadPersistedSettings(): PersistedSettings {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<PersistedSettings>;
     return {

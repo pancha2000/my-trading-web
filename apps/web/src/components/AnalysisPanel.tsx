@@ -1,7 +1,8 @@
 import { useState } from "react";
+import type { StructureBreakScopeSetting } from "@trading-app/engine";
 import { useChartStore } from "../store/useChartStore.js";
 
-type LayerId = "swings" | "structure" | "sr";
+type LayerId = "swings" | "structure" | "bosChoch" | "sr";
 
 const TREND_LABELS = {
   bullish: "Bullish",
@@ -16,6 +17,7 @@ export function AnalysisPanel() {
   const [expanded, setExpanded] = useState<Record<LayerId, boolean>>({
     swings: false,
     structure: false,
+    bosChoch: false,
     sr: false,
   });
 
@@ -28,6 +30,15 @@ export function AnalysisPanel() {
     analysisResult?.srZones.filter((z) => z.status === "active").length ?? 0;
   const internalCount = analysisResult?.swings.internal.length ?? 0;
   const majorCount = analysisResult?.swings.major.length ?? 0;
+  const internalBreakCount =
+    analysisResult?.structureBreaks.internal.length ?? 0;
+  const majorBreakCount = analysisResult?.structureBreaks.major.length ?? 0;
+  const visibleBreakCount =
+    layers.bosChoch.scope === "internal"
+      ? internalBreakCount
+      : layers.bosChoch.scope === "major"
+        ? majorBreakCount
+        : internalBreakCount + majorBreakCount;
 
   return (
     <aside className="tv-analysis-panel" aria-label="Analysis">
@@ -215,6 +226,117 @@ export function AnalysisPanel() {
                     updateLayers((prev) => ({
                       ...prev,
                       structure: { ...prev.structure, bearishColor: color },
+                    }));
+                  }}
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {/* BOS / CHoCH Layer */}
+        <div className="tv-layer-item">
+          <div className="tv-layer-row">
+            <label className="tv-layer-toggle">
+              <input
+                type="checkbox"
+                checked={layers.bosChoch.enabled}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  updateLayers((prev) => ({
+                    ...prev,
+                    bosChoch: { ...prev.bosChoch, enabled: checked },
+                  }));
+                }}
+              />
+              <span>BOS / CHoCH</span>
+            </label>
+            <span className="tv-layer-count">{visibleBreakCount}</span>
+            <input
+              type="color"
+              className="tv-color-swatch"
+              aria-label="Bullish BOS/CHoCH color"
+              value={layers.bosChoch.bullishColor}
+              onChange={(e) => {
+                const color = e.target.value;
+                updateLayers((prev) => ({
+                  ...prev,
+                  bosChoch: { ...prev.bosChoch, bullishColor: color },
+                }));
+              }}
+            />
+            <button
+              type="button"
+              className="tv-expander-btn"
+              aria-label="BOS/CHoCH settings"
+              aria-expanded={expanded.bosChoch}
+              onClick={() => {
+                toggleExpand("bosChoch");
+              }}
+            >
+              {expanded.bosChoch ? "▴" : "▾"}
+            </button>
+          </div>
+
+          {expanded.bosChoch && (
+            <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>Scope</span>
+                <select
+                  value={layers.bosChoch.scope}
+                  onChange={(e) => {
+                    const scope = e.target.value as StructureBreakScopeSetting;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      bosChoch: { ...prev.bosChoch, scope },
+                    }));
+                  }}
+                >
+                  <option value="both">Both</option>
+                  <option value="major">Major</option>
+                  <option value="internal">Internal</option>
+                </select>
+              </label>
+              <label className="tv-setting-field">
+                <span>Show Labels</span>
+                <input
+                  type="checkbox"
+                  checked={layers.bosChoch.showLabels}
+                  onChange={(e) => {
+                    const showLabels = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      bosChoch: { ...prev.bosChoch, showLabels },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Bullish Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.bosChoch.bullishColor}
+                  onChange={(e) => {
+                    const color = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      bosChoch: { ...prev.bosChoch, bullishColor: color },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Bearish Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.bosChoch.bearishColor}
+                  onChange={(e) => {
+                    const color = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      bosChoch: { ...prev.bosChoch, bearishColor: color },
                     }));
                   }}
                 />
