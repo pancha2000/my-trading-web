@@ -1,0 +1,491 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  CandlestickSeries,
+  ColorType,
+  CrosshairMode,
+  HistogramSeries,
+  PriceScaleMode,
+  createChart,
+  type CandlestickData,
+  type HistogramData,
+  type IChartApi,
+  type ISeriesApi,
+  type UTCTimestamp,
+} from "lightweight-charts";
+import type { Candle } from "@trading-app/engine";
+import { fetchKlines } from "../lib/api.js";
+import {
+  MAX_CANDLES,
+  applyLiveKline,
+  formatPrice,
+  formatVolume,
+  prependOlderCandles,
+  upsertRecentCandles,
+} from "../lib/candles.js";
+import { BinanceKlineSocket } from "../lib/wsClient.js";
+import { useChartStore } from "../store/useChartStore.js";
+import type { OhlcvReadout } from "../types.js";
+
+const UP_COLOR = "#26a69a";
+const DOWN_COLOR = "#ef5350";
+const VOL_UP_COLOR = "rgba(38, 166, 154, 0.5)";
+const VOL_DOWN_COLOR = "rgba(239, 83, 80, 0.5)";
+
+function toChartTime(sec: number): UTCTimestamp {
+  return sec as UTCTimestamp;
+}
+
+function toCandlestickDatum(c: Candle): CandlestickData<UTCTimestamp> {
+  return {
+    time: toChartTime(c.time),
+    open: c.open,
+    high: c.high,
+    low: c.low,
+    close: c.close,
+  };
+}
+
+function toVolumeDatum(c: Candle): HistogramData<UTCTimestamp> {
+  return {
+    time: toChartTime(c.time),
+    value: c.volume,
+    color: c.close >= c.open ? VOL_UP_COLOR : VOL_DOWN_COLOR,
+  };
+}
+
+export function ChartCanvas() {
+  const symbol = useChartStore((s) => s.symbol);
+  const timeframe = useChartStore((s) => s.timeframe);
+  const logScale = useChartStore((s) => s.logScale);
+  const autoScale = useChartStore((s) => s.autoScale);
+  const symbols = useChartStore((s) => s.symbols);
+  const setConnectionStatus = useChartStore((s) => s.setConnectionStatus);
+
+  const symbolMeta = useMemo(
+    () => symbols.find((item) => item.symbol === symbol),
+    [symbols, symbol]
+  );
+  const precision = symbolMeta?.precision ?? 2;
+  const minMove = useMemo(() => {
+    if (!symbolMeta) return 0.01;
+    const parsed = Number(symbolMeta.tickSize);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 10 ** -precision;
+  }, [symbolMeta, precision]);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+
+  const candlesRef = useRef<Candle[]>([]);
+  const candleByTimeRef = useRef<Map<number, Candle>>(new Map());
+  const isHoveringRef = useRef(false);
+  const lastCandleFormingRef = useRef(true);
+  const isPagingRef = useRef(false);
+  const hasMoreHistoryRef = useRef(true);
+  const generationRef = useRef(0);
+  const socketRef = useRef<BinanceKlineSocket | null>(null);
+
+  const [loading, setLoading] = useState(true);
+  const [pagingOlder, setPagingOlder] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [readout, setReadout] = useState<OhlcvReadout | null>(null);
+
+  const activeContextRef = useRef({ symbol, timeframe });
+  activeContextRef.current = { symbol, timeframe };
+
+  const syncLookupMap = useCallback((candles: readonly Candle[]) => {
+    const map = new Map<number, Candle>();
+    for (const c of candles) {
+      map.set(c.time, c);
+    }
+    candleByTimeRef.current = map;
+  }, []);
+
+  const applyAllCandlesToChart = useCallback(
+    (candles: readonly Candle[]) => {
+      candlesRef.current = [...candles];
+      syncLookupMap(candles);
+      candleSeriesRef.current?.setData(candles.map(toCandlestickDatum));
+      volumeSeriesRef.current?.setData(candles.map(toVolumeDatum));
+      if (!isHoveringRef.current) {
+        const latest = candles[candles.length - 1];
+        setReadout(
+          latest ? { ...latest, isForming: lastCandleFormingRef.current } : null
+        );
+      }
+    },
+    [syncLookupMap]
+  );
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const chart = createChart(el, {
+      layout: {
+        background: { type: ColorType.Solid, color: "#131722" },
+        textColor: "#d1d4dc",
+        fontFamily:
+          "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif",
+      },
+      grid: {
+        vertLines: { color: "#2a2e39" },
+        horzLines: { color: "#2a2e39" },
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: {
+          color: "#758696",
+          labelBackgroundColor: "#2a2e39",
+        },
+        horzLine: {
+          color: "#758696",
+          labelBackgroundColor: "#2a2e39",
+        },
+      },
+      rightPriceScale: {
+        borderColor: "#2a2e39",
+        autoScale: true,
+      },
+      timeScale: {
+        borderColor: "#2a2e39",
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: 8,
+      },
+      width: el.clientWidth,
+      height: el.clientHeight,
+    });
+
+    const candleSeries = chart.addSeries(
+      CandlestickSeries,
+      {
+        upColor: UP_COLOR,
+        downColor: DOWN_COLOR,
+        borderVisible: false,
+        wickUpColor: UP_COLOR,
+        wickDownColor: DOWN_COLOR,
+        priceLineVisible: true,
+        lastValueVisible: true,
+      },
+      0
+    );
+
+    const volumeSeries = chart.addSeries(
+      HistogramSeries,
+      {
+        priceFormat: { type: "volume" },
+        priceScaleId: "",
+        lastValueVisible: false,
+        priceLineVisible: false,
+      },
+      1
+    );
+
+    const panes = chart.panes();
+    panes[0]?.setStretchFactor(0.8);
+    panes[1]?.setStretchFactor(0.2);
+
+    chartRef.current = chart;
+    candleSeriesRef.current = candleSeries;
+    volumeSeriesRef.current = volumeSeries;
+
+    const resizeObserver = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      if (width > 0 && height > 0) {
+        chart.resize(Math.floor(width), Math.floor(height));
+      }
+    });
+    resizeObserver.observe(el);
+
+    chart.subscribeCrosshairMove((param) => {
+      if (!param.time || typeof param.time !== "number") {
+        isHoveringRef.current = false;
+        const latest = candlesRef.current[candlesRef.current.length - 1];
+        setReadout(
+          latest ? { ...latest, isForming: lastCandleFormingRef.current } : null
+        );
+        return;
+      }
+      const match = candleByTimeRef.current.get(param.time);
+      if (match) {
+        isHoveringRef.current = true;
+        const latest = candlesRef.current[candlesRef.current.length - 1];
+        setReadout({
+          ...match,
+          isForming:
+            latest !== undefined &&
+            match.time === latest.time &&
+            lastCandleFormingRef.current,
+        });
+      }
+    });
+
+    const loadOlderHistory = async () => {
+      if (
+        isPagingRef.current ||
+        !hasMoreHistoryRef.current ||
+        candlesRef.current.length === 0 ||
+        candlesRef.current.length >= MAX_CANDLES
+      ) {
+        return;
+      }
+
+      const earliest = candlesRef.current[0];
+      if (!earliest) return;
+
+      const gen = generationRef.current;
+      const { symbol: reqSymbol, timeframe: reqTimeframe } =
+        activeContextRef.current;
+
+      isPagingRef.current = true;
+      setPagingOlder(true);
+
+      try {
+        const older = await fetchKlines(
+          reqSymbol,
+          reqTimeframe,
+          1500,
+          earliest.time * 1000 - 1
+        );
+        if (gen !== generationRef.current) return;
+
+        if (older.length < 1500) {
+          hasMoreHistoryRef.current = false;
+        }
+
+        const { candles: merged, addedCount } = prependOlderCandles(
+          candlesRef.current,
+          older,
+          MAX_CANDLES
+        );
+        if (addedCount > 0) {
+          const prevRange = chart.timeScale().getVisibleLogicalRange();
+          applyAllCandlesToChart(merged);
+          if (prevRange) {
+            chart.timeScale().setVisibleLogicalRange({
+              from: prevRange.from + addedCount,
+              to: prevRange.to + addedCount,
+            });
+          }
+        }
+        if (merged.length >= MAX_CANDLES) {
+          hasMoreHistoryRef.current = false;
+        }
+      } catch {
+        // Leave existing candles intact if left-scroll paging fails transiently.
+      } finally {
+        if (gen === generationRef.current) {
+          isPagingRef.current = false;
+          setPagingOlder(false);
+        }
+      }
+    };
+
+    chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      if (range !== null && range.from < 20) {
+        void loadOlderHistory();
+      }
+    });
+
+    return () => {
+      resizeObserver.disconnect();
+      socketRef.current?.dispose();
+      socketRef.current = null;
+      chart.remove();
+      chartRef.current = null;
+      candleSeriesRef.current = null;
+      volumeSeriesRef.current = null;
+    };
+  }, [applyAllCandlesToChart]);
+
+  useEffect(() => {
+    chartRef.current?.priceScale("right").applyOptions({
+      mode: logScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+      autoScale,
+    });
+  }, [logScale, autoScale]);
+
+  useEffect(() => {
+    candleSeriesRef.current?.applyOptions({
+      priceFormat: {
+        type: "price",
+        precision,
+        minMove,
+      },
+    });
+  }, [precision, minMove]);
+
+  useEffect(() => {
+    generationRef.current += 1;
+    const gen = generationRef.current;
+    const controller = new AbortController();
+
+    socketRef.current?.dispose();
+    socketRef.current = null;
+
+    candlesRef.current = [];
+    candleByTimeRef.current.clear();
+    isHoveringRef.current = false;
+    lastCandleFormingRef.current = true;
+    isPagingRef.current = false;
+    hasMoreHistoryRef.current = true;
+    candleSeriesRef.current?.setData([]);
+    volumeSeriesRef.current?.setData([]);
+    setReadout(null);
+    setErrorMsg(null);
+    setLoading(true);
+    setPagingOlder(false);
+    setConnectionStatus("connecting");
+
+    const loadInitialAndConnect = async () => {
+      try {
+        const initial = await fetchKlines(
+          symbol,
+          timeframe,
+          1500,
+          undefined,
+          controller.signal
+        );
+        if (gen !== generationRef.current) return;
+
+        hasMoreHistoryRef.current =
+          initial.length >= 1500 && initial.length < MAX_CANDLES;
+        applyAllCandlesToChart(initial);
+        chartRef.current?.timeScale().fitContent();
+        setLoading(false);
+
+        const ws = new BinanceKlineSocket(symbol, timeframe, {
+          onStatus: (status) => {
+            if (gen === generationRef.current) {
+              setConnectionStatus(status);
+            }
+          },
+          onKline: (parsed) => {
+            if (gen !== generationRef.current) return;
+            lastCandleFormingRef.current = !parsed.isClosed;
+            const next = applyLiveKline(
+              candlesRef.current,
+              parsed.candle,
+              MAX_CANDLES
+            );
+            candlesRef.current = next;
+            candleByTimeRef.current.set(parsed.candle.time, parsed.candle);
+
+            candleSeriesRef.current?.update(toCandlestickDatum(parsed.candle));
+            volumeSeriesRef.current?.update(toVolumeDatum(parsed.candle));
+
+            if (!isHoveringRef.current) {
+              setReadout({
+                ...parsed.candle,
+                isForming: !parsed.isClosed,
+              });
+            }
+          },
+          onReconnected: () => {
+            if (gen !== generationRef.current) return;
+            void (async () => {
+              try {
+                const recent = await fetchKlines(symbol, timeframe, 100);
+                if (gen !== generationRef.current) return;
+                const prevRange = chartRef.current
+                  ?.timeScale()
+                  .getVisibleLogicalRange();
+                const merged = upsertRecentCandles(
+                  candlesRef.current,
+                  recent,
+                  MAX_CANDLES
+                );
+                applyAllCandlesToChart(merged);
+                if (prevRange) {
+                  chartRef.current
+                    ?.timeScale()
+                    .setVisibleLogicalRange(prevRange);
+                }
+              } catch {
+                // Keep live stream running if backfill request fails transiently.
+              }
+            })();
+          },
+        });
+        socketRef.current = ws;
+      } catch (err) {
+        if (controller.signal.aborted || gen !== generationRef.current) return;
+        setLoading(false);
+        setConnectionStatus("error");
+        setErrorMsg(
+          err instanceof Error ? err.message : "Failed to load market data"
+        );
+      }
+    };
+
+    void loadInitialAndConnect();
+
+    return () => {
+      controller.abort();
+      socketRef.current?.dispose();
+      socketRef.current = null;
+    };
+  }, [symbol, timeframe, setConnectionStatus, applyAllCandlesToChart]);
+
+  const changePct =
+    readout && readout.open > 0
+      ? ((readout.close - readout.open) / readout.open) * 100
+      : null;
+  const isUp = readout ? readout.close >= readout.open : true;
+
+  return (
+    <div className="tv-chart-area">
+      <div className="tv-ohlc-legend">
+        <span className="tv-legend-title">
+          {symbol} · {timeframe === "1d" ? "1D" : timeframe}
+        </span>
+        {readout && (
+          <div className="tv-legend-values">
+            <span>
+              O <strong className={isUp ? "is-up" : "is-down"}>{formatPrice(readout.open, precision)}</strong>
+            </span>
+            <span>
+              H <strong className={isUp ? "is-up" : "is-down"}>{formatPrice(readout.high, precision)}</strong>
+            </span>
+            <span>
+              L <strong className={isUp ? "is-up" : "is-down"}>{formatPrice(readout.low, precision)}</strong>
+            </span>
+            <span>
+              C <strong className={isUp ? "is-up" : "is-down"}>{formatPrice(readout.close, precision)}</strong>
+            </span>
+            {changePct !== null && (
+              <span className={isUp ? "is-up" : "is-down"}>
+                ({changePct >= 0 ? "+" : ""}
+                {changePct.toFixed(2)}%)
+              </span>
+            )}
+            <span>
+              Vol <strong>{formatVolume(readout.volume)}</strong>
+            </span>
+          </div>
+        )}
+        {pagingOlder && (
+          <span className="tv-legend-badge">Loading history…</span>
+        )}
+      </div>
+
+      <div ref={containerRef} className="tv-chart-canvas" />
+
+      {loading && (
+        <div className="tv-chart-overlay">
+          <span>Loading {symbol} {timeframe === "1d" ? "1D" : timeframe}…</span>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="tv-chart-overlay is-error">
+          <span>{errorMsg}</span>
+        </div>
+      )}
+    </div>
+  );
+}
