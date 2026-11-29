@@ -1,14 +1,67 @@
 import { create } from "zustand";
-import { isTimeframe, type Timeframe } from "@trading-app/engine";
+import {
+  DEFAULT_ENGINE_CONFIG,
+  isTimeframe,
+  type AnalysisResult,
+  type EngineConfig,
+  type Timeframe,
+} from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v1";
+const STORAGE_KEY = "trading-app:settings:v2";
+
+export interface LayerSettings {
+  swings: {
+    enabled: boolean;
+    internalColor: string;
+    majorColor: string;
+    internalN: number;
+    majorN: number;
+  };
+  structure: {
+    enabled: boolean;
+    bullishColor: string;
+    bearishColor: string;
+  };
+  sr: {
+    enabled: boolean;
+    supportColor: string;
+    resistanceColor: string;
+    lookbackCandles: number;
+    atrTolerance: number;
+    maxZones: number;
+  };
+}
+
+export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
+  swings: {
+    enabled: true,
+    internalColor: "#f7a600",
+    majorColor: "#2962ff",
+    internalN: DEFAULT_ENGINE_CONFIG.internalSwingN,
+    majorN: DEFAULT_ENGINE_CONFIG.majorSwingN,
+  },
+  structure: {
+    enabled: true,
+    bullishColor: "#26a69a",
+    bearishColor: "#ef5350",
+  },
+  sr: {
+    enabled: true,
+    supportColor: "#26a69a",
+    resistanceColor: "#ef5350",
+    lookbackCandles: DEFAULT_ENGINE_CONFIG.srLookbackCandles,
+    atrTolerance: DEFAULT_ENGINE_CONFIG.srAtrTolerance,
+    maxZones: DEFAULT_ENGINE_CONFIG.srMaxZones,
+  },
+};
 
 interface PersistedSettings {
   symbol: string;
   timeframe: Timeframe;
   logScale: boolean;
   autoScale: boolean;
+  layers: LayerSettings;
 }
 
 const DEFAULT_SETTINGS: PersistedSettings = {
@@ -16,7 +69,104 @@ const DEFAULT_SETTINGS: PersistedSettings = {
   timeframe: "15m",
   logScale: false,
   autoScale: true,
+  layers: DEFAULT_LAYER_SETTINGS,
 };
+
+function clampInt(val: unknown, min: number, max: number, fallback: number): number {
+  if (typeof val !== "number" || !Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(val)));
+}
+
+function clampFloat(val: unknown, min: number, max: number, fallback: number): number {
+  if (typeof val !== "number" || !Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, val));
+}
+
+function pickColor(val: unknown, fallback: string): string {
+  return typeof val === "string" && /^#[0-9a-fA-F]{6}$/.test(val) ? val : fallback;
+}
+
+function mergeLayerSettings(raw: unknown): LayerSettings {
+  if (typeof raw !== "object" || raw === null) return DEFAULT_LAYER_SETTINGS;
+  const r = raw as Partial<LayerSettings>;
+  const sw = r.swings;
+  const st = r.structure;
+  const sr = r.sr;
+  return {
+    swings: {
+      enabled:
+        typeof sw?.enabled === "boolean"
+          ? sw.enabled
+          : DEFAULT_LAYER_SETTINGS.swings.enabled,
+      internalColor: pickColor(
+        sw?.internalColor,
+        DEFAULT_LAYER_SETTINGS.swings.internalColor
+      ),
+      majorColor: pickColor(
+        sw?.majorColor,
+        DEFAULT_LAYER_SETTINGS.swings.majorColor
+      ),
+      internalN: clampInt(
+        sw?.internalN,
+        1,
+        20,
+        DEFAULT_LAYER_SETTINGS.swings.internalN
+      ),
+      majorN: clampInt(
+        sw?.majorN,
+        2,
+        50,
+        DEFAULT_LAYER_SETTINGS.swings.majorN
+      ),
+    },
+    structure: {
+      enabled:
+        typeof st?.enabled === "boolean"
+          ? st.enabled
+          : DEFAULT_LAYER_SETTINGS.structure.enabled,
+      bullishColor: pickColor(
+        st?.bullishColor,
+        DEFAULT_LAYER_SETTINGS.structure.bullishColor
+      ),
+      bearishColor: pickColor(
+        st?.bearishColor,
+        DEFAULT_LAYER_SETTINGS.structure.bearishColor
+      ),
+    },
+    sr: {
+      enabled:
+        typeof sr?.enabled === "boolean"
+          ? sr.enabled
+          : DEFAULT_LAYER_SETTINGS.sr.enabled,
+      supportColor: pickColor(
+        sr?.supportColor,
+        DEFAULT_LAYER_SETTINGS.sr.supportColor
+      ),
+      resistanceColor: pickColor(
+        sr?.resistanceColor,
+        DEFAULT_LAYER_SETTINGS.sr.resistanceColor
+      ),
+      lookbackCandles: clampInt(
+        sr?.lookbackCandles,
+        50,
+        5000,
+        DEFAULT_LAYER_SETTINGS.sr.lookbackCandles
+      ),
+      atrTolerance: clampFloat(
+        sr?.atrTolerance,
+        0.1,
+        3.0,
+        DEFAULT_LAYER_SETTINGS.sr.atrTolerance
+      ),
+      maxZones: clampInt(
+        sr?.maxZones,
+        1,
+        20,
+        DEFAULT_LAYER_SETTINGS.sr.maxZones
+      ),
+    },
+  };
+}
 
 function loadPersistedSettings(): PersistedSettings {
   try {
@@ -40,6 +190,7 @@ function loadPersistedSettings(): PersistedSettings {
         typeof parsed.autoScale === "boolean"
           ? parsed.autoScale
           : DEFAULT_SETTINGS.autoScale,
+      layers: mergeLayerSettings(parsed.layers),
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -54,24 +205,47 @@ function savePersistedSettings(settings: PersistedSettings): void {
   }
 }
 
+export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
+  return {
+    internalSwingN: layers.swings.internalN,
+    majorSwingN: layers.swings.majorN,
+    srLookbackCandles: layers.sr.lookbackCandles,
+    srAtrTolerance: layers.sr.atrTolerance,
+    srMaxZones: layers.sr.maxZones,
+  };
+}
+
 interface ChartState extends PersistedSettings {
   symbols: readonly SymbolInfo[];
   symbolsLoading: boolean;
   symbolsError: string | null;
   connectionStatus: ConnectionStatus;
   serverTimeOffsetMs: number;
+  analysisResult: AnalysisResult | null;
   setSymbol: (symbol: string) => void;
   setTimeframe: (timeframe: Timeframe) => void;
   toggleLogScale: () => void;
   toggleAutoScale: () => void;
+  updateLayers: (updater: (prev: LayerSettings) => LayerSettings) => void;
   setSymbols: (symbols: readonly SymbolInfo[]) => void;
   setSymbolsLoading: (loading: boolean) => void;
   setSymbolsError: (error: string | null) => void;
   setConnectionStatus: (status: ConnectionStatus) => void;
   setServerTimeOffsetMs: (offsetMs: number) => void;
+  setAnalysisResult: (result: AnalysisResult | null) => void;
 }
 
 const initial = loadPersistedSettings();
+
+function persistFromState(s: ChartState): void {
+  savePersistedSettings({
+    symbol: s.symbol,
+    timeframe: s.timeframe,
+    logScale: s.logScale,
+    autoScale: s.autoScale,
+    layers: s.layers,
+  });
+}
 
 export const useChartStore = create<ChartState>((set, get) => ({
   ...initial,
@@ -80,32 +254,32 @@ export const useChartStore = create<ChartState>((set, get) => ({
   symbolsError: null,
   connectionStatus: "connecting",
   serverTimeOffsetMs: 0,
+  analysisResult: null,
 
   setSymbol: (symbol) => {
     const nextSymbol = symbol.toUpperCase();
-    set({ symbol: nextSymbol });
-    const { timeframe, logScale, autoScale } = get();
-    savePersistedSettings({ symbol: nextSymbol, timeframe, logScale, autoScale });
+    set({ symbol: nextSymbol, analysisResult: null });
+    persistFromState(get());
   },
 
   setTimeframe: (timeframe) => {
-    set({ timeframe });
-    const { symbol, logScale, autoScale } = get();
-    savePersistedSettings({ symbol, timeframe, logScale, autoScale });
+    set({ timeframe, analysisResult: null });
+    persistFromState(get());
   },
 
   toggleLogScale: () => {
-    const next = !get().logScale;
-    set({ logScale: next });
-    const { symbol, timeframe, autoScale } = get();
-    savePersistedSettings({ symbol, timeframe, logScale: next, autoScale });
+    set({ logScale: !get().logScale });
+    persistFromState(get());
   },
 
   toggleAutoScale: () => {
-    const next = !get().autoScale;
-    set({ autoScale: next });
-    const { symbol, timeframe, logScale } = get();
-    savePersistedSettings({ symbol, timeframe, logScale, autoScale: next });
+    set({ autoScale: !get().autoScale });
+    persistFromState(get());
+  },
+
+  updateLayers: (updater) => {
+    set({ layers: updater(get().layers) });
+    persistFromState(get());
   },
 
   setSymbols: (symbols) => {
@@ -122,5 +296,8 @@ export const useChartStore = create<ChartState>((set, get) => ({
   },
   setServerTimeOffsetMs: (serverTimeOffsetMs) => {
     set({ serverTimeOffsetMs });
+  },
+  setAnalysisResult: (analysisResult) => {
+    set({ analysisResult });
   },
 }));

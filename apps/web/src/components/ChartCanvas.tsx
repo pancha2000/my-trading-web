@@ -6,13 +6,23 @@ import {
   HistogramSeries,
   PriceScaleMode,
   createChart,
+  createSeriesMarkers,
   type CandlestickData,
   type HistogramData,
   type IChartApi,
   type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
-import type { Candle } from "@trading-app/engine";
+import {
+  selectTopSrZones,
+  type Candle,
+  type EngineConfig,
+} from "@trading-app/engine";
+import { buildChartMarkers } from "../chart/markers.js";
+import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
+import { AnalysisWorkerClient } from "../lib/analysisClient.js";
 import { fetchKlines } from "../lib/api.js";
 import {
   MAX_CANDLES,
@@ -23,7 +33,7 @@ import {
   upsertRecentCandles,
 } from "../lib/candles.js";
 import { BinanceKlineSocket } from "../lib/wsClient.js";
-import { useChartStore } from "../store/useChartStore.js";
+import { layersToEngineConfig, useChartStore } from "../store/useChartStore.js";
 import type { OhlcvReadout } from "../types.js";
 
 const UP_COLOR = "#26a69a";
@@ -59,7 +69,10 @@ export function ChartCanvas() {
   const logScale = useChartStore((s) => s.logScale);
   const autoScale = useChartStore((s) => s.autoScale);
   const symbols = useChartStore((s) => s.symbols);
+  const layers = useChartStore((s) => s.layers);
+  const analysisResult = useChartStore((s) => s.analysisResult);
   const setConnectionStatus = useChartStore((s) => s.setConnectionStatus);
+  const setAnalysisResult = useChartStore((s) => s.setAnalysisResult);
 
   const symbolMeta = useMemo(
     () => symbols.find((item) => item.symbol === symbol),
@@ -72,19 +85,29 @@ export function ChartCanvas() {
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 10 ** -precision;
   }, [symbolMeta, precision]);
 
+  const engineConfig: EngineConfig = useMemo(
+    () => layersToEngineConfig(layers),
+    [layers]
+  );
+
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  const srPrimitiveRef = useRef<SrZonesPrimitive | null>(null);
+  const workerClientRef = useRef<AnalysisWorkerClient | null>(null);
 
   const candlesRef = useRef<Candle[]>([]);
   const candleByTimeRef = useRef<Map<number, Candle>>(new Map());
+  const formingTimeRef = useRef<number | null>(null);
   const isHoveringRef = useRef(false);
-  const lastCandleFormingRef = useRef(true);
   const isPagingRef = useRef(false);
   const hasMoreHistoryRef = useRef(true);
   const generationRef = useRef(0);
   const socketRef = useRef<BinanceKlineSocket | null>(null);
+  const engineConfigRef = useRef<EngineConfig>(engineConfig);
+  engineConfigRef.current = engineConfig;
 
   const [loading, setLoading] = useState(true);
   const [pagingOlder, setPagingOlder] = useState(false);
@@ -93,6 +116,27 @@ export function ChartCanvas() {
 
   const activeContextRef = useRef({ symbol, timeframe });
   activeContextRef.current = { symbol, timeframe };
+
+  const getClosedCandles = useCallback((): Candle[] => {
+    const all = candlesRef.current;
+    if (all.length === 0) return [];
+    const formingTime = formingTimeRef.current;
+    if (formingTime === null) return all;
+    const last = all[all.length - 1];
+    if (last && last.time === formingTime) {
+      return all.slice(0, -1);
+    }
+    return all;
+  }, []);
+
+  const triggerAnalysis = useCallback(() => {
+    const closed = getClosedCandles();
+    if (closed.length === 0) {
+      setAnalysisResult(null);
+      return;
+    }
+    workerClientRef.current?.run(closed, engineConfigRef.current);
+  }, [getClosedCandles, setAnalysisResult]);
 
   const syncLookupMap = useCallback((candles: readonly Candle[]) => {
     const map = new Map<number, Candle>();
@@ -111,12 +155,31 @@ export function ChartCanvas() {
       if (!isHoveringRef.current) {
         const latest = candles[candles.length - 1];
         setReadout(
-          latest ? { ...latest, isForming: lastCandleFormingRef.current } : null
+          latest
+            ? {
+                ...latest,
+                isForming:
+                  formingTimeRef.current !== null &&
+                  latest.time === formingTimeRef.current,
+              }
+            : null
         );
       }
     },
     [syncLookupMap]
   );
+
+  useEffect(() => {
+    const workerClient = new AnalysisWorkerClient((result) => {
+      setAnalysisResult(result);
+    });
+    workerClientRef.current = workerClient;
+
+    return () => {
+      workerClient.dispose();
+      workerClientRef.current = null;
+    };
+  }, [setAnalysisResult]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -187,9 +250,15 @@ export function ChartCanvas() {
     panes[0]?.setStretchFactor(0.8);
     panes[1]?.setStretchFactor(0.2);
 
+    const srPrimitive = new SrZonesPrimitive();
+    candleSeries.attachPrimitive(srPrimitive);
+    const markersPlugin = createSeriesMarkers(candleSeries, []);
+
     chartRef.current = chart;
     candleSeriesRef.current = candleSeries;
     volumeSeriesRef.current = volumeSeries;
+    srPrimitiveRef.current = srPrimitive;
+    markersPluginRef.current = markersPlugin;
 
     const resizeObserver = new ResizeObserver((entries) => {
       const entry = entries[0];
@@ -206,20 +275,25 @@ export function ChartCanvas() {
         isHoveringRef.current = false;
         const latest = candlesRef.current[candlesRef.current.length - 1];
         setReadout(
-          latest ? { ...latest, isForming: lastCandleFormingRef.current } : null
+          latest
+            ? {
+                ...latest,
+                isForming:
+                  formingTimeRef.current !== null &&
+                  latest.time === formingTimeRef.current,
+              }
+            : null
         );
         return;
       }
       const match = candleByTimeRef.current.get(param.time);
       if (match) {
         isHoveringRef.current = true;
-        const latest = candlesRef.current[candlesRef.current.length - 1];
         setReadout({
           ...match,
           isForming:
-            latest !== undefined &&
-            match.time === latest.time &&
-            lastCandleFormingRef.current,
+            formingTimeRef.current !== null &&
+            match.time === formingTimeRef.current,
         });
       }
     });
@@ -265,6 +339,7 @@ export function ChartCanvas() {
         if (addedCount > 0) {
           const prevRange = chart.timeScale().getVisibleLogicalRange();
           applyAllCandlesToChart(merged);
+          triggerAnalysis();
           if (prevRange) {
             chart.timeScale().setVisibleLogicalRange({
               from: prevRange.from + addedCount,
@@ -295,12 +370,16 @@ export function ChartCanvas() {
       resizeObserver.disconnect();
       socketRef.current?.dispose();
       socketRef.current = null;
+      markersPlugin.detach();
+      candleSeries.detachPrimitive(srPrimitive);
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
       volumeSeriesRef.current = null;
+      srPrimitiveRef.current = null;
+      markersPluginRef.current = null;
     };
-  }, [applyAllCandlesToChart]);
+  }, [applyAllCandlesToChart, triggerAnalysis]);
 
   useEffect(() => {
     chartRef.current?.priceScale("right").applyOptions({
@@ -319,6 +398,40 @@ export function ChartCanvas() {
     });
   }, [precision, minMove]);
 
+  // Re-run analysis when engine config parameters change
+  useEffect(() => {
+    triggerAnalysis();
+  }, [
+    engineConfig.internalSwingN,
+    engineConfig.majorSwingN,
+    engineConfig.srLookbackCandles,
+    engineConfig.srAtrTolerance,
+    triggerAnalysis,
+  ]);
+
+  // Sync visual layers (markers + S/R primitives) whenever result or layer settings change
+  useEffect(() => {
+    const markers = buildChartMarkers(analysisResult, layers);
+    markersPluginRef.current?.setMarkers(markers);
+
+    const lastCandle = candlesRef.current[candlesRef.current.length - 1];
+    const currentPrice = lastCandle?.close ?? 0;
+    const zones =
+      layers.sr.enabled && analysisResult
+        ? selectTopSrZones(
+            analysisResult.srZones,
+            currentPrice,
+            layers.sr.maxZones
+          )
+        : [];
+
+    srPrimitiveRef.current?.setZones({
+      zones,
+      supportColor: layers.sr.supportColor,
+      resistanceColor: layers.sr.resistanceColor,
+    });
+  }, [analysisResult, layers]);
+
   useEffect(() => {
     generationRef.current += 1;
     const gen = generationRef.current;
@@ -329,12 +442,19 @@ export function ChartCanvas() {
 
     candlesRef.current = [];
     candleByTimeRef.current.clear();
+    formingTimeRef.current = null;
     isHoveringRef.current = false;
-    lastCandleFormingRef.current = true;
     isPagingRef.current = false;
     hasMoreHistoryRef.current = true;
     candleSeriesRef.current?.setData([]);
     volumeSeriesRef.current?.setData([]);
+    markersPluginRef.current?.setMarkers([]);
+    srPrimitiveRef.current?.setZones({
+      zones: [],
+      supportColor: layers.sr.supportColor,
+      resistanceColor: layers.sr.resistanceColor,
+    });
+    setAnalysisResult(null);
     setReadout(null);
     setErrorMsg(null);
     setLoading(true);
@@ -352,11 +472,14 @@ export function ChartCanvas() {
         );
         if (gen !== generationRef.current) return;
 
+        const newest = initial[initial.length - 1];
+        formingTimeRef.current = newest ? newest.time : null;
         hasMoreHistoryRef.current =
           initial.length >= 1500 && initial.length < MAX_CANDLES;
         applyAllCandlesToChart(initial);
         chartRef.current?.timeScale().fitContent();
         setLoading(false);
+        triggerAnalysis();
 
         const ws = new BinanceKlineSocket(symbol, timeframe, {
           onStatus: (status) => {
@@ -366,7 +489,20 @@ export function ChartCanvas() {
           },
           onKline: (parsed) => {
             if (gen !== generationRef.current) return;
-            lastCandleFormingRef.current = !parsed.isClosed;
+
+            const prevForming = formingTimeRef.current;
+            let shouldAnalyze = false;
+
+            if (parsed.isClosed) {
+              formingTimeRef.current = null;
+              shouldAnalyze = true;
+            } else {
+              if (prevForming !== null && parsed.candle.time > prevForming) {
+                shouldAnalyze = true;
+              }
+              formingTimeRef.current = parsed.candle.time;
+            }
+
             const next = applyLiveKline(
               candlesRef.current,
               parsed.candle,
@@ -384,6 +520,10 @@ export function ChartCanvas() {
                 isForming: !parsed.isClosed,
               });
             }
+
+            if (shouldAnalyze) {
+              triggerAnalysis();
+            }
           },
           onReconnected: () => {
             if (gen !== generationRef.current) return;
@@ -399,7 +539,10 @@ export function ChartCanvas() {
                   recent,
                   MAX_CANDLES
                 );
+                const latest = merged[merged.length - 1];
+                formingTimeRef.current = latest ? latest.time : null;
                 applyAllCandlesToChart(merged);
+                triggerAnalysis();
                 if (prevRange) {
                   chartRef.current
                     ?.timeScale()
@@ -429,7 +572,9 @@ export function ChartCanvas() {
       socketRef.current?.dispose();
       socketRef.current = null;
     };
-  }, [symbol, timeframe, setConnectionStatus, applyAllCandlesToChart]);
+    // Color refs inside initial clear only depend on current store state; symbol/timeframe triggers reload.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [symbol, timeframe, setConnectionStatus, setAnalysisResult, applyAllCandlesToChart, triggerAnalysis]);
 
   const changePct =
     readout && readout.open > 0
@@ -446,16 +591,28 @@ export function ChartCanvas() {
         {readout && (
           <div className="tv-legend-values">
             <span>
-              O <strong className={isUp ? "is-up" : "is-down"}>{formatPrice(readout.open, precision)}</strong>
+              O{" "}
+              <strong className={isUp ? "is-up" : "is-down"}>
+                {formatPrice(readout.open, precision)}
+              </strong>
             </span>
             <span>
-              H <strong className={isUp ? "is-up" : "is-down"}>{formatPrice(readout.high, precision)}</strong>
+              H{" "}
+              <strong className={isUp ? "is-up" : "is-down"}>
+                {formatPrice(readout.high, precision)}
+              </strong>
             </span>
             <span>
-              L <strong className={isUp ? "is-up" : "is-down"}>{formatPrice(readout.low, precision)}</strong>
+              L{" "}
+              <strong className={isUp ? "is-up" : "is-down"}>
+                {formatPrice(readout.low, precision)}
+              </strong>
             </span>
             <span>
-              C <strong className={isUp ? "is-up" : "is-down"}>{formatPrice(readout.close, precision)}</strong>
+              C{" "}
+              <strong className={isUp ? "is-up" : "is-down"}>
+                {formatPrice(readout.close, precision)}
+              </strong>
             </span>
             {changePct !== null && (
               <span className={isUp ? "is-up" : "is-down"}>
@@ -477,7 +634,9 @@ export function ChartCanvas() {
 
       {loading && (
         <div className="tv-chart-overlay">
-          <span>Loading {symbol} {timeframe === "1d" ? "1D" : timeframe}…</span>
+          <span>
+            Loading {symbol} {timeframe === "1d" ? "1D" : timeframe}…
+          </span>
         </div>
       )}
 
