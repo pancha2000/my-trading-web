@@ -145,6 +145,8 @@ export function detectStructureBreaks(
             pivotTime: broken.pivotTime,
             breakTime: candle.time,
             scope,
+            trendBefore: "none",
+            trendAfter: "bullish",
             formedAt: candle.time,
             status: "active",
           });
@@ -175,6 +177,8 @@ export function detectStructureBreaks(
             pivotTime: broken.pivotTime,
             breakTime: candle.time,
             scope,
+            trendBefore: "none",
+            trendAfter: "bearish",
             formedAt: candle.time,
             status: "active",
           });
@@ -217,6 +221,8 @@ export function detectStructureBreaks(
           pivotTime: brokenProt.pivotTime,
           breakTime: candle.time,
           scope,
+          trendBefore: "bullish",
+          trendAfter: "bearish",
           formedAt: candle.time,
           status: "active",
         });
@@ -250,6 +256,8 @@ export function detectStructureBreaks(
             pivotTime: broken.pivotTime,
             breakTime: candle.time,
             scope,
+            trendBefore: "bullish",
+            trendAfter: "bullish",
             formedAt: candle.time,
             status: "active",
           });
@@ -290,6 +298,8 @@ export function detectStructureBreaks(
         pivotTime: brokenProt.pivotTime,
         breakTime: candle.time,
         scope,
+        trendBefore: "bearish",
+        trendAfter: "bullish",
         formedAt: candle.time,
         status: "active",
       });
@@ -323,6 +333,8 @@ export function detectStructureBreaks(
           pivotTime: broken.pivotTime,
           breakTime: candle.time,
           scope,
+          trendBefore: "bearish",
+          trendAfter: "bearish",
           formedAt: candle.time,
           status: "active",
         });
@@ -341,18 +353,16 @@ export function detectStructureBreaks(
 }
 
 /**
- * Selects up to maxItems structure breaks matching the requested scope,
- * prioritizing levels nearest to currentPrice (tie-broken by most recent breakTime).
+ * Selects up to maxEvents structure breaks matching the requested scope,
+ * ordered chronologically (most recent last maxEvents by breakTime).
  */
 export function selectStructureBreaks(
   internalBreaks: readonly StructureBreak[],
   majorBreaks: readonly StructureBreak[],
-  currentPrice: number,
   scope: StructureBreakScopeSetting,
-  maxItems = 10
+  maxEvents = 50
 ): StructureBreak[] {
-  const limit = Math.max(0, Math.floor(maxItems));
-  if (limit === 0) return [];
+  const limit = Math.max(0, Math.floor(maxEvents));
 
   const combined =
     scope === "internal"
@@ -361,12 +371,10 @@ export function selectStructureBreaks(
         ? [...majorBreaks]
         : [...internalBreaks, ...majorBreaks];
 
-  return combined
-    .sort((a, b) => {
-      const distA = Math.abs(a.level - currentPrice);
-      const distB = Math.abs(b.level - currentPrice);
-      if (distA !== distB) return distA - distB;
-      return b.breakTime - a.breakTime;
-    })
-    .slice(0, limit);
+  combined.sort((a, b) => a.breakTime - b.breakTime || a.pivotTime - b.pivotTime);
+
+  if (limit === 0 || combined.length <= limit) {
+    return combined;
+  }
+  return combined.slice(combined.length - limit);
 }

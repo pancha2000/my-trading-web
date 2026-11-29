@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { fetchServerTime, fetchSymbols } from "./lib/api.js";
 import { useChartStore } from "./store/useChartStore.js";
 import { TopBar } from "./components/TopBar.js";
@@ -6,15 +6,35 @@ import { LeftRail } from "./components/LeftRail.js";
 import { ChartCanvas } from "./components/ChartCanvas.js";
 import { AnalysisPanel } from "./components/AnalysisPanel.js";
 import { StatusBar } from "./components/StatusBar.js";
+import { ReplayView } from "./components/ReplayView.js";
 
 const SYMBOLS_REFRESH_MS = 60 * 60 * 1000;
 const TIME_SYNC_MS = 60 * 1000;
 
 export function App() {
+  const [pathname, setPathname] = useState(() => window.location.pathname);
+
   const setSymbols = useChartStore((s) => s.setSymbols);
   const setSymbolsLoading = useChartStore((s) => s.setSymbolsLoading);
   const setSymbolsError = useChartStore((s) => s.setSymbolsError);
   const setServerTimeOffsetMs = useChartStore((s) => s.setServerTimeOffsetMs);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setPathname(window.location.pathname);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+    };
+  }, []);
+
+  const navigate = (nextPath: string) => {
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState(null, "", nextPath);
+    }
+    setPathname(nextPath);
+  };
 
   useEffect(() => {
     let disposed = false;
@@ -72,9 +92,23 @@ export function App() {
     };
   }, [setSymbols, setSymbolsLoading, setSymbolsError, setServerTimeOffsetMs]);
 
+  if (pathname === "/dev/replay") {
+    return (
+      <ReplayView
+        onExitReplay={() => {
+          navigate("/");
+        }}
+      />
+    );
+  }
+
   return (
     <div className="tv-shell">
-      <TopBar />
+      <TopBar
+        onOpenReplay={() => {
+          navigate("/dev/replay");
+        }}
+      />
       <main className="tv-workspace">
         <LeftRail />
         <ChartCanvas />

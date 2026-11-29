@@ -534,3 +534,115 @@ button {
 .tv-clock {
   font-variant-numeric: tabular-nums;
 }
+
+/* Replay debug view (/dev/replay) */
+.tv-replay-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.tv-replay-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tv-replay-slider {
+  width: 140px;
+  accent-color: var(--tv-accent);
+}
+
+.tv-replay-counter {
+  font-size: 11px;
+  color: var(--tv-text-muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 68px;
+  text-align: right;
+}
+
+.tv-replay-workspace {
+  display: grid;
+  grid-template-columns: 1fr 440px;
+  min-height: 0;
+  min-width: 0;
+}
+
+.tv-replay-debug {
+  border-left: 1px solid var(--tv-border);
+  background: var(--tv-surface);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.tv-replay-scope-select {
+  height: 24px;
+  padding: 0 6px;
+  background: var(--tv-bg);
+  color: var(--tv-text);
+  border: 1px solid var(--tv-border);
+  border-radius: 3px;
+  font-size: 11px;
+}
+
+.tv-replay-trends {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--tv-border);
+  font-size: 11px;
+  color: var(--tv-text-muted);
+}
+
+.tv-replay-trends strong.is-bullish {
+  color: var(--tv-up);
+}
+
+.tv-replay-trends strong.is-bearish {
+  color: var(--tv-down);
+}
+
+.tv-replay-trends strong.is-none {
+  color: var(--tv-text);
+}
+
+.tv-replay-table-wrap {
+  flex: 1;
+  overflow: auto;
+}
+
+.tv-replay-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tv-replay-table th {
+  position: sticky;
+  top: 0;
+  background: var(--tv-surface-elevated);
+  color: var(--tv-text-muted);
+  font-weight: 600;
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--tv-border);
+}
+
+.tv-replay-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid rgba(42, 46, 57, 0.5);
+  white-space: nowrap;
+}
+
+.tv-replay-table td.is-bullish {
+  color: var(--tv-up);
+  font-weight: 600;
+}
+
+.tv-replay-table td.is-bearish {
+  color: var(--tv-down);
+  font-weight: 600;
+}

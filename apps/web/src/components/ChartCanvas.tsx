@@ -448,9 +448,8 @@ export function ChartCanvas() {
         ? selectStructureBreaks(
             analysisResult.structureBreaks.internal,
             analysisResult.structureBreaks.major,
-            currentPrice,
             layers.bosChoch.scope,
-            10
+            layers.bosChoch.maxEvents
           )
         : [];
 

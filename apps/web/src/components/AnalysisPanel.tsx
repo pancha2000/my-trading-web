@@ -298,6 +298,26 @@ export function AnalysisPanel() {
                 </select>
               </label>
               <label className="tv-setting-field">
+                <span>Last N (0=All)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={500}
+                  step={10}
+                  value={layers.bosChoch.maxEvents}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    const val = Number.isFinite(parsed)
+                      ? Math.max(0, Math.min(500, Math.round(parsed)))
+                      : 50;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      bosChoch: { ...prev.bosChoch, maxEvents: val },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
                 <span>Show Labels</span>
                 <input
                   type="checkbox"

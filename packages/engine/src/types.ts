@@ -82,6 +82,7 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
 
 export type StructureBreakType = "BOS" | "CHoCH";
 export type StructureBreakDirection = "bullish" | "bearish";
+export type StructureBreakTrendState = "none" | "bullish" | "bearish";
 export type StructureBreakScopeSetting = "internal" | "major" | "both";
 
 export interface StructureBreak {
@@ -92,6 +93,8 @@ export interface StructureBreak {
   readonly pivotTime: number;
   readonly breakTime: number;
   readonly scope: SwingScope;
+  readonly trendBefore: StructureBreakTrendState;
+  readonly trendAfter: StructureBreakDirection;
   readonly formedAt: number;
   readonly status: "active";
 }

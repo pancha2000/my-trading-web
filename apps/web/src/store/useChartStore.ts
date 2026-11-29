@@ -29,6 +29,7 @@ export interface LayerSettings {
     enabled: boolean;
     scope: StructureBreakScopeSetting;
     showLabels: boolean;
+    maxEvents: number;
     bullishColor: string;
     bearishColor: string;
   };
@@ -59,6 +60,7 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     enabled: true,
     scope: "both",
     showLabels: true,
+    maxEvents: 50,
     bullishColor: "#26a69a",
     bearishColor: "#ef5350",
   },
@@ -169,6 +171,12 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         typeof bc?.showLabels === "boolean"
           ? bc.showLabels
           : DEFAULT_LAYER_SETTINGS.bosChoch.showLabels,
+      maxEvents: clampInt(
+        bc?.maxEvents,
+        0,
+        500,
+        DEFAULT_LAYER_SETTINGS.bosChoch.maxEvents
+      ),
       bullishColor: pickColor(
         bc?.bullishColor,
         DEFAULT_LAYER_SETTINGS.bosChoch.bullishColor

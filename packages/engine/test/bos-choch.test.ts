@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Candle, SwingPoint } from "../src/types.js";
-import { detectStructureBreaks } from "../src/bosChoch.js";
+import { detectStructureBreaks, selectStructureBreaks } from "../src/bosChoch.js";
 
 function bar(
   idx: number,
@@ -88,6 +88,8 @@ describe("detectStructureBreaks (BOS & CHoCH)", () => {
         pivotTime: 1120,
         breakTime: 1300,
         scope: "major",
+        trendBefore: "none",
+        trendAfter: "bullish",
         formedAt: 1300,
         status: "active",
       },
@@ -191,5 +193,104 @@ describe("detectStructureBreaks (BOS & CHoCH)", () => {
     expect(res.breaks).toHaveLength(1);
     expect(res.breaks[0]?.type).toBe("BOS");
     expect(res.breaks[0]?.direction).toBe("bearish");
+  });
+
+  it("follows bullish BOS -> BOS -> CHoCH down -> bearish BOS (no CHoCH until bullish break of protected high)", () => {
+    const candles = [
+      bar(0, 100, 104, 99, 102),
+      bar(1, 102, 106, 101, 104),
+      bar(2, 104, 110, 103, 105), // H1=110 (confirmed idx 4)
+      bar(3, 105, 107, 95, 97), // L1=95 (lowest of leg 1)
+      bar(4, 97, 106, 96, 105),
+      bar(5, 105, 115, 104, 113), // BOS #1 bullish (none -> bullish, protLow=95)
+      bar(6, 113, 120, 112, 116), // H2=120 (confirmed idx 8)
+      bar(7, 116, 118, 106, 108), // L2=106 (lowest of leg 2)
+      bar(8, 108, 115, 107, 114),
+      bar(9, 114, 125, 113, 123), // BOS #2 bullish (bullish -> bullish, protLow=106)
+      bar(10, 123, 124, 103, 104), // CHoCH bearish below protLow=106 (bullish -> bearish, protHigh=125 at idx 9)
+      bar(11, 104, 108, 101, 105),
+      bar(12, 105, 109, 98, 102), // L3=98 (confirmed idx 14)
+      bar(13, 102, 116, 101, 114), // H3=116 (confirmed idx 15; intermediate high < protHigh 125)
+      bar(14, 114, 115, 106, 108),
+      bar(15, 108, 112, 100, 101),
+      bar(16, 101, 104, 94, 95), // Bearish break below L3=98 -> MUST be BOS (bearish -> bearish), protHigh=116!
+      bar(17, 95, 117, 94, 115), // Wick above protHigh=116, close 115 <= 116 -> sweep only, NO CHoCH!
+      bar(18, 115, 128, 114, 127), // Closes above protHigh=116 -> Bullish CHoCH (bearish -> bullish)!
+    ];
+    const swings = [
+      swing(2, "high", 110, 2, "major"),
+      swing(3, "low", 95, 2, "major"),
+      swing(6, "high", 120, 2, "major"),
+      swing(7, "low", 106, 2, "major"),
+      swing(12, "low", 98, 2, "major"),
+      swing(13, "high", 116, 2, "major"),
+    ];
+
+    const res = detectStructureBreaks(candles, swings, "major");
+    expect(
+      res.breaks.map((b) => [
+        b.type,
+        b.direction,
+        b.trendBefore,
+        b.trendAfter,
+        b.breakTime,
+      ])
+    ).toEqual([
+      ["BOS", "bullish", "none", "bullish", candles[5]?.time],
+      ["BOS", "bullish", "bullish", "bullish", candles[9]?.time],
+      ["CHoCH", "bearish", "bullish", "bearish", candles[10]?.time],
+      ["BOS", "bearish", "bearish", "bearish", candles[16]?.time],
+      ["CHoCH", "bullish", "bearish", "bullish", candles[18]?.time],
+    ]);
+  });
+
+  it("tracks internal and major trends independently", () => {
+    const candles = [
+      bar(0, 100, 102, 99, 101),
+      bar(1, 101, 104, 100, 103),
+      bar(2, 103, 108, 102, 104), // internal H1=108
+      bar(3, 104, 105, 96, 97), // internal L1=96
+      bar(4, 97, 106, 97, 105),
+      bar(5, 105, 112, 104, 110), // internal BOS bullish
+      bar(6, 110, 111, 93, 94), // internal CHoCH bearish
+    ];
+    const internalSwings = [
+      swing(2, "high", 108, 2, "internal"),
+      swing(3, "low", 96, 2, "internal"),
+    ];
+    const majorSwings: SwingPoint[] = []; // no major swings confirmed yet
+
+    const intRes = detectStructureBreaks(candles, internalSwings, "internal");
+    const majRes = detectStructureBreaks(candles, majorSwings, "major");
+    expect(intRes.breaks.map((b) => [b.type, b.trendAfter])).toEqual([
+      ["BOS", "bullish"],
+      ["CHoCH", "bearish"],
+    ]);
+    expect(majRes.breaks).toEqual([]);
+  });
+
+  it("selectStructureBreaks selects chronologically by last N events without price-distance filtering", () => {
+    const mkBreak = (t: number, scope: "internal" | "major", level: number) => ({
+      id: `break:${scope}:BOS:${String(t)}:${String(t + 60)}`,
+      type: "BOS" as const,
+      direction: "bullish" as const,
+      level,
+      pivotTime: t,
+      breakTime: t + 60,
+      scope,
+      trendBefore: "bullish" as const,
+      trendAfter: "bullish" as const,
+      formedAt: t + 60,
+      status: "active" as const,
+    });
+
+    const internal = [mkBreak(100, "internal", 10), mkBreak(300, "internal", 99999)];
+    const major = [mkBreak(200, "major", 50000)];
+
+    const last2 = selectStructureBreaks(internal, major, "both", 2);
+    expect(last2.map((b) => b.breakTime)).toEqual([260, 360]);
+
+    const all = selectStructureBreaks(internal, major, "both", 0);
+    expect(all).toHaveLength(3);
   });
 });

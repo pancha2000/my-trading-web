@@ -1,0 +1,501 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  CandlestickSeries,
+  ColorType,
+  CrosshairMode,
+  HistogramSeries,
+  createChart,
+  createSeriesMarkers,
+  type CandlestickData,
+  type HistogramData,
+  type IChartApi,
+  type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  type Time,
+  type UTCTimestamp,
+} from "lightweight-charts";
+import {
+  TIMEFRAMES,
+  analyze,
+  selectStructureBreaks,
+  selectTopSrZones,
+  type Candle,
+  type StructureBreakScopeSetting,
+} from "@trading-app/engine";
+import { buildChartMarkers } from "../chart/markers.js";
+import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
+import { StructureBreaksPrimitive } from "../chart/structureBreaksPrimitive.js";
+import { fetchKlines } from "../lib/api.js";
+import { formatPrice } from "../lib/candles.js";
+import { layersToEngineConfig, useChartStore } from "../store/useChartStore.js";
+
+const UP_COLOR = "#26a69a";
+const DOWN_COLOR = "#ef5350";
+
+function formatUtcShort(sec: number): string {
+  const d = new Date(sec * 1000);
+  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(d.getUTCDate()).padStart(2, "0");
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const min = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${mm}-${dd} ${hh}:${min}`;
+}
+
+function toChartTime(sec: number): UTCTimestamp {
+  return sec as UTCTimestamp;
+}
+
+function toCandleDatum(c: Candle): CandlestickData<UTCTimestamp> {
+  return {
+    time: toChartTime(c.time),
+    open: c.open,
+    high: c.high,
+    low: c.low,
+    close: c.close,
+  };
+}
+
+function toVolDatum(c: Candle): HistogramData<UTCTimestamp> {
+  return {
+    time: toChartTime(c.time),
+    value: c.volume,
+    color:
+      c.close >= c.open
+        ? "rgba(38, 166, 154, 0.5)"
+        : "rgba(239, 83, 80, 0.5)",
+  };
+}
+
+export interface ReplayViewProps {
+  readonly onExitReplay: () => void;
+}
+
+export function ReplayView({ onExitReplay }: ReplayViewProps) {
+  const symbol = useChartStore((s) => s.symbol);
+  const timeframe = useChartStore((s) => s.timeframe);
+  const symbols = useChartStore((s) => s.symbols);
+  const layers = useChartStore((s) => s.layers);
+  const setTimeframe = useChartStore((s) => s.setTimeframe);
+
+  const symbolMeta = useMemo(
+    () => symbols.find((item) => item.symbol === symbol),
+    [symbols, symbol]
+  );
+  const precision = symbolMeta?.precision ?? 2;
+
+  const [allCandles, setAllCandles] = useState<Candle[]>([]);
+  const [stepIndex, setStepIndex] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [scopeFilter, setScopeFilter] =
+    useState<StructureBreakScopeSetting>("both");
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  const srPrimitiveRef = useRef<SrZonesPrimitive | null>(null);
+  const bosPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const chart = createChart(el, {
+      layout: {
+        background: { type: ColorType.Solid, color: "#131722" },
+        textColor: "#d1d4dc",
+        fontFamily:
+          "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif",
+      },
+      grid: {
+        vertLines: { color: "#2a2e39" },
+        horzLines: { color: "#2a2e39" },
+      },
+      crosshair: { mode: CrosshairMode.Normal },
+      rightPriceScale: {
+        borderColor: "#2a2e39",
+        autoScale: true,
+        scaleMargins: { top: 0.14, bottom: 0.08 },
+      },
+      timeScale: {
+        borderColor: "#2a2e39",
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: 8,
+      },
+      width: el.clientWidth,
+      height: el.clientHeight,
+    });
+
+    const candleSeries = chart.addSeries(
+      CandlestickSeries,
+      {
+        upColor: UP_COLOR,
+        downColor: DOWN_COLOR,
+        borderVisible: false,
+        wickUpColor: UP_COLOR,
+        wickDownColor: DOWN_COLOR,
+      },
+      0
+    );
+
+    const volumeSeries = chart.addSeries(
+      HistogramSeries,
+      {
+        priceFormat: { type: "volume" },
+        priceScaleId: "",
+        lastValueVisible: false,
+        priceLineVisible: false,
+      },
+      1
+    );
+
+    const panes = chart.panes();
+    panes[0]?.setStretchFactor(0.8);
+    panes[1]?.setStretchFactor(0.2);
+
+    const srPrimitive = new SrZonesPrimitive();
+    const bosPrimitive = new StructureBreaksPrimitive();
+    candleSeries.attachPrimitive(srPrimitive);
+    candleSeries.attachPrimitive(bosPrimitive);
+    const markersPlugin = createSeriesMarkers(candleSeries, []);
+
+    chartRef.current = chart;
+    candleSeriesRef.current = candleSeries;
+    volumeSeriesRef.current = volumeSeries;
+    srPrimitiveRef.current = srPrimitive;
+    bosPrimitiveRef.current = bosPrimitive;
+    markersPluginRef.current = markersPlugin;
+
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      if (width > 0 && height > 0) {
+        chart.resize(Math.floor(width), Math.floor(height));
+      }
+    });
+    ro.observe(el);
+
+    return () => {
+      ro.disconnect();
+      markersPlugin.detach();
+      candleSeries.detachPrimitive(srPrimitive);
+      candleSeries.detachPrimitive(bosPrimitive);
+      chart.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setPlaying(false);
+    setErrorMsg(null);
+
+    void fetchKlines(symbol, timeframe, 1500, undefined, controller.signal)
+      .then((raw) => {
+        if (controller.signal.aborted) return;
+        const closed = raw.length > 1 ? raw.slice(0, -1) : raw;
+        setAllCandles(closed);
+        setStepIndex(Math.min(Math.max(0, closed.length - 1), 120));
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setLoading(false);
+        setErrorMsg(
+          err instanceof Error ? err.message : "Failed to load replay candles"
+        );
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [symbol, timeframe]);
+
+  useEffect(() => {
+    if (!playing) return;
+    const id = window.setInterval(() => {
+      setStepIndex((prev) => {
+        if (prev >= allCandles.length - 1) {
+          setPlaying(false);
+          return prev;
+        }
+        return prev + 1;
+      });
+    }, 120);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, [playing, allCandles.length]);
+
+  const visibleCandles = useMemo(
+    () => allCandles.slice(0, stepIndex + 1),
+    [allCandles, stepIndex]
+  );
+
+  const engineConfig = useMemo(() => layersToEngineConfig(layers), [layers]);
+
+  const analysis = useMemo(() => {
+    if (visibleCandles.length === 0) return null;
+    return analyze(visibleCandles, engineConfig);
+  }, [visibleCandles, engineConfig]);
+
+  useEffect(() => {
+    candleSeriesRef.current?.setData(visibleCandles.map(toCandleDatum));
+    volumeSeriesRef.current?.setData(visibleCandles.map(toVolDatum));
+
+    const last = visibleCandles[visibleCandles.length - 1];
+    const currentPrice = last?.close ?? 0;
+
+    markersPluginRef.current?.setMarkers(buildChartMarkers(analysis, layers));
+
+    const zones =
+      layers.sr.enabled && analysis
+        ? selectTopSrZones(analysis.srZones, currentPrice, layers.sr.maxZones)
+        : [];
+    srPrimitiveRef.current?.setZones({
+      zones,
+      supportColor: layers.sr.supportColor,
+      resistanceColor: layers.sr.resistanceColor,
+    });
+
+    const breaks =
+      layers.bosChoch.enabled && analysis
+        ? selectStructureBreaks(
+            analysis.structureBreaks.internal,
+            analysis.structureBreaks.major,
+            scopeFilter,
+            layers.bosChoch.maxEvents
+          )
+        : [];
+    bosPrimitiveRef.current?.setBreaks({
+      breaks,
+      showLabels: layers.bosChoch.showLabels,
+      bullishColor: layers.bosChoch.bullishColor,
+      bearishColor: layers.bosChoch.bearishColor,
+    });
+  }, [visibleCandles, analysis, layers, scopeFilter]);
+
+  const debugEvents = useMemo(() => {
+    if (!analysis) return [];
+    const list = selectStructureBreaks(
+      analysis.structureBreaks.internal,
+      analysis.structureBreaks.major,
+      scopeFilter,
+      0
+    );
+    return [...list].reverse();
+  }, [analysis, scopeFilter]);
+
+  const internalTrend =
+    analysis?.structureBreaks.internal[
+      analysis.structureBreaks.internal.length - 1
+    ]?.trendAfter ?? "none";
+  const majorTrend =
+    analysis?.structureBreaks.major[
+      analysis.structureBreaks.major.length - 1
+    ]?.trendAfter ?? "none";
+  const currentCandle = visibleCandles[visibleCandles.length - 1];
+
+  return (
+    <div className="tv-shell">
+      <header className="tv-topbar">
+        <button
+          type="button"
+          className="tv-scale-btn"
+          onClick={onExitReplay}
+        >
+          ← Live Chart
+        </button>
+
+        <div className="tv-divider" />
+
+        <span className="tv-symbol-name">
+          {symbol} Replay
+        </span>
+
+        <div className="tv-divider" />
+
+        <nav className="tv-timeframes" aria-label="Replay timeframes">
+          {TIMEFRAMES.map((tf) => (
+            <button
+              key={tf}
+              type="button"
+              className={`tv-tf-btn ${tf === timeframe ? "is-active" : ""}`}
+              onClick={() => {
+                setTimeframe(tf);
+              }}
+            >
+              {tf === "1d" ? "1D" : tf}
+            </button>
+          ))}
+        </nav>
+
+        <div className="tv-topbar-spacer" />
+
+        <div className="tv-replay-controls">
+          <button
+            type="button"
+            className="tv-scale-btn"
+            onClick={() => {
+              setPlaying(false);
+              setStepIndex(Math.min(49, Math.max(0, allCandles.length - 1)));
+            }}
+          >
+            Reset
+          </button>
+          <button
+            type="button"
+            className="tv-scale-btn"
+            onClick={() => {
+              setPlaying(false);
+              setStepIndex((i) => Math.max(0, i - 1));
+            }}
+          >
+            -1
+          </button>
+          <button
+            type="button"
+            className={`tv-scale-btn ${playing ? "is-active" : ""}`}
+            onClick={() => {
+              setPlaying((p) => !p);
+            }}
+          >
+            {playing ? "Pause" : "Play"}
+          </button>
+          <button
+            type="button"
+            className="tv-scale-btn"
+            onClick={() => {
+              setPlaying(false);
+              setStepIndex((i) =>
+                Math.min(Math.max(0, allCandles.length - 1), i + 1)
+              );
+            }}
+          >
+            +1
+          </button>
+          <button
+            type="button"
+            className="tv-scale-btn"
+            onClick={() => {
+              setPlaying(false);
+              setStepIndex(Math.max(0, allCandles.length - 1));
+            }}
+          >
+            End
+          </button>
+          <input
+            type="range"
+            className="tv-replay-slider"
+            min={0}
+            max={Math.max(0, allCandles.length - 1)}
+            value={stepIndex}
+            onChange={(e) => {
+              setPlaying(false);
+              setStepIndex(Number(e.target.value) || 0);
+            }}
+          />
+          <span className="tv-replay-counter">
+            {allCandles.length > 0 ? stepIndex + 1 : 0}/{allCandles.length}
+          </span>
+        </div>
+      </header>
+
+      <main className="tv-replay-workspace">
+        <div className="tv-chart-area">
+          <div ref={containerRef} className="tv-chart-canvas" />
+          {loading && (
+            <div className="tv-chart-overlay">
+              <span>Loading replay history…</span>
+            </div>
+          )}
+          {errorMsg && (
+            <div className="tv-chart-overlay is-error">
+              <span>{errorMsg}</span>
+            </div>
+          )}
+        </div>
+
+        <aside className="tv-replay-debug" aria-label="BOS/CHoCH Debug Log">
+          <div className="tv-panel-header">
+            <span>BOS / CHoCH Debug ({debugEvents.length})</span>
+            <select
+              className="tv-replay-scope-select"
+              value={scopeFilter}
+              onChange={(e) => {
+                setScopeFilter(e.target.value as StructureBreakScopeSetting);
+              }}
+            >
+              <option value="both">Both</option>
+              <option value="major">Major</option>
+              <option value="internal">Internal</option>
+            </select>
+          </div>
+
+          <div className="tv-replay-trends">
+            <span>
+              Major:{" "}
+              <strong className={`is-${majorTrend}`}>{majorTrend}</strong>
+            </span>
+            <span>
+              Internal:{" "}
+              <strong className={`is-${internalTrend}`}>{internalTrend}</strong>
+            </span>
+          </div>
+
+          <div className="tv-replay-table-wrap">
+            <table className="tv-replay-table">
+              <thead>
+                <tr>
+                  <th>Scope</th>
+                  <th>Event</th>
+                  <th>Level</th>
+                  <th>Pivot</th>
+                  <th>Break</th>
+                  <th>Trend</th>
+                </tr>
+              </thead>
+              <tbody>
+                {debugEvents.map((ev) => (
+                  <tr key={ev.id}>
+                    <td>{ev.scope === "internal" ? "int" : "maj"}</td>
+                    <td className={`is-${ev.direction}`}>
+                      {ev.scope === "internal" ? `i${ev.type}` : ev.type}
+                    </td>
+                    <td>{formatPrice(ev.level, precision)}</td>
+                    <td>{formatUtcShort(ev.pivotTime)}</td>
+                    <td>{formatUtcShort(ev.breakTime)}</td>
+                    <td>
+                      {ev.trendBefore} → {ev.trendAfter}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </aside>
+      </main>
+
+      <footer className="tv-statusbar">
+        <div className="tv-status-left">
+          <span className="tv-status-text">Dev Replay</span>
+          <span>
+            {currentCandle
+              ? `Candle: ${formatUtcShort(currentCandle.time)} UTC`
+              : "No candles"}
+          </span>
+        </div>
+        <div className="tv-status-right">
+          <span>
+            {symbol} · {timeframe === "1d" ? "1D" : timeframe}
+          </span>
+        </div>
+      </footer>
+    </div>
+  );
+}

@@ -6,7 +6,11 @@ function formatTimeframeLabel(tf: Timeframe): string {
   return tf === "1d" ? "1D" : tf;
 }
 
-export function TopBar() {
+export interface TopBarProps {
+  readonly onOpenReplay?: () => void;
+}
+
+export function TopBar({ onOpenReplay }: TopBarProps) {
   const symbol = useChartStore((s) => s.symbol);
   const timeframe = useChartStore((s) => s.timeframe);
   const logScale = useChartStore((s) => s.logScale);
@@ -180,6 +184,19 @@ export function TopBar() {
       <div className="tv-topbar-spacer" />
 
       <div className="tv-scale-controls">
+        {onOpenReplay && (
+          <a
+            href="/dev/replay"
+            className="tv-scale-btn tv-replay-link"
+            onClick={(e) => {
+              e.preventDefault();
+              onOpenReplay();
+            }}
+            title="Open candle-by-candle replay debug view"
+          >
+            Replay
+          </a>
+        )}
         <button
           type="button"
           className={`tv-scale-btn ${logScale ? "is-active" : ""}`}
