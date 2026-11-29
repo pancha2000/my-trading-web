@@ -130,21 +130,34 @@ describe("detectFvgs", () => {
     expect(after4[0]?.filledAt).toBe(candles[4]?.time);
   });
 
-  it("expires unmitigated FVGs after 500 candles", () => {
+  it("keeps unfilled FVGs open beyond 500 candles by default and expires only when fvgMaxAgeCandles > 0", () => {
     const candles: Candle[] = [
       bar(0, 99, 100, 98, 99.5),
       bar(1, 100, 108, 99.5, 107),
       bar(2, 107, 110, 106, 109), // FVG formed at idx 2
     ];
-    for (let i = 3; i <= 502; i++) {
+    for (let i = 3; i <= 600; i++) {
       candles.push(bar(i, 109, 111, 108, 110));
     }
     const atr = Array.from({ length: candles.length }, () => 10);
 
-    const beforeExpiry = detectFvgs(candles.slice(0, 502), atr.slice(0, 502));
+    // Default (fvgMaxAgeCandles = 0): still open and selected after 600 candles
+    const defaultResult = detectFvgs(candles, atr);
+    expect(defaultResult).toHaveLength(1);
+    expect(defaultResult[0]?.status).toBe("open");
+    expect(selectFvgs(defaultResult, 110, true, 10)).toHaveLength(1);
+
+    // Explicit max age = 500: open before 500 candles, expired at 500 candles
+    const beforeExpiry = detectFvgs(candles.slice(0, 502), atr.slice(0, 502), {
+      fvgMinAtrMultiple: 0.1,
+      fvgMaxAgeCandles: 500,
+    });
     expect(beforeExpiry[0]?.status).toBe("open");
 
-    const atExpiry = detectFvgs(candles, atr);
+    const atExpiry = detectFvgs(candles.slice(0, 503), atr.slice(0, 503), {
+      fvgMinAtrMultiple: 0.1,
+      fvgMaxAgeCandles: 500,
+    });
     expect(atExpiry[0]?.status).toBe("expired");
     expect(atExpiry[0]?.expiredAt).toBe(candles[502]?.time);
   });

@@ -115,6 +115,7 @@ export interface EngineConfig {
   readonly srAtrTolerance: number;
   readonly srMaxZones: number;
   readonly fvgMinAtrMultiple: number;
+  readonly fvgMaxAgeCandles: number;
   readonly obUseWick: boolean;
   readonly obRequireFvg: boolean;
 }
@@ -126,6 +127,7 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   srAtrTolerance: 0.5,
   srMaxZones: 6,
   fvgMinAtrMultiple: 0.1,
+  fvgMaxAgeCandles: 0,
   obUseWick: false,
   obRequireFvg: true,
 };

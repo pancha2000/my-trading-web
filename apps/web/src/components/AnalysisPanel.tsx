@@ -452,6 +452,26 @@ export function AnalysisPanel() {
                 />
               </label>
               <label className="tv-setting-field">
+                <span>Max Age (0=never)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  step={50}
+                  value={layers.fvg.maxAgeCandles}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    const val = Number.isFinite(parsed)
+                      ? Math.max(0, Math.min(10000, Math.round(parsed)))
+                      : 0;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      fvg: { ...prev.fvg, maxAgeCandles: val },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
                 <span>Hide Filled</span>
                 <input
                   type="checkbox"

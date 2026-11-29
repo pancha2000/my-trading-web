@@ -435,6 +435,7 @@ export function ChartCanvas() {
     engineConfig.srLookbackCandles,
     engineConfig.srAtrTolerance,
     engineConfig.fvgMinAtrMultiple,
+    engineConfig.fvgMaxAgeCandles,
     engineConfig.obUseWick,
     engineConfig.obRequireFvg,
     triggerAnalysis,

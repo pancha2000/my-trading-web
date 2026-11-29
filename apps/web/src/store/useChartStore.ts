@@ -9,8 +9,9 @@ import {
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v5";
+const STORAGE_KEY = "trading-app:settings:v6";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v5",
   "trading-app:settings:v4",
   "trading-app:settings:v3",
   "trading-app:settings:v2",
@@ -42,6 +43,7 @@ export interface LayerSettings {
     bullishColor: string;
     bearishColor: string;
     minAtrMultiple: number;
+    maxAgeCandles: number;
     hideFilled: boolean;
     maxItems: number;
   };
@@ -90,6 +92,7 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     bullishColor: "#26a69a",
     bearishColor: "#ef5350",
     minAtrMultiple: DEFAULT_ENGINE_CONFIG.fvgMinAtrMultiple,
+    maxAgeCandles: DEFAULT_ENGINE_CONFIG.fvgMaxAgeCandles,
     hideFilled: true,
     maxItems: 10,
   },
@@ -245,6 +248,12 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         3.0,
         DEFAULT_LAYER_SETTINGS.fvg.minAtrMultiple
       ),
+      maxAgeCandles: clampInt(
+        fvg?.maxAgeCandles,
+        0,
+        10000,
+        DEFAULT_LAYER_SETTINGS.fvg.maxAgeCandles
+      ),
       hideFilled:
         typeof fvg?.hideFilled === "boolean"
           ? fvg.hideFilled
@@ -374,6 +383,7 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     srAtrTolerance: layers.sr.atrTolerance,
     srMaxZones: layers.sr.maxZones,
     fvgMinAtrMultiple: layers.fvg.minAtrMultiple,
+    fvgMaxAgeCandles: layers.fvg.maxAgeCandles,
     obUseWick: layers.ob.useWick,
     obRequireFvg: layers.ob.requireFvg,
   };

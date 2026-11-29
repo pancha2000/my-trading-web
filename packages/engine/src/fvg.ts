@@ -2,7 +2,7 @@ import type { Candle, FvgStatus, FvgZone } from "./types.js";
 
 export interface FvgConfig {
   readonly fvgMinAtrMultiple: number;
-  readonly expireAfterCandles?: number;
+  readonly fvgMaxAgeCandles?: number;
 }
 
 interface MutableFvg {
@@ -20,8 +20,6 @@ interface MutableFvg {
   filledAt?: number;
   expiredAt?: number;
 }
-
-const DEFAULT_FVG_EXPIRE_CANDLES = 500;
 
 function toImmutableFvg(f: MutableFvg): FvgZone {
   return {
@@ -44,7 +42,8 @@ function toImmutableFvg(f: MutableFvg): FvgZone {
 /**
  * Detects causal Fair Value Gaps (FVG) per spec section 6.2.
  * Confirmed when candle i closes; shrinks to unfilled part on partial
- * mitigation, marks filled on close beyond far edge, and expires after 500 candles.
+ * mitigation and marks filled on close beyond far edge. Never expires unless
+ * fvgMaxAgeCandles > 0 is explicitly configured.
  */
 export function detectFvgs(
   candles: readonly Candle[],
@@ -52,7 +51,7 @@ export function detectFvgs(
   config: FvgConfig = { fvgMinAtrMultiple: 0.1 }
 ): FvgZone[] {
   const minAtrMult = Math.max(0, config.fvgMinAtrMultiple);
-  const expireAfter = config.expireAfterCandles ?? DEFAULT_FVG_EXPIRE_CANDLES;
+  const maxAge = Math.max(0, Math.floor(config.fvgMaxAgeCandles ?? 0));
   const fvgs: MutableFvg[] = [];
 
   for (let i = 0; i < candles.length; i++) {
@@ -63,7 +62,7 @@ export function detectFvgs(
     for (const f of fvgs) {
       if (f.status === "filled" || f.status === "expired") continue;
 
-      if (i - f.formIndex >= expireAfter) {
+      if (maxAge > 0 && i - f.formIndex >= maxAge) {
         f.status = "expired";
         f.expiredAt = candle.time;
         continue;
