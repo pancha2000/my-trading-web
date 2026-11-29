@@ -18,6 +18,7 @@ import {
   TIMEFRAMES,
   analyze,
   selectFvgs,
+  selectOrderBlocks,
   selectStructureBreaks,
   selectTopSrZones,
   type Candle,
@@ -25,6 +26,7 @@ import {
 } from "@trading-app/engine";
 import { FvgPrimitive } from "../chart/fvgPrimitive.js";
 import { buildChartMarkers } from "../chart/markers.js";
+import { OrderBlocksPrimitive } from "../chart/orderBlocksPrimitive.js";
 import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
 import { StructureBreaksPrimitive } from "../chart/structureBreaksPrimitive.js";
 import { fetchKlines } from "../lib/api.js";
@@ -92,7 +94,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [scopeFilter, setScopeFilter] =
     useState<StructureBreakScopeSetting>("both");
-  const [debugTab, setDebugTab] = useState<"breaks" | "fvg">("breaks");
+  const [debugTab, setDebugTab] = useState<"breaks" | "fvg" | "ob">("breaks");
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -101,6 +103,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const srPrimitiveRef = useRef<SrZonesPrimitive | null>(null);
   const fvgPrimitiveRef = useRef<FvgPrimitive | null>(null);
+  const obPrimitiveRef = useRef<OrderBlocksPrimitive | null>(null);
   const bosPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
 
   useEffect(() => {
@@ -163,9 +166,11 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
 
     const srPrimitive = new SrZonesPrimitive();
     const fvgPrimitive = new FvgPrimitive();
+    const obPrimitive = new OrderBlocksPrimitive();
     const bosPrimitive = new StructureBreaksPrimitive();
     candleSeries.attachPrimitive(srPrimitive);
     candleSeries.attachPrimitive(fvgPrimitive);
+    candleSeries.attachPrimitive(obPrimitive);
     candleSeries.attachPrimitive(bosPrimitive);
     const markersPlugin = createSeriesMarkers(candleSeries, []);
 
@@ -174,6 +179,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     volumeSeriesRef.current = volumeSeries;
     srPrimitiveRef.current = srPrimitive;
     fvgPrimitiveRef.current = fvgPrimitive;
+    obPrimitiveRef.current = obPrimitive;
     bosPrimitiveRef.current = bosPrimitive;
     markersPluginRef.current = markersPlugin;
 
@@ -192,6 +198,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       markersPlugin.detach();
       candleSeries.detachPrimitive(srPrimitive);
       candleSeries.detachPrimitive(fvgPrimitive);
+      candleSeries.detachPrimitive(obPrimitive);
       candleSeries.detachPrimitive(bosPrimitive);
       chart.remove();
     };
@@ -301,6 +308,24 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       bullishColor: layers.fvg.bullishColor,
       bearishColor: layers.fvg.bearishColor,
     });
+
+    const obs =
+      layers.ob.enabled && analysis
+        ? selectOrderBlocks(
+            [
+              ...analysis.orderBlocks.internal,
+              ...analysis.orderBlocks.major,
+            ],
+            currentPrice,
+            layers.ob.hideWeak,
+            layers.ob.maxItems
+          )
+        : [];
+    obPrimitiveRef.current?.setOrderBlocks({
+      orderBlocks: obs,
+      bullishColor: layers.ob.bullishColor,
+      bearishColor: layers.ob.bearishColor,
+    });
   }, [visibleCandles, analysis, layers, scopeFilter]);
 
   const debugEvents = useMemo(() => {
@@ -317,6 +342,14 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const debugFvgs = useMemo(() => {
     if (!analysis) return [];
     return [...analysis.fvgs].reverse();
+  }, [analysis]);
+
+  const debugObs = useMemo(() => {
+    if (!analysis) return [];
+    return [
+      ...analysis.orderBlocks.internal,
+      ...analysis.orderBlocks.major,
+    ].sort((a, b) => b.formedAt - a.formedAt);
   }, [analysis]);
 
   const internalTrend =
@@ -470,6 +503,15 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
               >
                 FVG ({debugFvgs.length})
               </button>
+              <button
+                type="button"
+                className={`tv-scale-btn ${debugTab === "ob" ? "is-active" : ""}`}
+                onClick={() => {
+                  setDebugTab("ob");
+                }}
+              >
+                OB ({debugObs.length})
+              </button>
             </div>
             {debugTab === "breaks" && (
               <select
@@ -527,7 +569,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
                   ))}
                 </tbody>
               </table>
-            ) : (
+            ) : debugTab === "fvg" ? (
               <table className="tv-replay-table">
                 <thead>
                   <tr>
@@ -549,6 +591,37 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
                       </td>
                       <td>{f.status}</td>
                       <td>{formatUtcShort(f.formedAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <table className="tv-replay-table">
+                <thead>
+                  <tr>
+                    <th>Scope</th>
+                    <th>Dir</th>
+                    <th>Qual</th>
+                    <th>Status</th>
+                    <th>Origin</th>
+                    <th>OB</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {debugObs.map((ob) => (
+                    <tr key={ob.id}>
+                      <td>{ob.scope === "internal" ? "int" : "maj"}</td>
+                      <td className={`is-${ob.direction}`}>
+                        {ob.direction === "bullish" ? "bull" : "bear"}
+                      </td>
+                      <td>{ob.quality}</td>
+                      <td>
+                        {ob.status === "tested"
+                          ? `tested (${String(ob.testCount)})`
+                          : ob.status}
+                      </td>
+                      <td>{formatUtcShort(ob.originTime)}</td>
+                      <td>{formatUtcShort(ob.obTime)}</td>
                     </tr>
                   ))}
                 </tbody>

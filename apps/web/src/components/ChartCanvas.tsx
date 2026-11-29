@@ -17,6 +17,7 @@ import {
 } from "lightweight-charts";
 import {
   selectFvgs,
+  selectOrderBlocks,
   selectStructureBreaks,
   selectTopSrZones,
   type Candle,
@@ -24,6 +25,7 @@ import {
 } from "@trading-app/engine";
 import { FvgPrimitive } from "../chart/fvgPrimitive.js";
 import { buildChartMarkers } from "../chart/markers.js";
+import { OrderBlocksPrimitive } from "../chart/orderBlocksPrimitive.js";
 import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
 import { StructureBreaksPrimitive } from "../chart/structureBreaksPrimitive.js";
 import { AnalysisWorkerClient } from "../lib/analysisClient.js";
@@ -101,6 +103,7 @@ export function ChartCanvas() {
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const srPrimitiveRef = useRef<SrZonesPrimitive | null>(null);
   const fvgPrimitiveRef = useRef<FvgPrimitive | null>(null);
+  const obPrimitiveRef = useRef<OrderBlocksPrimitive | null>(null);
   const bosChochPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
   const workerClientRef = useRef<AnalysisWorkerClient | null>(null);
 
@@ -262,9 +265,11 @@ export function ChartCanvas() {
 
     const srPrimitive = new SrZonesPrimitive();
     const fvgPrimitive = new FvgPrimitive();
+    const obPrimitive = new OrderBlocksPrimitive();
     const bosChochPrimitive = new StructureBreaksPrimitive();
     candleSeries.attachPrimitive(srPrimitive);
     candleSeries.attachPrimitive(fvgPrimitive);
+    candleSeries.attachPrimitive(obPrimitive);
     candleSeries.attachPrimitive(bosChochPrimitive);
     const markersPlugin = createSeriesMarkers(candleSeries, []);
 
@@ -273,6 +278,7 @@ export function ChartCanvas() {
     volumeSeriesRef.current = volumeSeries;
     srPrimitiveRef.current = srPrimitive;
     fvgPrimitiveRef.current = fvgPrimitive;
+    obPrimitiveRef.current = obPrimitive;
     bosChochPrimitiveRef.current = bosChochPrimitive;
     markersPluginRef.current = markersPlugin;
 
@@ -389,6 +395,7 @@ export function ChartCanvas() {
       markersPlugin.detach();
       candleSeries.detachPrimitive(srPrimitive);
       candleSeries.detachPrimitive(fvgPrimitive);
+      candleSeries.detachPrimitive(obPrimitive);
       candleSeries.detachPrimitive(bosChochPrimitive);
       chart.remove();
       chartRef.current = null;
@@ -396,6 +403,7 @@ export function ChartCanvas() {
       volumeSeriesRef.current = null;
       srPrimitiveRef.current = null;
       fvgPrimitiveRef.current = null;
+      obPrimitiveRef.current = null;
       bosChochPrimitiveRef.current = null;
       markersPluginRef.current = null;
     };
@@ -427,6 +435,8 @@ export function ChartCanvas() {
     engineConfig.srLookbackCandles,
     engineConfig.srAtrTolerance,
     engineConfig.fvgMinAtrMultiple,
+    engineConfig.obUseWick,
+    engineConfig.obRequireFvg,
     triggerAnalysis,
   ]);
 
@@ -484,6 +494,25 @@ export function ChartCanvas() {
       bullishColor: layers.fvg.bullishColor,
       bearishColor: layers.fvg.bearishColor,
     });
+
+    const obs =
+      layers.ob.enabled && analysisResult
+        ? selectOrderBlocks(
+            [
+              ...analysisResult.orderBlocks.internal,
+              ...analysisResult.orderBlocks.major,
+            ],
+            currentPrice,
+            layers.ob.hideWeak,
+            layers.ob.maxItems
+          )
+        : [];
+
+    obPrimitiveRef.current?.setOrderBlocks({
+      orderBlocks: obs,
+      bullishColor: layers.ob.bullishColor,
+      bearishColor: layers.ob.bearishColor,
+    });
   }, [analysisResult, layers]);
 
   useEffect(() => {
@@ -512,6 +541,11 @@ export function ChartCanvas() {
       fvgs: [],
       bullishColor: layers.fvg.bullishColor,
       bearishColor: layers.fvg.bearishColor,
+    });
+    obPrimitiveRef.current?.setOrderBlocks({
+      orderBlocks: [],
+      bullishColor: layers.ob.bullishColor,
+      bearishColor: layers.ob.bearishColor,
     });
     bosChochPrimitiveRef.current?.setBreaks({
       breaks: [],

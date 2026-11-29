@@ -9,8 +9,12 @@ import {
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v4";
-const LEGACY_STORAGE_KEYS = ["trading-app:settings:v3", "trading-app:settings:v2"];
+const STORAGE_KEY = "trading-app:settings:v5";
+const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v4",
+  "trading-app:settings:v3",
+  "trading-app:settings:v2",
+];
 
 export interface LayerSettings {
   swings: {
@@ -39,6 +43,15 @@ export interface LayerSettings {
     bearishColor: string;
     minAtrMultiple: number;
     hideFilled: boolean;
+    maxItems: number;
+  };
+  ob: {
+    enabled: boolean;
+    bullishColor: string;
+    bearishColor: string;
+    useWick: boolean;
+    requireFvg: boolean;
+    hideWeak: boolean;
     maxItems: number;
   };
   sr: {
@@ -78,6 +91,15 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     bearishColor: "#ef5350",
     minAtrMultiple: DEFAULT_ENGINE_CONFIG.fvgMinAtrMultiple,
     hideFilled: true,
+    maxItems: 10,
+  },
+  ob: {
+    enabled: true,
+    bullishColor: "#2962ff",
+    bearishColor: "#f7525f",
+    useWick: DEFAULT_ENGINE_CONFIG.obUseWick,
+    requireFvg: DEFAULT_ENGINE_CONFIG.obRequireFvg,
+    hideWeak: false,
     maxItems: 10,
   },
   sr: {
@@ -136,6 +158,7 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
   const st = r.structure;
   const bc = r.bosChoch;
   const fvg = r.fvg;
+  const ob = r.ob;
   const sr = r.sr;
   return {
     swings: {
@@ -233,6 +256,38 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         DEFAULT_LAYER_SETTINGS.fvg.maxItems
       ),
     },
+    ob: {
+      enabled:
+        typeof ob?.enabled === "boolean"
+          ? ob.enabled
+          : DEFAULT_LAYER_SETTINGS.ob.enabled,
+      bullishColor: pickColor(
+        ob?.bullishColor,
+        DEFAULT_LAYER_SETTINGS.ob.bullishColor
+      ),
+      bearishColor: pickColor(
+        ob?.bearishColor,
+        DEFAULT_LAYER_SETTINGS.ob.bearishColor
+      ),
+      useWick:
+        typeof ob?.useWick === "boolean"
+          ? ob.useWick
+          : DEFAULT_LAYER_SETTINGS.ob.useWick,
+      requireFvg:
+        typeof ob?.requireFvg === "boolean"
+          ? ob.requireFvg
+          : DEFAULT_LAYER_SETTINGS.ob.requireFvg,
+      hideWeak:
+        typeof ob?.hideWeak === "boolean"
+          ? ob.hideWeak
+          : DEFAULT_LAYER_SETTINGS.ob.hideWeak,
+      maxItems: clampInt(
+        ob?.maxItems,
+        1,
+        50,
+        DEFAULT_LAYER_SETTINGS.ob.maxItems
+      ),
+    },
     sr: {
       enabled:
         typeof sr?.enabled === "boolean"
@@ -319,6 +374,8 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     srAtrTolerance: layers.sr.atrTolerance,
     srMaxZones: layers.sr.maxZones,
     fvgMinAtrMultiple: layers.fvg.minAtrMultiple,
+    obUseWick: layers.ob.useWick,
+    obRequireFvg: layers.ob.requireFvg,
   };
 }
 

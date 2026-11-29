@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { StructureBreakScopeSetting } from "@trading-app/engine";
 import { useChartStore } from "../store/useChartStore.js";
 
-type LayerId = "swings" | "structure" | "bosChoch" | "fvg" | "sr";
+type LayerId = "swings" | "structure" | "bosChoch" | "fvg" | "ob" | "sr";
 
 const TREND_LABELS = {
   bullish: "Bullish",
@@ -19,6 +19,7 @@ export function AnalysisPanel() {
     structure: false,
     bosChoch: false,
     fvg: false,
+    ob: false,
     sr: false,
   });
 
@@ -46,6 +47,16 @@ export function AnalysisPanel() {
         f.status !== "expired" &&
         (!layers.fvg.hideFilled || f.status !== "filled")
     ).length ?? 0;
+  const activeObCount = analysisResult
+    ? [
+        ...analysisResult.orderBlocks.internal,
+        ...analysisResult.orderBlocks.major,
+      ].filter(
+        (ob) =>
+          ob.status !== "invalidated" &&
+          (!layers.ob.hideWeak || ob.quality !== "weak")
+      ).length
+    : 0;
 
   return (
     <aside className="tv-analysis-panel" aria-label="Analysis">
@@ -499,6 +510,151 @@ export function AnalysisPanel() {
                     updateLayers((prev) => ({
                       ...prev,
                       fvg: { ...prev.fvg, bearishColor: color },
+                    }));
+                  }}
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {/* Order Blocks Layer */}
+        <div className="tv-layer-item">
+          <div className="tv-layer-row">
+            <label className="tv-layer-toggle">
+              <input
+                type="checkbox"
+                checked={layers.ob.enabled}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  updateLayers((prev) => ({
+                    ...prev,
+                    ob: { ...prev.ob, enabled: checked },
+                  }));
+                }}
+              />
+              <span>Order Blocks</span>
+            </label>
+            <span className="tv-layer-count">
+              {Math.min(activeObCount, layers.ob.maxItems)}/{activeObCount}
+            </span>
+            <input
+              type="color"
+              className="tv-color-swatch"
+              aria-label="Bullish OB color"
+              value={layers.ob.bullishColor}
+              onChange={(e) => {
+                const color = e.target.value;
+                updateLayers((prev) => ({
+                  ...prev,
+                  ob: { ...prev.ob, bullishColor: color },
+                }));
+              }}
+            />
+            <button
+              type="button"
+              className="tv-expander-btn"
+              aria-label="Order Blocks settings"
+              aria-expanded={expanded.ob}
+              onClick={() => {
+                toggleExpand("ob");
+              }}
+            >
+              {expanded.ob ? "▴" : "▾"}
+            </button>
+          </div>
+
+          {expanded.ob && (
+            <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>Zone Range</span>
+                <select
+                  value={layers.ob.useWick ? "wick" : "body"}
+                  onChange={(e) => {
+                    const useWick = e.target.value === "wick";
+                    updateLayers((prev) => ({
+                      ...prev,
+                      ob: { ...prev.ob, useWick },
+                    }));
+                  }}
+                >
+                  <option value="body">Body</option>
+                  <option value="wick">Wick</option>
+                </select>
+              </label>
+              <label className="tv-setting-field">
+                <span>Require FVG</span>
+                <input
+                  type="checkbox"
+                  checked={layers.ob.requireFvg}
+                  onChange={(e) => {
+                    const requireFvg = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      ob: { ...prev.ob, requireFvg },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Hide Weak</span>
+                <input
+                  type="checkbox"
+                  checked={layers.ob.hideWeak}
+                  onChange={(e) => {
+                    const hideWeak = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      ob: { ...prev.ob, hideWeak },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Max Items</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={layers.ob.maxItems}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    const val = Number.isFinite(parsed)
+                      ? Math.max(1, Math.min(50, Math.round(parsed)))
+                      : 10;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      ob: { ...prev.ob, maxItems: val },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Bullish Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.ob.bullishColor}
+                  onChange={(e) => {
+                    const color = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      ob: { ...prev.ob, bullishColor: color },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Bearish Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.ob.bearishColor}
+                  onChange={(e) => {
+                    const color = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      ob: { ...prev.ob, bearishColor: color },
                     }));
                   }}
                 />
