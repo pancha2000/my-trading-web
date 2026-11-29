@@ -1,0 +1,43 @@
+import { computeAtr } from "./atr.js";
+import { detectSrZones } from "./sr.js";
+import { detectMarketStructure } from "./structure.js";
+import { detectSwings } from "./swings.js";
+import {
+  DEFAULT_ENGINE_CONFIG,
+  type AnalysisResult,
+  type Candle,
+  type EngineConfig,
+} from "./types.js";
+
+/**
+ * Runs deterministic, causal SMC/ICT analysis over closed candles (oldest first).
+ */
+export function analyze(
+  candles: readonly Candle[],
+  config: EngineConfig = DEFAULT_ENGINE_CONFIG
+): AnalysisResult {
+  const atr = computeAtr(candles, 14);
+  const internalSwings = detectSwings(
+    candles,
+    config.internalSwingN,
+    "internal"
+  );
+  const majorSwings = detectSwings(candles, config.majorSwingN, "major");
+  const structure = detectMarketStructure(majorSwings);
+  const srZones = detectSrZones(candles, majorSwings, atr, config);
+  const lastCandle = candles[candles.length - 1];
+
+  return {
+    atr,
+    swings: {
+      internal: internalSwings,
+      major: majorSwings,
+    },
+    structure: {
+      labels: structure.labels,
+      trend: structure.trend,
+    },
+    srZones,
+    lastClosedTime: lastCandle ? lastCandle.time : null,
+  };
+}

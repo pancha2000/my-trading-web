@@ -1,0 +1,94 @@
+/**
+ * Pure closed-candle OHLCV representation stored with UTC seconds timestamps.
+ */
+export interface Candle {
+  readonly time: number;
+  readonly open: number;
+  readonly high: number;
+  readonly low: number;
+  readonly close: number;
+  readonly volume: number;
+}
+
+export type SwingScope = "internal" | "major";
+export type SwingType = "high" | "low";
+
+export interface SwingPoint {
+  readonly id: string;
+  readonly scope: SwingScope;
+  readonly type: SwingType;
+  readonly price: number;
+  readonly pivotTime: number;
+  readonly pivotIndex: number;
+  readonly formedAt: number;
+  readonly confirmIndex: number;
+  readonly status: "active";
+}
+
+export type StructureLabelType = "HH" | "HL" | "LH" | "LL";
+export type StructureStatus = "active" | "superseded";
+export type TrendDirection = "bullish" | "bearish" | "ranging";
+
+export interface StructureLabel {
+  readonly id: string;
+  readonly swingId: string;
+  readonly type: SwingType;
+  readonly label: StructureLabelType;
+  readonly price: number;
+  readonly pivotTime: number;
+  readonly pivotIndex: number;
+  readonly formedAt: number;
+  readonly status: StructureStatus;
+  readonly supersededAt?: number;
+}
+
+export type SrRole = "support" | "resistance";
+export type SrStatus = "active" | "expired";
+
+export interface SrZone {
+  readonly id: string;
+  readonly low: number;
+  readonly high: number;
+  readonly mid: number;
+  readonly formedAt: number;
+  readonly formIndex: number;
+  readonly startTime: number;
+  readonly lastPivotTime: number;
+  readonly lastPivotIndex: number;
+  readonly pivotCount: number;
+  readonly touchCount: number;
+  readonly strength: number;
+  readonly role: SrRole;
+  readonly status: SrStatus;
+  readonly expiredAt?: number;
+}
+
+export interface EngineConfig {
+  readonly internalSwingN: number;
+  readonly majorSwingN: number;
+  readonly srLookbackCandles: number;
+  readonly srAtrTolerance: number;
+  readonly srMaxZones: number;
+}
+
+export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
+  internalSwingN: 3,
+  majorSwingN: 10,
+  srLookbackCandles: 500,
+  srAtrTolerance: 0.5,
+  srMaxZones: 6,
+};
+
+export interface AnalysisResult {
+  readonly atr: readonly number[];
+  readonly swings: {
+    readonly internal: readonly SwingPoint[];
+    readonly major: readonly SwingPoint[];
+  };
+  readonly structure: {
+    readonly labels: readonly StructureLabel[];
+    readonly trend: TrendDirection;
+  };
+  readonly srZones: readonly SrZone[];
+  readonly lastClosedTime: number | null;
+}

@@ -1,0 +1,96 @@
+import { describe, expect, it } from "vitest";
+import { analyze, DEFAULT_ENGINE_CONFIG, type Candle } from "../src/index.js";
+
+function generateSyntheticSeries(length: number): Candle[] {
+  const out: Candle[] = [];
+  let price = 50000;
+  for (let i = 0; i < length; i++) {
+    // Deterministic multi-frequency wave to create realistic swings and clusters
+    const wave =
+      Math.sin(i / 7) * 450 + Math.cos(i / 17) * 800 + Math.sin(i / 3) * 180;
+    const open = price;
+    const close = 50000 + wave;
+    const high = Math.max(open, close) + 120 + ((i * 37) % 90);
+    const low = Math.min(open, close) - 120 - ((i * 53) % 90);
+    out.push({
+      time: 1_700_000_000 + i * 900,
+      open,
+      high,
+      low,
+      close,
+      volume: 100 + (i % 50) * 10,
+    });
+    price = close;
+  }
+  return out;
+}
+
+describe("no look-ahead property", () => {
+  it("prefix runs match full-run items formed on or before candle k", () => {
+    const candles = generateSyntheticSeries(260);
+    const full = analyze(candles, DEFAULT_ENGINE_CONFIG);
+
+    const checkpoints = [30, 55, 80, 110, 145, 180, 215, 240];
+    for (const k of checkpoints) {
+      const prefixCandles = candles.slice(0, k + 1);
+      const cutoff = candles[k]?.time ?? 0;
+      const prefix = analyze(prefixCandles, DEFAULT_ENGINE_CONFIG);
+
+      // ATR prefix invariance
+      expect(prefix.atr).toEqual(full.atr.slice(0, k + 1));
+
+      // Swings invariance
+      expect(prefix.swings.internal).toEqual(
+        full.swings.internal.filter((s) => s.formedAt <= cutoff)
+      );
+      expect(prefix.swings.major).toEqual(
+        full.swings.major.filter((s) => s.formedAt <= cutoff)
+      );
+
+      // Market structure labels invariance (formation fields + status as of cutoff)
+      const expectedLabels = full.structure.labels
+        .filter((l) => l.formedAt <= cutoff)
+        .map((l) =>
+          l.supersededAt !== undefined && l.supersededAt <= cutoff
+            ? l
+            : {
+                id: l.id,
+                swingId: l.swingId,
+                type: l.type,
+                label: l.label,
+                price: l.price,
+                pivotTime: l.pivotTime,
+                pivotIndex: l.pivotIndex,
+                formedAt: l.formedAt,
+                status: "active" as const,
+              }
+        );
+      expect(prefix.structure.labels).toEqual(expectedLabels);
+
+      // S/R zones invariance (immutable bounds + causal status as of cutoff)
+      const expectedZones = full.srZones
+        .filter((z) => z.formedAt <= cutoff)
+        .map((z) => ({
+          id: z.id,
+          low: z.low,
+          high: z.high,
+          mid: z.mid,
+          formedAt: z.formedAt,
+          formIndex: z.formIndex,
+          startTime: z.startTime,
+          isExpired: z.expiredAt !== undefined && z.expiredAt <= cutoff,
+        }));
+      const actualZones = prefix.srZones.map((z) => ({
+        id: z.id,
+        low: z.low,
+        high: z.high,
+        mid: z.mid,
+        formedAt: z.formedAt,
+        formIndex: z.formIndex,
+        startTime: z.startTime,
+        isExpired: z.status === "expired",
+      }));
+      expect(actualZones).toEqual(expectedZones);
+    }
+  });
+});
