@@ -67,6 +67,20 @@ describe("no look-ahead property", () => {
         );
       expect(prefix.structure.labels).toEqual(expectedLabels);
 
+      // BOS / CHoCH and sweep invariance
+      expect(prefix.structureBreaks.internal).toEqual(
+        full.structureBreaks.internal.filter((b) => b.formedAt <= cutoff)
+      );
+      expect(prefix.structureBreaks.major).toEqual(
+        full.structureBreaks.major.filter((b) => b.formedAt <= cutoff)
+      );
+      expect(prefix.sweeps.internal).toEqual(
+        full.sweeps.internal.filter((s) => s.formedAt <= cutoff)
+      );
+      expect(prefix.sweeps.major).toEqual(
+        full.sweeps.major.filter((s) => s.formedAt <= cutoff)
+      );
+
       // S/R zones invariance (immutable bounds + causal status as of cutoff)
       const expectedZones = full.srZones
         .filter((z) => z.formedAt <= cutoff)

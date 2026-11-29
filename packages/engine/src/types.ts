@@ -80,6 +80,32 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   srMaxZones: 6,
 };
 
+export type StructureBreakType = "BOS" | "CHoCH";
+export type StructureBreakDirection = "bullish" | "bearish";
+export type StructureBreakScopeSetting = "internal" | "major" | "both";
+
+export interface StructureBreak {
+  readonly id: string;
+  readonly type: StructureBreakType;
+  readonly direction: StructureBreakDirection;
+  readonly level: number;
+  readonly pivotTime: number;
+  readonly breakTime: number;
+  readonly scope: SwingScope;
+  readonly formedAt: number;
+  readonly status: "active";
+}
+
+export interface LiquiditySweepRecord {
+  readonly id: string;
+  readonly side: "high" | "low";
+  readonly level: number;
+  readonly pivotTime: number;
+  readonly sweepTime: number;
+  readonly scope: SwingScope;
+  readonly formedAt: number;
+}
+
 export interface AnalysisResult {
   readonly atr: readonly number[];
   readonly swings: {
@@ -89,6 +115,14 @@ export interface AnalysisResult {
   readonly structure: {
     readonly labels: readonly StructureLabel[];
     readonly trend: TrendDirection;
+  };
+  readonly structureBreaks: {
+    readonly internal: readonly StructureBreak[];
+    readonly major: readonly StructureBreak[];
+  };
+  readonly sweeps: {
+    readonly internal: readonly LiquiditySweepRecord[];
+    readonly major: readonly LiquiditySweepRecord[];
   };
   readonly srZones: readonly SrZone[];
   readonly lastClosedTime: number | null;
