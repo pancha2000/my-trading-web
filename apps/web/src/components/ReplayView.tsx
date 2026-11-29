@@ -17,11 +17,13 @@ import {
 import {
   TIMEFRAMES,
   analyze,
+  selectFvgs,
   selectStructureBreaks,
   selectTopSrZones,
   type Candle,
   type StructureBreakScopeSetting,
 } from "@trading-app/engine";
+import { FvgPrimitive } from "../chart/fvgPrimitive.js";
 import { buildChartMarkers } from "../chart/markers.js";
 import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
 import { StructureBreaksPrimitive } from "../chart/structureBreaksPrimitive.js";
@@ -90,6 +92,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [scopeFilter, setScopeFilter] =
     useState<StructureBreakScopeSetting>("both");
+  const [debugTab, setDebugTab] = useState<"breaks" | "fvg">("breaks");
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -97,6 +100,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const srPrimitiveRef = useRef<SrZonesPrimitive | null>(null);
+  const fvgPrimitiveRef = useRef<FvgPrimitive | null>(null);
   const bosPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
 
   useEffect(() => {
@@ -158,8 +162,10 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     panes[1]?.setStretchFactor(0.2);
 
     const srPrimitive = new SrZonesPrimitive();
+    const fvgPrimitive = new FvgPrimitive();
     const bosPrimitive = new StructureBreaksPrimitive();
     candleSeries.attachPrimitive(srPrimitive);
+    candleSeries.attachPrimitive(fvgPrimitive);
     candleSeries.attachPrimitive(bosPrimitive);
     const markersPlugin = createSeriesMarkers(candleSeries, []);
 
@@ -167,6 +173,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     candleSeriesRef.current = candleSeries;
     volumeSeriesRef.current = volumeSeries;
     srPrimitiveRef.current = srPrimitive;
+    fvgPrimitiveRef.current = fvgPrimitive;
     bosPrimitiveRef.current = bosPrimitive;
     markersPluginRef.current = markersPlugin;
 
@@ -184,6 +191,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       ro.disconnect();
       markersPlugin.detach();
       candleSeries.detachPrimitive(srPrimitive);
+      candleSeries.detachPrimitive(fvgPrimitive);
       candleSeries.detachPrimitive(bosPrimitive);
       chart.remove();
     };
@@ -278,6 +286,21 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       bullishColor: layers.bosChoch.bullishColor,
       bearishColor: layers.bosChoch.bearishColor,
     });
+
+    const fvgs =
+      layers.fvg.enabled && analysis
+        ? selectFvgs(
+            analysis.fvgs,
+            currentPrice,
+            layers.fvg.hideFilled,
+            layers.fvg.maxItems
+          )
+        : [];
+    fvgPrimitiveRef.current?.setFvgs({
+      fvgs,
+      bullishColor: layers.fvg.bullishColor,
+      bearishColor: layers.fvg.bearishColor,
+    });
   }, [visibleCandles, analysis, layers, scopeFilter]);
 
   const debugEvents = useMemo(() => {
@@ -290,6 +313,11 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     );
     return [...list].reverse();
   }, [analysis, scopeFilter]);
+
+  const debugFvgs = useMemo(() => {
+    if (!analysis) return [];
+    return [...analysis.fvgs].reverse();
+  }, [analysis]);
 
   const internalTrend =
     analysis?.structureBreaks.internal[
@@ -421,20 +449,41 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
           )}
         </div>
 
-        <aside className="tv-replay-debug" aria-label="BOS/CHoCH Debug Log">
+        <aside className="tv-replay-debug" aria-label="Replay Debug Log">
           <div className="tv-panel-header">
-            <span>BOS / CHoCH Debug ({debugEvents.length})</span>
-            <select
-              className="tv-replay-scope-select"
-              value={scopeFilter}
-              onChange={(e) => {
-                setScopeFilter(e.target.value as StructureBreakScopeSetting);
-              }}
-            >
-              <option value="both">Both</option>
-              <option value="major">Major</option>
-              <option value="internal">Internal</option>
-            </select>
+            <div className="tv-replay-tabs">
+              <button
+                type="button"
+                className={`tv-scale-btn ${debugTab === "breaks" ? "is-active" : ""}`}
+                onClick={() => {
+                  setDebugTab("breaks");
+                }}
+              >
+                BOS/CHoCH ({debugEvents.length})
+              </button>
+              <button
+                type="button"
+                className={`tv-scale-btn ${debugTab === "fvg" ? "is-active" : ""}`}
+                onClick={() => {
+                  setDebugTab("fvg");
+                }}
+              >
+                FVG ({debugFvgs.length})
+              </button>
+            </div>
+            {debugTab === "breaks" && (
+              <select
+                className="tv-replay-scope-select"
+                value={scopeFilter}
+                onChange={(e) => {
+                  setScopeFilter(e.target.value as StructureBreakScopeSetting);
+                }}
+              >
+                <option value="both">Both</option>
+                <option value="major">Major</option>
+                <option value="internal">Internal</option>
+              </select>
+            )}
           </div>
 
           <div className="tv-replay-trends">
@@ -449,34 +498,62 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
           </div>
 
           <div className="tv-replay-table-wrap">
-            <table className="tv-replay-table">
-              <thead>
-                <tr>
-                  <th>Scope</th>
-                  <th>Event</th>
-                  <th>Level</th>
-                  <th>Pivot</th>
-                  <th>Break</th>
-                  <th>Trend</th>
-                </tr>
-              </thead>
-              <tbody>
-                {debugEvents.map((ev) => (
-                  <tr key={ev.id}>
-                    <td>{ev.scope === "internal" ? "int" : "maj"}</td>
-                    <td className={`is-${ev.direction}`}>
-                      {ev.scope === "internal" ? `i${ev.type}` : ev.type}
-                    </td>
-                    <td>{formatPrice(ev.level, precision)}</td>
-                    <td>{formatUtcShort(ev.pivotTime)}</td>
-                    <td>{formatUtcShort(ev.breakTime)}</td>
-                    <td>
-                      {ev.trendBefore} → {ev.trendAfter}
-                    </td>
+            {debugTab === "breaks" ? (
+              <table className="tv-replay-table">
+                <thead>
+                  <tr>
+                    <th>Scope</th>
+                    <th>Event</th>
+                    <th>Level</th>
+                    <th>Pivot</th>
+                    <th>Break</th>
+                    <th>Trend</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {debugEvents.map((ev) => (
+                    <tr key={ev.id}>
+                      <td>{ev.scope === "internal" ? "int" : "maj"}</td>
+                      <td className={`is-${ev.direction}`}>
+                        {ev.scope === "internal" ? `i${ev.type}` : ev.type}
+                      </td>
+                      <td>{formatPrice(ev.level, precision)}</td>
+                      <td>{formatUtcShort(ev.pivotTime)}</td>
+                      <td>{formatUtcShort(ev.breakTime)}</td>
+                      <td>
+                        {ev.trendBefore} → {ev.trendAfter}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <table className="tv-replay-table">
+                <thead>
+                  <tr>
+                    <th>Dir</th>
+                    <th>Zone</th>
+                    <th>Status</th>
+                    <th>Formed</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {debugFvgs.map((f) => (
+                    <tr key={f.id}>
+                      <td className={`is-${f.direction}`}>
+                        {f.direction === "bullish" ? "bull" : "bear"}
+                      </td>
+                      <td>
+                        {formatPrice(f.low, precision)} –{" "}
+                        {formatPrice(f.high, precision)}
+                      </td>
+                      <td>{f.status}</td>
+                      <td>{formatUtcShort(f.formedAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         </aside>
       </main>

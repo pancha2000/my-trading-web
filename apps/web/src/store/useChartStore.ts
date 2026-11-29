@@ -9,8 +9,8 @@ import {
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v3";
-const LEGACY_STORAGE_KEY = "trading-app:settings:v2";
+const STORAGE_KEY = "trading-app:settings:v4";
+const LEGACY_STORAGE_KEYS = ["trading-app:settings:v3", "trading-app:settings:v2"];
 
 export interface LayerSettings {
   swings: {
@@ -32,6 +32,14 @@ export interface LayerSettings {
     maxEvents: number;
     bullishColor: string;
     bearishColor: string;
+  };
+  fvg: {
+    enabled: boolean;
+    bullishColor: string;
+    bearishColor: string;
+    minAtrMultiple: number;
+    hideFilled: boolean;
+    maxItems: number;
   };
   sr: {
     enabled: boolean;
@@ -63,6 +71,14 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     maxEvents: 50,
     bullishColor: "#26a69a",
     bearishColor: "#ef5350",
+  },
+  fvg: {
+    enabled: true,
+    bullishColor: "#26a69a",
+    bearishColor: "#ef5350",
+    minAtrMultiple: DEFAULT_ENGINE_CONFIG.fvgMinAtrMultiple,
+    hideFilled: true,
+    maxItems: 10,
   },
   sr: {
     enabled: true,
@@ -119,6 +135,7 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
   const sw = r.swings;
   const st = r.structure;
   const bc = r.bosChoch;
+  const fvg = r.fvg;
   const sr = r.sr;
   return {
     swings: {
@@ -186,6 +203,36 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         DEFAULT_LAYER_SETTINGS.bosChoch.bearishColor
       ),
     },
+    fvg: {
+      enabled:
+        typeof fvg?.enabled === "boolean"
+          ? fvg.enabled
+          : DEFAULT_LAYER_SETTINGS.fvg.enabled,
+      bullishColor: pickColor(
+        fvg?.bullishColor,
+        DEFAULT_LAYER_SETTINGS.fvg.bullishColor
+      ),
+      bearishColor: pickColor(
+        fvg?.bearishColor,
+        DEFAULT_LAYER_SETTINGS.fvg.bearishColor
+      ),
+      minAtrMultiple: clampFloat(
+        fvg?.minAtrMultiple,
+        0,
+        3.0,
+        DEFAULT_LAYER_SETTINGS.fvg.minAtrMultiple
+      ),
+      hideFilled:
+        typeof fvg?.hideFilled === "boolean"
+          ? fvg.hideFilled
+          : DEFAULT_LAYER_SETTINGS.fvg.hideFilled,
+      maxItems: clampInt(
+        fvg?.maxItems,
+        1,
+        50,
+        DEFAULT_LAYER_SETTINGS.fvg.maxItems
+      ),
+    },
     sr: {
       enabled:
         typeof sr?.enabled === "boolean"
@@ -223,9 +270,13 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
 
 function loadPersistedSettings(): PersistedSettings {
   try {
-    const raw =
-      window.localStorage.getItem(STORAGE_KEY) ??
-      window.localStorage.getItem(LEGACY_STORAGE_KEY);
+    let raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      for (const legacyKey of LEGACY_STORAGE_KEYS) {
+        raw = window.localStorage.getItem(legacyKey);
+        if (raw) break;
+      }
+    }
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<PersistedSettings>;
     return {
@@ -267,6 +318,7 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     srLookbackCandles: layers.sr.lookbackCandles,
     srAtrTolerance: layers.sr.atrTolerance,
     srMaxZones: layers.sr.maxZones,
+    fvgMinAtrMultiple: layers.fvg.minAtrMultiple,
   };
 }
 

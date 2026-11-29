@@ -16,11 +16,13 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import {
+  selectFvgs,
   selectStructureBreaks,
   selectTopSrZones,
   type Candle,
   type EngineConfig,
 } from "@trading-app/engine";
+import { FvgPrimitive } from "../chart/fvgPrimitive.js";
 import { buildChartMarkers } from "../chart/markers.js";
 import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
 import { StructureBreaksPrimitive } from "../chart/structureBreaksPrimitive.js";
@@ -98,6 +100,7 @@ export function ChartCanvas() {
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const srPrimitiveRef = useRef<SrZonesPrimitive | null>(null);
+  const fvgPrimitiveRef = useRef<FvgPrimitive | null>(null);
   const bosChochPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
   const workerClientRef = useRef<AnalysisWorkerClient | null>(null);
 
@@ -258,8 +261,10 @@ export function ChartCanvas() {
     panes[1]?.setStretchFactor(0.2);
 
     const srPrimitive = new SrZonesPrimitive();
+    const fvgPrimitive = new FvgPrimitive();
     const bosChochPrimitive = new StructureBreaksPrimitive();
     candleSeries.attachPrimitive(srPrimitive);
+    candleSeries.attachPrimitive(fvgPrimitive);
     candleSeries.attachPrimitive(bosChochPrimitive);
     const markersPlugin = createSeriesMarkers(candleSeries, []);
 
@@ -267,6 +272,7 @@ export function ChartCanvas() {
     candleSeriesRef.current = candleSeries;
     volumeSeriesRef.current = volumeSeries;
     srPrimitiveRef.current = srPrimitive;
+    fvgPrimitiveRef.current = fvgPrimitive;
     bosChochPrimitiveRef.current = bosChochPrimitive;
     markersPluginRef.current = markersPlugin;
 
@@ -382,12 +388,14 @@ export function ChartCanvas() {
       socketRef.current = null;
       markersPlugin.detach();
       candleSeries.detachPrimitive(srPrimitive);
+      candleSeries.detachPrimitive(fvgPrimitive);
       candleSeries.detachPrimitive(bosChochPrimitive);
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
       volumeSeriesRef.current = null;
       srPrimitiveRef.current = null;
+      fvgPrimitiveRef.current = null;
       bosChochPrimitiveRef.current = null;
       markersPluginRef.current = null;
     };
@@ -418,6 +426,7 @@ export function ChartCanvas() {
     engineConfig.majorSwingN,
     engineConfig.srLookbackCandles,
     engineConfig.srAtrTolerance,
+    engineConfig.fvgMinAtrMultiple,
     triggerAnalysis,
   ]);
 
@@ -459,6 +468,22 @@ export function ChartCanvas() {
       bullishColor: layers.bosChoch.bullishColor,
       bearishColor: layers.bosChoch.bearishColor,
     });
+
+    const fvgs =
+      layers.fvg.enabled && analysisResult
+        ? selectFvgs(
+            analysisResult.fvgs,
+            currentPrice,
+            layers.fvg.hideFilled,
+            layers.fvg.maxItems
+          )
+        : [];
+
+    fvgPrimitiveRef.current?.setFvgs({
+      fvgs,
+      bullishColor: layers.fvg.bullishColor,
+      bearishColor: layers.fvg.bearishColor,
+    });
   }, [analysisResult, layers]);
 
   useEffect(() => {
@@ -482,6 +507,11 @@ export function ChartCanvas() {
       zones: [],
       supportColor: layers.sr.supportColor,
       resistanceColor: layers.sr.resistanceColor,
+    });
+    fvgPrimitiveRef.current?.setFvgs({
+      fvgs: [],
+      bullishColor: layers.fvg.bullishColor,
+      bearishColor: layers.fvg.bearishColor,
     });
     bosChochPrimitiveRef.current?.setBreaks({
       breaks: [],

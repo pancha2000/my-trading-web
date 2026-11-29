@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { StructureBreakScopeSetting } from "@trading-app/engine";
 import { useChartStore } from "../store/useChartStore.js";
 
-type LayerId = "swings" | "structure" | "bosChoch" | "sr";
+type LayerId = "swings" | "structure" | "bosChoch" | "fvg" | "sr";
 
 const TREND_LABELS = {
   bullish: "Bullish",
@@ -18,6 +18,7 @@ export function AnalysisPanel() {
     swings: false,
     structure: false,
     bosChoch: false,
+    fvg: false,
     sr: false,
   });
 
@@ -39,6 +40,12 @@ export function AnalysisPanel() {
       : layers.bosChoch.scope === "major"
         ? majorBreakCount
         : internalBreakCount + majorBreakCount;
+  const activeFvgCount =
+    analysisResult?.fvgs.filter(
+      (f) =>
+        f.status !== "expired" &&
+        (!layers.fvg.hideFilled || f.status !== "filled")
+    ).length ?? 0;
 
   return (
     <aside className="tv-analysis-panel" aria-label="Analysis">
@@ -357,6 +364,141 @@ export function AnalysisPanel() {
                     updateLayers((prev) => ({
                       ...prev,
                       bosChoch: { ...prev.bosChoch, bearishColor: color },
+                    }));
+                  }}
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {/* FVG Layer */}
+        <div className="tv-layer-item">
+          <div className="tv-layer-row">
+            <label className="tv-layer-toggle">
+              <input
+                type="checkbox"
+                checked={layers.fvg.enabled}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  updateLayers((prev) => ({
+                    ...prev,
+                    fvg: { ...prev.fvg, enabled: checked },
+                  }));
+                }}
+              />
+              <span>FVG</span>
+            </label>
+            <span className="tv-layer-count">
+              {Math.min(activeFvgCount, layers.fvg.maxItems)}/{activeFvgCount}
+            </span>
+            <input
+              type="color"
+              className="tv-color-swatch"
+              aria-label="Bullish FVG color"
+              value={layers.fvg.bullishColor}
+              onChange={(e) => {
+                const color = e.target.value;
+                updateLayers((prev) => ({
+                  ...prev,
+                  fvg: { ...prev.fvg, bullishColor: color },
+                }));
+              }}
+            />
+            <button
+              type="button"
+              className="tv-expander-btn"
+              aria-label="FVG settings"
+              aria-expanded={expanded.fvg}
+              onClick={() => {
+                toggleExpand("fvg");
+              }}
+            >
+              {expanded.fvg ? "▴" : "▾"}
+            </button>
+          </div>
+
+          {expanded.fvg && (
+            <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>Min Size (ATR)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={3}
+                  step={0.05}
+                  value={layers.fvg.minAtrMultiple}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    const val = Number.isFinite(parsed)
+                      ? Math.max(0, Math.min(3, parsed))
+                      : 0.1;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      fvg: { ...prev.fvg, minAtrMultiple: val },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Hide Filled</span>
+                <input
+                  type="checkbox"
+                  checked={layers.fvg.hideFilled}
+                  onChange={(e) => {
+                    const hideFilled = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      fvg: { ...prev.fvg, hideFilled },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Max Items</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={layers.fvg.maxItems}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    const val = Number.isFinite(parsed)
+                      ? Math.max(1, Math.min(50, Math.round(parsed)))
+                      : 10;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      fvg: { ...prev.fvg, maxItems: val },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Bullish Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.fvg.bullishColor}
+                  onChange={(e) => {
+                    const color = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      fvg: { ...prev.fvg, bullishColor: color },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Bearish Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.fvg.bearishColor}
+                  onChange={(e) => {
+                    const color = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      fvg: { ...prev.fvg, bearishColor: color },
                     }));
                   }}
                 />

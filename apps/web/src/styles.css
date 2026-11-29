@@ -586,6 +586,12 @@ button {
   font-size: 11px;
 }
 
+.tv-replay-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .tv-replay-trends {
   display: flex;
   align-items: center;
