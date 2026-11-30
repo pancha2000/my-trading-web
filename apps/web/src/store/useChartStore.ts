@@ -10,8 +10,9 @@ import {
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v8";
+const STORAGE_KEY = "trading-app:settings:v9";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v8",
   "trading-app:settings:v7",
   "trading-app:settings:v6",
   "trading-app:settings:v5",
@@ -71,6 +72,12 @@ export interface LayerSettings {
     eqlColor: string;
     pdColor: string;
     sweepColor: string;
+  };
+  premiumDiscount: {
+    enabled: boolean;
+    showOte: boolean;
+    premiumColor: string;
+    discountColor: string;
   };
   sr: {
     enabled: boolean;
@@ -134,6 +141,12 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     pdColor: "#9598a1",
     sweepColor: "#f7a600",
   },
+  premiumDiscount: {
+    enabled: true,
+    showOte: false,
+    premiumColor: "#ef5350",
+    discountColor: "#26a69a",
+  },
   sr: {
     enabled: true,
     supportColor: "#26a69a",
@@ -192,6 +205,7 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
   const fvg = r.fvg;
   const ob = r.ob;
   const liq = r.liquidity;
+  const pd = r.premiumDiscount;
   const sr = r.sr;
   return {
     swings: {
@@ -377,6 +391,24 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
       sweepColor: pickColor(
         liq?.sweepColor,
         DEFAULT_LAYER_SETTINGS.liquidity.sweepColor
+      ),
+    },
+    premiumDiscount: {
+      enabled:
+        typeof pd?.enabled === "boolean"
+          ? pd.enabled
+          : DEFAULT_LAYER_SETTINGS.premiumDiscount.enabled,
+      showOte:
+        typeof pd?.showOte === "boolean"
+          ? pd.showOte
+          : DEFAULT_LAYER_SETTINGS.premiumDiscount.showOte,
+      premiumColor: pickColor(
+        pd?.premiumColor,
+        DEFAULT_LAYER_SETTINGS.premiumDiscount.premiumColor
+      ),
+      discountColor: pickColor(
+        pd?.discountColor,
+        DEFAULT_LAYER_SETTINGS.premiumDiscount.discountColor
       ),
     },
     sr: {

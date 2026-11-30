@@ -16,6 +16,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import {
+  getActivePremiumDiscount,
   selectFvgs,
   selectLiquidityLevels,
   selectLiquiditySweeps,
@@ -29,6 +30,7 @@ import { FvgPrimitive } from "../chart/fvgPrimitive.js";
 import { LiquidityPrimitive } from "../chart/liquidityPrimitive.js";
 import { buildChartMarkers } from "../chart/markers.js";
 import { OrderBlocksPrimitive } from "../chart/orderBlocksPrimitive.js";
+import { PremiumDiscountPrimitive } from "../chart/premiumDiscountPrimitive.js";
 import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
 import { StructureBreaksPrimitive } from "../chart/structureBreaksPrimitive.js";
 import { AnalysisWorkerClient } from "../lib/analysisClient.js";
@@ -108,6 +110,7 @@ export function ChartCanvas() {
   const fvgPrimitiveRef = useRef<FvgPrimitive | null>(null);
   const obPrimitiveRef = useRef<OrderBlocksPrimitive | null>(null);
   const liqPrimitiveRef = useRef<LiquidityPrimitive | null>(null);
+  const pdPrimitiveRef = useRef<PremiumDiscountPrimitive | null>(null);
   const bosChochPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
   const workerClientRef = useRef<AnalysisWorkerClient | null>(null);
 
@@ -271,7 +274,9 @@ export function ChartCanvas() {
     const fvgPrimitive = new FvgPrimitive();
     const obPrimitive = new OrderBlocksPrimitive();
     const liqPrimitive = new LiquidityPrimitive();
+    const pdPrimitive = new PremiumDiscountPrimitive();
     const bosChochPrimitive = new StructureBreaksPrimitive();
+    candleSeries.attachPrimitive(pdPrimitive);
     candleSeries.attachPrimitive(srPrimitive);
     candleSeries.attachPrimitive(fvgPrimitive);
     candleSeries.attachPrimitive(obPrimitive);
@@ -286,6 +291,7 @@ export function ChartCanvas() {
     fvgPrimitiveRef.current = fvgPrimitive;
     obPrimitiveRef.current = obPrimitive;
     liqPrimitiveRef.current = liqPrimitive;
+    pdPrimitiveRef.current = pdPrimitive;
     bosChochPrimitiveRef.current = bosChochPrimitive;
     markersPluginRef.current = markersPlugin;
 
@@ -400,6 +406,7 @@ export function ChartCanvas() {
       socketRef.current?.dispose();
       socketRef.current = null;
       markersPlugin.detach();
+      candleSeries.detachPrimitive(pdPrimitive);
       candleSeries.detachPrimitive(srPrimitive);
       candleSeries.detachPrimitive(fvgPrimitive);
       candleSeries.detachPrimitive(obPrimitive);
@@ -413,6 +420,7 @@ export function ChartCanvas() {
       fvgPrimitiveRef.current = null;
       obPrimitiveRef.current = null;
       liqPrimitiveRef.current = null;
+      pdPrimitiveRef.current = null;
       bosChochPrimitiveRef.current = null;
       markersPluginRef.current = null;
     };
@@ -555,6 +563,18 @@ export function ChartCanvas() {
       pdColor: layers.liquidity.pdColor,
       sweepColor: layers.liquidity.sweepColor,
     });
+
+    const activePd =
+      layers.premiumDiscount.enabled && analysisResult
+        ? getActivePremiumDiscount(analysisResult.premiumDiscount)
+        : null;
+
+    pdPrimitiveRef.current?.setRange({
+      range: activePd,
+      showOte: layers.premiumDiscount.showOte,
+      premiumColor: layers.premiumDiscount.premiumColor,
+      discountColor: layers.premiumDiscount.discountColor,
+    });
   }, [analysisResult, layers]);
 
   useEffect(() => {
@@ -596,6 +616,12 @@ export function ChartCanvas() {
       eqlColor: layers.liquidity.eqlColor,
       pdColor: layers.liquidity.pdColor,
       sweepColor: layers.liquidity.sweepColor,
+    });
+    pdPrimitiveRef.current?.setRange({
+      range: null,
+      showOte: layers.premiumDiscount.showOte,
+      premiumColor: layers.premiumDiscount.premiumColor,
+      discountColor: layers.premiumDiscount.discountColor,
     });
     bosChochPrimitiveRef.current?.setBreaks({
       breaks: [],

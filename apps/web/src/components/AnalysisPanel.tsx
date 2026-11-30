@@ -5,7 +5,15 @@ import type {
 } from "@trading-app/engine";
 import { useChartStore } from "../store/useChartStore.js";
 
-type LayerId = "swings" | "structure" | "bosChoch" | "fvg" | "ob" | "liquidity" | "sr";
+type LayerId =
+  | "swings"
+  | "structure"
+  | "bosChoch"
+  | "fvg"
+  | "ob"
+  | "liquidity"
+  | "premiumDiscount"
+  | "sr";
 
 const TREND_LABELS = {
   bullish: "Bullish",
@@ -24,6 +32,7 @@ export function AnalysisPanel() {
     fvg: false,
     ob: false,
     liquidity: false,
+    premiumDiscount: false,
     sr: false,
   });
 
@@ -888,6 +897,114 @@ export function AnalysisPanel() {
                     updateLayers((prev) => ({
                       ...prev,
                       liquidity: { ...prev.liquidity, pdColor: color },
+                    }));
+                  }}
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {/* Premium / Discount Layer */}
+        <div className="tv-layer-item">
+          <div className="tv-layer-row">
+            <label className="tv-layer-toggle">
+              <input
+                type="checkbox"
+                checked={layers.premiumDiscount.enabled}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  updateLayers((prev) => ({
+                    ...prev,
+                    premiumDiscount: {
+                      ...prev.premiumDiscount,
+                      enabled: checked,
+                    },
+                  }));
+                }}
+              />
+              <span>Premium / Discount</span>
+            </label>
+            <input
+              type="color"
+              className="tv-color-swatch"
+              aria-label="Premium color"
+              value={layers.premiumDiscount.premiumColor}
+              onChange={(e) => {
+                const color = e.target.value;
+                updateLayers((prev) => ({
+                  ...prev,
+                  premiumDiscount: {
+                    ...prev.premiumDiscount,
+                    premiumColor: color,
+                  },
+                }));
+              }}
+            />
+            <button
+              type="button"
+              className="tv-expander-btn"
+              aria-label="Premium/Discount settings"
+              aria-expanded={expanded.premiumDiscount}
+              onClick={() => {
+                toggleExpand("premiumDiscount");
+              }}
+            >
+              {expanded.premiumDiscount ? "▴" : "▾"}
+            </button>
+          </div>
+
+          {expanded.premiumDiscount && (
+            <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>OTE (62–79%)</span>
+                <input
+                  type="checkbox"
+                  checked={layers.premiumDiscount.showOte}
+                  onChange={(e) => {
+                    const showOte = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      premiumDiscount: {
+                        ...prev.premiumDiscount,
+                        showOte,
+                      },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Premium Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.premiumDiscount.premiumColor}
+                  onChange={(e) => {
+                    const color = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      premiumDiscount: {
+                        ...prev.premiumDiscount,
+                        premiumColor: color,
+                      },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Discount Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.premiumDiscount.discountColor}
+                  onChange={(e) => {
+                    const color = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      premiumDiscount: {
+                        ...prev.premiumDiscount,
+                        discountColor: color,
+                      },
                     }));
                   }}
                 />

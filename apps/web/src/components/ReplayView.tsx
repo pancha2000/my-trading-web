@@ -17,6 +17,7 @@ import {
 import {
   TIMEFRAMES,
   analyze,
+  getActivePremiumDiscount,
   selectFvgs,
   selectLiquidityLevels,
   selectLiquiditySweeps,
@@ -30,6 +31,7 @@ import { FvgPrimitive } from "../chart/fvgPrimitive.js";
 import { LiquidityPrimitive } from "../chart/liquidityPrimitive.js";
 import { buildChartMarkers } from "../chart/markers.js";
 import { OrderBlocksPrimitive } from "../chart/orderBlocksPrimitive.js";
+import { PremiumDiscountPrimitive } from "../chart/premiumDiscountPrimitive.js";
 import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
 import { StructureBreaksPrimitive } from "../chart/structureBreaksPrimitive.js";
 import { fetchKlines } from "../lib/api.js";
@@ -97,9 +99,9 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [scopeFilter, setScopeFilter] =
     useState<StructureBreakScopeSetting>("both");
-  const [debugTab, setDebugTab] = useState<"breaks" | "fvg" | "ob" | "liq">(
-    "breaks"
-  );
+  const [debugTab, setDebugTab] = useState<
+    "breaks" | "fvg" | "ob" | "liq" | "pd"
+  >("breaks");
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -110,6 +112,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const fvgPrimitiveRef = useRef<FvgPrimitive | null>(null);
   const obPrimitiveRef = useRef<OrderBlocksPrimitive | null>(null);
   const liqPrimitiveRef = useRef<LiquidityPrimitive | null>(null);
+  const pdPrimitiveRef = useRef<PremiumDiscountPrimitive | null>(null);
   const bosPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
 
   useEffect(() => {
@@ -174,7 +177,9 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     const fvgPrimitive = new FvgPrimitive();
     const obPrimitive = new OrderBlocksPrimitive();
     const liqPrimitive = new LiquidityPrimitive();
+    const pdPrimitive = new PremiumDiscountPrimitive();
     const bosPrimitive = new StructureBreaksPrimitive();
+    candleSeries.attachPrimitive(pdPrimitive);
     candleSeries.attachPrimitive(srPrimitive);
     candleSeries.attachPrimitive(fvgPrimitive);
     candleSeries.attachPrimitive(obPrimitive);
@@ -189,6 +194,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     fvgPrimitiveRef.current = fvgPrimitive;
     obPrimitiveRef.current = obPrimitive;
     liqPrimitiveRef.current = liqPrimitive;
+    pdPrimitiveRef.current = pdPrimitive;
     bosPrimitiveRef.current = bosPrimitive;
     markersPluginRef.current = markersPlugin;
 
@@ -205,6 +211,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     return () => {
       ro.disconnect();
       markersPlugin.detach();
+      candleSeries.detachPrimitive(pdPrimitive);
       candleSeries.detachPrimitive(srPrimitive);
       candleSeries.detachPrimitive(fvgPrimitive);
       candleSeries.detachPrimitive(obPrimitive);
@@ -364,6 +371,17 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       pdColor: layers.liquidity.pdColor,
       sweepColor: layers.liquidity.sweepColor,
     });
+
+    const activePd =
+      layers.premiumDiscount.enabled && analysis
+        ? getActivePremiumDiscount(analysis.premiumDiscount)
+        : null;
+    pdPrimitiveRef.current?.setRange({
+      range: activePd,
+      showOte: layers.premiumDiscount.showOte,
+      premiumColor: layers.premiumDiscount.premiumColor,
+      discountColor: layers.premiumDiscount.discountColor,
+    });
   }, [visibleCandles, analysis, layers, scopeFilter]);
 
   const debugEvents = useMemo(() => {
@@ -398,6 +416,11 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const debugLiqSweeps = useMemo(() => {
     if (!analysis) return [];
     return [...analysis.liquidity.sweeps].reverse();
+  }, [analysis]);
+
+  const debugPdRanges = useMemo(() => {
+    if (!analysis) return [];
+    return [...analysis.premiumDiscount].reverse();
   }, [analysis]);
 
   const internalTrend =
@@ -569,6 +592,15 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
               >
                 Liq ({debugLiqLevels.length})
               </button>
+              <button
+                type="button"
+                className={`tv-scale-btn ${debugTab === "pd" ? "is-active" : ""}`}
+                onClick={() => {
+                  setDebugTab("pd");
+                }}
+              >
+                P/D ({debugPdRanges.length})
+              </button>
             </div>
             {debugTab === "breaks" && (
               <select
@@ -683,7 +715,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
                   ))}
                 </tbody>
               </table>
-            ) : (
+            ) : debugTab === "liq" ? (
               <table className="tv-replay-table">
                 <thead>
                   <tr>
@@ -719,6 +751,35 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
                       <td>swept</td>
                       <td>{formatUtcShort(sw.levelFormedAt)}</td>
                       <td>{formatUtcShort(sw.time)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <table className="tv-replay-table">
+                <thead>
+                  <tr>
+                    <th>Status</th>
+                    <th>High</th>
+                    <th>EQ (50%)</th>
+                    <th>Low</th>
+                    <th>Leg</th>
+                    <th>Formed</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {debugPdRanges.map((pd) => (
+                    <tr key={pd.id}>
+                      <td>{pd.status}</td>
+                      <td className="is-bearish">
+                        {formatPrice(pd.high, precision)}
+                      </td>
+                      <td>{formatPrice(pd.equilibrium, precision)}</td>
+                      <td className="is-bullish">
+                        {formatPrice(pd.low, precision)}
+                      </td>
+                      <td>{pd.legDirection}</td>
+                      <td>{formatUtcShort(pd.formedAt)}</td>
                     </tr>
                   ))}
                 </tbody>
