@@ -139,6 +139,22 @@ export interface LiquidityLevelSweep {
   readonly formedAt: number;
 }
 
+export type PremiumDiscountStatus = "active" | "superseded";
+
+export interface PremiumDiscountRange {
+  readonly id: string;
+  readonly high: number;
+  readonly low: number;
+  readonly equilibrium: number;
+  readonly oteLow: number;
+  readonly oteHigh: number;
+  readonly legDirection: "bullish" | "bearish";
+  readonly startTime: number;
+  readonly formedAt: number;
+  readonly status: PremiumDiscountStatus;
+  readonly supersededAt?: number;
+}
+
 export interface EngineConfig {
   readonly internalSwingN: number;
   readonly majorSwingN: number;
@@ -224,5 +240,6 @@ export interface AnalysisResult {
     readonly levels: readonly LiquidityLevel[];
     readonly sweeps: readonly LiquidityLevelSweep[];
   };
+  readonly premiumDiscount: readonly PremiumDiscountRange[];
   readonly lastClosedTime: number | null;
 }

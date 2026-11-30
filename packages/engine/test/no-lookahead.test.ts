@@ -199,6 +199,27 @@ describe("no look-ahead property", () => {
         full.liquidity.sweeps.filter((s) => s.formedAt <= cutoff)
       );
 
+      // Premium / Discount invariance
+      const expectedPd = full.premiumDiscount
+        .filter((r) => r.formedAt <= cutoff)
+        .map((r) =>
+          r.supersededAt !== undefined && r.supersededAt <= cutoff
+            ? r
+            : {
+                id: r.id,
+                high: r.high,
+                low: r.low,
+                equilibrium: r.equilibrium,
+                oteLow: r.oteLow,
+                oteHigh: r.oteHigh,
+                legDirection: r.legDirection,
+                startTime: r.startTime,
+                formedAt: r.formedAt,
+                status: "active" as const,
+              }
+        );
+      expect(prefix.premiumDiscount).toEqual(expectedPd);
+
       // S/R zones invariance (immutable bounds + causal status as of cutoff)
       const expectedZones = full.srZones
         .filter((z) => z.formedAt <= cutoff)

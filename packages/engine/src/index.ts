@@ -46,5 +46,9 @@ export {
   selectLiquidityLevels,
   selectLiquiditySweeps,
 } from "./liquidity.js";
+export {
+  detectPremiumDiscount,
+  getActivePremiumDiscount,
+} from "./premiumDiscount.js";
 export { detectSrZones, selectTopSrZones } from "./sr.js";
 export { analyze } from "./analyze.js";

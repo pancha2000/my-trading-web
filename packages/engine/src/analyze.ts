@@ -3,6 +3,7 @@ import { detectStructureBreaks } from "./bosChoch.js";
 import { detectFvgs } from "./fvg.js";
 import { detectLiquidity } from "./liquidity.js";
 import { detectOrderBlocks } from "./ob.js";
+import { detectPremiumDiscount } from "./premiumDiscount.js";
 import { detectSrZones } from "./sr.js";
 import { detectMarketStructure } from "./structure.js";
 import { detectSwings } from "./swings.js";
@@ -46,6 +47,7 @@ export function analyze(
   const liqSwings =
     config.liquidityScope === "internal" ? internalSwings : majorSwings;
   const liquidity = detectLiquidity(candles, liqSwings, atr, config);
+  const premiumDiscount = detectPremiumDiscount(majorSwings);
   const lastCandle = candles[candles.length - 1];
 
   return {
@@ -73,6 +75,7 @@ export function analyze(
       major: majorObs,
     },
     liquidity,
+    premiumDiscount,
     lastClosedTime: lastCandle ? lastCandle.time : null,
   };
 }
