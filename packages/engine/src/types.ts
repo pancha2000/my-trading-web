@@ -108,6 +108,35 @@ export interface OrderBlock {
   readonly invalidatedAt?: number;
 }
 
+export type LiquidityLevelKind = "EQH" | "EQL" | "PDH" | "PDL" | "PWH" | "PWL";
+export type LiquidityLevelStatus = "active" | "swept" | "consumed" | "expired";
+
+export interface LiquidityLevel {
+  readonly id: string;
+  readonly kind: LiquidityLevelKind;
+  readonly side: "high" | "low";
+  readonly price: number;
+  readonly startTime: number;
+  readonly formedAt: number;
+  readonly formIndex: number;
+  readonly pivotCount: number;
+  readonly status: LiquidityLevelStatus;
+  readonly sweptAt?: number;
+  readonly consumedAt?: number;
+  readonly expiredAt?: number;
+}
+
+export interface LiquidityLevelSweep {
+  readonly id: string;
+  readonly levelId: string;
+  readonly kind: LiquidityLevelKind;
+  readonly side: "high" | "low";
+  readonly level: number;
+  readonly sweepPrice: number;
+  readonly time: number;
+  readonly formedAt: number;
+}
+
 export interface EngineConfig {
   readonly internalSwingN: number;
   readonly majorSwingN: number;
@@ -118,6 +147,8 @@ export interface EngineConfig {
   readonly fvgMaxAgeCandles: number;
   readonly obUseWick: boolean;
   readonly obRequireFvg: boolean;
+  readonly liquidityScope: SwingScope;
+  readonly liquidityAtrTolerance: number;
 }
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
@@ -130,6 +161,8 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   fvgMaxAgeCandles: 0,
   obUseWick: false,
   obRequireFvg: true,
+  liquidityScope: "major",
+  liquidityAtrTolerance: 0.1,
 };
 
 export type StructureBreakType = "BOS" | "CHoCH";
@@ -184,6 +217,10 @@ export interface AnalysisResult {
   readonly orderBlocks: {
     readonly internal: readonly OrderBlock[];
     readonly major: readonly OrderBlock[];
+  };
+  readonly liquidity: {
+    readonly levels: readonly LiquidityLevel[];
+    readonly sweeps: readonly LiquidityLevelSweep[];
   };
   readonly lastClosedTime: number | null;
 }

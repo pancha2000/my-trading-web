@@ -1,6 +1,7 @@
 import { computeAtr } from "./atr.js";
 import { detectStructureBreaks } from "./bosChoch.js";
 import { detectFvgs } from "./fvg.js";
+import { detectLiquidity } from "./liquidity.js";
 import { detectOrderBlocks } from "./ob.js";
 import { detectSrZones } from "./sr.js";
 import { detectMarketStructure } from "./structure.js";
@@ -42,6 +43,9 @@ export function analyze(
     config
   );
   const majorObs = detectOrderBlocks(candles, majorBreaks.breaks, fvgs, config);
+  const liqSwings =
+    config.liquidityScope === "internal" ? internalSwings : majorSwings;
+  const liquidity = detectLiquidity(candles, liqSwings, atr, config);
   const lastCandle = candles[candles.length - 1];
 
   return {
@@ -68,6 +72,7 @@ export function analyze(
       internal: internalObs,
       major: majorObs,
     },
+    liquidity,
     lastClosedTime: lastCandle ? lastCandle.time : null,
   };
 }

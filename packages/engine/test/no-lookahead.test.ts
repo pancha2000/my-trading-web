@@ -159,6 +159,46 @@ describe("no look-ahead property", () => {
         expect(actualObs).toEqual(expectedObs);
       }
 
+      // Liquidity levels & sweeps invariance
+      const expectedLevels = full.liquidity.levels
+        .filter((l) => l.formedAt <= cutoff)
+        .map((l) => {
+          const isConsumed =
+            l.consumedAt !== undefined && l.consumedAt <= cutoff;
+          const isExpired =
+            l.expiredAt !== undefined && l.expiredAt <= cutoff;
+          const isSwept = l.sweptAt !== undefined && l.sweptAt <= cutoff;
+          return {
+            id: l.id,
+            kind: l.kind,
+            side: l.side,
+            price: l.price,
+            startTime: l.startTime,
+            formedAt: l.formedAt,
+            status: isConsumed
+              ? "consumed"
+              : isExpired
+                ? "expired"
+                : isSwept
+                  ? "swept"
+                  : "active",
+          };
+        });
+      const actualLevels = prefix.liquidity.levels.map((l) => ({
+        id: l.id,
+        kind: l.kind,
+        side: l.side,
+        price: l.price,
+        startTime: l.startTime,
+        formedAt: l.formedAt,
+        status: l.status,
+      }));
+      expect(actualLevels).toEqual(expectedLevels);
+
+      expect(prefix.liquidity.sweeps).toEqual(
+        full.liquidity.sweeps.filter((s) => s.formedAt <= cutoff)
+      );
+
       // S/R zones invariance (immutable bounds + causal status as of cutoff)
       const expectedZones = full.srZones
         .filter((z) => z.formedAt <= cutoff)
