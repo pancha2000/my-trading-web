@@ -19,6 +19,7 @@ import {
   analyze,
   selectFvgs,
   selectLiquidityLevels,
+  selectLiquiditySweeps,
   selectOrderBlocks,
   selectStructureBreaks,
   selectTopSrZones,
@@ -345,11 +346,23 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
             layers.liquidity.maxItems
           )
         : [];
+    const liqSweeps =
+      layers.liquidity.enabled &&
+      layers.liquidity.showSweeps &&
+      analysis
+        ? selectLiquiditySweeps(
+            analysis.liquidity.sweeps,
+            layers.liquidity.showPdhPdl,
+            layers.liquidity.maxSweeps
+          )
+        : [];
     liqPrimitiveRef.current?.setLevels({
       levels: liqLevels,
+      sweeps: liqSweeps,
       eqhColor: layers.liquidity.eqhColor,
       eqlColor: layers.liquidity.eqlColor,
       pdColor: layers.liquidity.pdColor,
+      sweepColor: layers.liquidity.sweepColor,
     });
   }, [visibleCandles, analysis, layers, scopeFilter]);
 
@@ -699,12 +712,12 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
                   ))}
                   {debugLiqSweeps.map((sw) => (
                     <tr key={sw.id}>
-                      <td>Sweep ({sw.kind})</td>
-                      <td>{formatPrice(sw.level, precision)}</td>
                       <td className={sw.side === "high" ? "is-bearish" : "is-bullish"}>
-                        {sw.side}
+                        {sw.kind} sweep
                       </td>
-                      <td>—</td>
+                      <td>{formatPrice(sw.level, precision)}</td>
+                      <td>swept</td>
+                      <td>{formatUtcShort(sw.levelFormedAt)}</td>
                       <td>{formatUtcShort(sw.time)}</td>
                     </tr>
                   ))}

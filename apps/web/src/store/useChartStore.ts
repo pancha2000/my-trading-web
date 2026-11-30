@@ -10,8 +10,9 @@ import {
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v7";
+const STORAGE_KEY = "trading-app:settings:v8";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v7",
   "trading-app:settings:v6",
   "trading-app:settings:v5",
   "trading-app:settings:v4",
@@ -65,6 +66,7 @@ export interface LayerSettings {
     showSweeps: boolean;
     showPdhPdl: boolean;
     maxItems: number;
+    maxSweeps: number;
     eqhColor: string;
     eqlColor: string;
     pdColor: string;
@@ -126,6 +128,7 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     showSweeps: true,
     showPdhPdl: true,
     maxItems: 10,
+    maxSweeps: 20,
     eqhColor: "#ef5350",
     eqlColor: "#26a69a",
     pdColor: "#9598a1",
@@ -352,6 +355,12 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         1,
         50,
         DEFAULT_LAYER_SETTINGS.liquidity.maxItems
+      ),
+      maxSweeps: clampInt(
+        liq?.maxSweeps,
+        0,
+        500,
+        DEFAULT_LAYER_SETTINGS.liquidity.maxSweeps
       ),
       eqhColor: pickColor(
         liq?.eqhColor,

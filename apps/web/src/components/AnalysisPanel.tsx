@@ -828,6 +828,26 @@ export function AnalysisPanel() {
                 />
               </label>
               <label className="tv-setting-field">
+                <span>Last N Sweeps (0=All)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={500}
+                  step={5}
+                  value={layers.liquidity.maxSweeps}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    const val = Number.isFinite(parsed)
+                      ? Math.max(0, Math.min(500, Math.round(parsed)))
+                      : 20;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      liquidity: { ...prev.liquidity, maxSweeps: val },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
                 <span>EQH Color</span>
                 <input
                   type="color"

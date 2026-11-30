@@ -133,6 +133,8 @@ export interface LiquidityLevelSweep {
   readonly side: "high" | "low";
   readonly level: number;
   readonly sweepPrice: number;
+  readonly levelStartTime: number;
+  readonly levelFormedAt: number;
   readonly time: number;
   readonly formedAt: number;
 }

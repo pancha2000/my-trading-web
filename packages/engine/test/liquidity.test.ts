@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Candle, SwingPoint } from "../src/types.js";
-import { detectLiquidity, selectLiquidityLevels } from "../src/liquidity.js";
+import {
+  detectLiquidity,
+  selectLiquidityLevels,
+  selectLiquiditySweeps,
+} from "../src/liquidity.js";
 
 function barAt(
   timeSec: number,
@@ -108,13 +112,13 @@ describe("detectLiquidity", () => {
       { liquidityAtrTolerance: 0.1 }
     );
     expect(afterSweep.levels[0]?.status).toBe("swept");
-    expect(afterSweep.levels[0]?.sweptAt).toBe(candles[11]?.time);
+    expect(afterSweep.levels[0]?.sweptAt).toBe(candles[11].time);
     expect(afterSweep.sweeps).toHaveLength(1);
     expect(afterSweep.sweeps[0]).toMatchObject({
       kind: "EQH",
       side: "high",
       level: 100.5,
-      time: candles[11]?.time,
+      time: candles[11].time,
     });
     expect(selectLiquidityLevels(afterSweep.levels, 99, true, 10)).toHaveLength(
       1
@@ -124,7 +128,7 @@ describe("detectLiquidity", () => {
       liquidityAtrTolerance: 0.1,
     });
     expect(afterClose.levels[0]?.status).toBe("consumed");
-    expect(afterClose.levels[0]?.consumedAt).toBe(candles[12]?.time);
+    expect(afterClose.levels[0]?.consumedAt).toBe(candles[12].time);
     // Only the wick-only sweep on idx 11, no sweep on idx 12
     expect(afterClose.sweeps).toHaveLength(1);
     expect(selectLiquidityLevels(afterClose.levels, 101, true, 10)).toEqual([]);
@@ -150,7 +154,7 @@ describe("detectLiquidity", () => {
     expect(res.levels[0]?.kind).toBe("EQL");
     expect(res.levels[0]?.status).toBe("consumed");
     expect(res.sweeps).toHaveLength(1);
-    expect(res.sweeps[0]?.time).toBe(candles[11]?.time);
+    expect(res.sweeps[0]?.time).toBe(candles[11].time);
   });
 
   it("computes PDH, PDL, PWH, PWL on UTC day/week boundaries and tracks sweeps", () => {
@@ -196,5 +200,48 @@ describe("detectLiquidity", () => {
     expect(
       [...afterMon1.levels].reverse().find((l) => l.kind === "PDH")?.status
     ).toBe("consumed");
+  });
+
+  it("reports a sweep only when the sweep candle closes (prefix check) and supports maxSweeps=0 (all)", () => {
+    const candles = Array.from({ length: 15 }, (_, i) =>
+      bar(i, 95, 99, 94, 96)
+    );
+    candles[11] = bar(11, 96, 102, 95, 99); // sweep candle at idx 11
+    const atr = Array.from({ length: 15 }, () => 10);
+    const swings = [
+      swing(2, "high", 100.0, 2, "major"),
+      swing(8, "high", 100.5, 2, "major"),
+    ];
+
+    // Prefix 0..10 (before idx 11 closes): level is active, NO sweep yet
+    const beforeSweep = detectLiquidity(
+      candles.slice(0, 11),
+      swings,
+      atr.slice(0, 11),
+      { liquidityAtrTolerance: 0.1 }
+    );
+    expect(beforeSweep.levels[0]?.status).toBe("active");
+    expect(beforeSweep.sweeps).toEqual([]);
+
+    // Prefix 0..11 (at idx 11 close): sweep appears with levelFormedAt and sweep time
+    const atSweep = detectLiquidity(
+      candles.slice(0, 12),
+      swings,
+      atr.slice(0, 12),
+      { liquidityAtrTolerance: 0.1 }
+    );
+    expect(atSweep.levels[0]?.status).toBe("swept");
+    expect(atSweep.sweeps).toHaveLength(1);
+    expect(atSweep.sweeps[0]).toMatchObject({
+      kind: "EQH",
+      level: 100.5,
+      levelFormedAt: candles[10]?.time,
+      time: candles[11].time,
+      formedAt: candles[11].time,
+    });
+
+    // selectLiquiditySweeps: 0 = all, positive N = last N
+    expect(selectLiquiditySweeps(atSweep.sweeps, true, 0)).toHaveLength(1);
+    expect(selectLiquiditySweeps(atSweep.sweeps, true, 20)).toHaveLength(1);
   });
 });

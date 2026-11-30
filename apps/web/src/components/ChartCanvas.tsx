@@ -18,6 +18,7 @@ import {
 import {
   selectFvgs,
   selectLiquidityLevels,
+  selectLiquiditySweeps,
   selectOrderBlocks,
   selectStructureBreaks,
   selectTopSrZones,
@@ -535,11 +536,24 @@ export function ChartCanvas() {
           )
         : [];
 
+    const liqSweeps =
+      layers.liquidity.enabled &&
+      layers.liquidity.showSweeps &&
+      analysisResult
+        ? selectLiquiditySweeps(
+            analysisResult.liquidity.sweeps,
+            layers.liquidity.showPdhPdl,
+            layers.liquidity.maxSweeps
+          )
+        : [];
+
     liqPrimitiveRef.current?.setLevels({
       levels: liqLevels,
+      sweeps: liqSweeps,
       eqhColor: layers.liquidity.eqhColor,
       eqlColor: layers.liquidity.eqlColor,
       pdColor: layers.liquidity.pdColor,
+      sweepColor: layers.liquidity.sweepColor,
     });
   }, [analysisResult, layers]);
 
@@ -577,9 +591,11 @@ export function ChartCanvas() {
     });
     liqPrimitiveRef.current?.setLevels({
       levels: [],
+      sweeps: [],
       eqhColor: layers.liquidity.eqhColor,
       eqlColor: layers.liquidity.eqlColor,
       pdColor: layers.liquidity.pdColor,
+      sweepColor: layers.liquidity.sweepColor,
     });
     bosChochPrimitiveRef.current?.setBreaks({
       breaks: [],

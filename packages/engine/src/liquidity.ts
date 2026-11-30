@@ -247,6 +247,8 @@ export function detectLiquidity(
             side: "high",
             level: lvl.price,
             sweepPrice: candle.high,
+            levelStartTime: lvl.startTime,
+            levelFormedAt: lvl.formedAt,
             time: candle.time,
             formedAt: candle.time,
           });
@@ -265,6 +267,8 @@ export function detectLiquidity(
             side: "low",
             level: lvl.price,
             sweepPrice: candle.low,
+            levelStartTime: lvl.startTime,
+            levelFormedAt: lvl.formedAt,
             time: candle.time,
             formedAt: candle.time,
           });
@@ -383,19 +387,17 @@ export function selectLiquidityLevels(
 
 /**
  * Filters liquidity sweeps matching enabled level types and returns the most
- * recent maxItems sweeps.
+ * recent maxItems sweeps (0 = all sweeps).
  */
 export function selectLiquiditySweeps(
   sweeps: readonly LiquidityLevelSweep[],
   includePeriodLevels: boolean,
-  maxItems = 25
+  maxItems = 20
 ): LiquidityLevelSweep[] {
   const limit = Math.max(0, Math.floor(maxItems));
-  if (limit === 0) return [];
-
   const filtered = sweeps.filter(
     (s) => includePeriodLevels || !isPeriodKind(s.kind)
   );
-  if (filtered.length <= limit) return filtered;
+  if (limit === 0 || filtered.length <= limit) return filtered;
   return filtered.slice(filtered.length - limit);
 }

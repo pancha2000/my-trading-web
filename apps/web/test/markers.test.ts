@@ -32,7 +32,6 @@ describe("buildChartMarkers", () => {
       ...DEFAULT_LAYER_SETTINGS,
       swings: { ...DEFAULT_LAYER_SETTINGS.swings, enabled: false },
       structure: { ...DEFAULT_LAYER_SETTINGS.structure, enabled: false },
-      liquidity: { ...DEFAULT_LAYER_SETTINGS.liquidity, enabled: false },
     });
     expect(disabled).toEqual([]);
   });
