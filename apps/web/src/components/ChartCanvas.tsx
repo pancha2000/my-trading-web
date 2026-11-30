@@ -17,6 +17,7 @@ import {
 } from "lightweight-charts";
 import {
   selectFvgs,
+  selectLiquidityLevels,
   selectOrderBlocks,
   selectStructureBreaks,
   selectTopSrZones,
@@ -24,6 +25,7 @@ import {
   type EngineConfig,
 } from "@trading-app/engine";
 import { FvgPrimitive } from "../chart/fvgPrimitive.js";
+import { LiquidityPrimitive } from "../chart/liquidityPrimitive.js";
 import { buildChartMarkers } from "../chart/markers.js";
 import { OrderBlocksPrimitive } from "../chart/orderBlocksPrimitive.js";
 import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
@@ -104,6 +106,7 @@ export function ChartCanvas() {
   const srPrimitiveRef = useRef<SrZonesPrimitive | null>(null);
   const fvgPrimitiveRef = useRef<FvgPrimitive | null>(null);
   const obPrimitiveRef = useRef<OrderBlocksPrimitive | null>(null);
+  const liqPrimitiveRef = useRef<LiquidityPrimitive | null>(null);
   const bosChochPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
   const workerClientRef = useRef<AnalysisWorkerClient | null>(null);
 
@@ -266,10 +269,12 @@ export function ChartCanvas() {
     const srPrimitive = new SrZonesPrimitive();
     const fvgPrimitive = new FvgPrimitive();
     const obPrimitive = new OrderBlocksPrimitive();
+    const liqPrimitive = new LiquidityPrimitive();
     const bosChochPrimitive = new StructureBreaksPrimitive();
     candleSeries.attachPrimitive(srPrimitive);
     candleSeries.attachPrimitive(fvgPrimitive);
     candleSeries.attachPrimitive(obPrimitive);
+    candleSeries.attachPrimitive(liqPrimitive);
     candleSeries.attachPrimitive(bosChochPrimitive);
     const markersPlugin = createSeriesMarkers(candleSeries, []);
 
@@ -279,6 +284,7 @@ export function ChartCanvas() {
     srPrimitiveRef.current = srPrimitive;
     fvgPrimitiveRef.current = fvgPrimitive;
     obPrimitiveRef.current = obPrimitive;
+    liqPrimitiveRef.current = liqPrimitive;
     bosChochPrimitiveRef.current = bosChochPrimitive;
     markersPluginRef.current = markersPlugin;
 
@@ -396,6 +402,7 @@ export function ChartCanvas() {
       candleSeries.detachPrimitive(srPrimitive);
       candleSeries.detachPrimitive(fvgPrimitive);
       candleSeries.detachPrimitive(obPrimitive);
+      candleSeries.detachPrimitive(liqPrimitive);
       candleSeries.detachPrimitive(bosChochPrimitive);
       chart.remove();
       chartRef.current = null;
@@ -404,6 +411,7 @@ export function ChartCanvas() {
       srPrimitiveRef.current = null;
       fvgPrimitiveRef.current = null;
       obPrimitiveRef.current = null;
+      liqPrimitiveRef.current = null;
       bosChochPrimitiveRef.current = null;
       markersPluginRef.current = null;
     };
@@ -438,6 +446,8 @@ export function ChartCanvas() {
     engineConfig.fvgMaxAgeCandles,
     engineConfig.obUseWick,
     engineConfig.obRequireFvg,
+    engineConfig.liquidityScope,
+    engineConfig.liquidityAtrTolerance,
     triggerAnalysis,
   ]);
 
@@ -514,6 +524,23 @@ export function ChartCanvas() {
       bullishColor: layers.ob.bullishColor,
       bearishColor: layers.ob.bearishColor,
     });
+
+    const liqLevels =
+      layers.liquidity.enabled && analysisResult
+        ? selectLiquidityLevels(
+            analysisResult.liquidity.levels,
+            currentPrice,
+            layers.liquidity.showPdhPdl,
+            layers.liquidity.maxItems
+          )
+        : [];
+
+    liqPrimitiveRef.current?.setLevels({
+      levels: liqLevels,
+      eqhColor: layers.liquidity.eqhColor,
+      eqlColor: layers.liquidity.eqlColor,
+      pdColor: layers.liquidity.pdColor,
+    });
   }, [analysisResult, layers]);
 
   useEffect(() => {
@@ -547,6 +574,12 @@ export function ChartCanvas() {
       orderBlocks: [],
       bullishColor: layers.ob.bullishColor,
       bearishColor: layers.ob.bearishColor,
+    });
+    liqPrimitiveRef.current?.setLevels({
+      levels: [],
+      eqhColor: layers.liquidity.eqhColor,
+      eqlColor: layers.liquidity.eqlColor,
+      pdColor: layers.liquidity.pdColor,
     });
     bosChochPrimitiveRef.current?.setBreaks({
       breaks: [],

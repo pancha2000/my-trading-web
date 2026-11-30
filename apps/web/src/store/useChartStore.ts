@@ -5,12 +5,14 @@ import {
   type AnalysisResult,
   type EngineConfig,
   type StructureBreakScopeSetting,
+  type SwingScope,
   type Timeframe,
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v6";
+const STORAGE_KEY = "trading-app:settings:v7";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v6",
   "trading-app:settings:v5",
   "trading-app:settings:v4",
   "trading-app:settings:v3",
@@ -55,6 +57,18 @@ export interface LayerSettings {
     requireFvg: boolean;
     hideWeak: boolean;
     maxItems: number;
+  };
+  liquidity: {
+    enabled: boolean;
+    scope: SwingScope;
+    atrTolerance: number;
+    showSweeps: boolean;
+    showPdhPdl: boolean;
+    maxItems: number;
+    eqhColor: string;
+    eqlColor: string;
+    pdColor: string;
+    sweepColor: string;
   };
   sr: {
     enabled: boolean;
@@ -104,6 +118,18 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     requireFvg: DEFAULT_ENGINE_CONFIG.obRequireFvg,
     hideWeak: false,
     maxItems: 10,
+  },
+  liquidity: {
+    enabled: true,
+    scope: DEFAULT_ENGINE_CONFIG.liquidityScope,
+    atrTolerance: DEFAULT_ENGINE_CONFIG.liquidityAtrTolerance,
+    showSweeps: true,
+    showPdhPdl: true,
+    maxItems: 10,
+    eqhColor: "#ef5350",
+    eqlColor: "#26a69a",
+    pdColor: "#9598a1",
+    sweepColor: "#f7a600",
   },
   sr: {
     enabled: true,
@@ -162,6 +188,7 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
   const bc = r.bosChoch;
   const fvg = r.fvg;
   const ob = r.ob;
+  const liq = r.liquidity;
   const sr = r.sr;
   return {
     swings: {
@@ -297,6 +324,52 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         DEFAULT_LAYER_SETTINGS.ob.maxItems
       ),
     },
+    liquidity: {
+      enabled:
+        typeof liq?.enabled === "boolean"
+          ? liq.enabled
+          : DEFAULT_LAYER_SETTINGS.liquidity.enabled,
+      scope:
+        liq?.scope === "internal" || liq?.scope === "major"
+          ? liq.scope
+          : DEFAULT_LAYER_SETTINGS.liquidity.scope,
+      atrTolerance: clampFloat(
+        liq?.atrTolerance,
+        0.02,
+        2.0,
+        DEFAULT_LAYER_SETTINGS.liquidity.atrTolerance
+      ),
+      showSweeps:
+        typeof liq?.showSweeps === "boolean"
+          ? liq.showSweeps
+          : DEFAULT_LAYER_SETTINGS.liquidity.showSweeps,
+      showPdhPdl:
+        typeof liq?.showPdhPdl === "boolean"
+          ? liq.showPdhPdl
+          : DEFAULT_LAYER_SETTINGS.liquidity.showPdhPdl,
+      maxItems: clampInt(
+        liq?.maxItems,
+        1,
+        50,
+        DEFAULT_LAYER_SETTINGS.liquidity.maxItems
+      ),
+      eqhColor: pickColor(
+        liq?.eqhColor,
+        DEFAULT_LAYER_SETTINGS.liquidity.eqhColor
+      ),
+      eqlColor: pickColor(
+        liq?.eqlColor,
+        DEFAULT_LAYER_SETTINGS.liquidity.eqlColor
+      ),
+      pdColor: pickColor(
+        liq?.pdColor,
+        DEFAULT_LAYER_SETTINGS.liquidity.pdColor
+      ),
+      sweepColor: pickColor(
+        liq?.sweepColor,
+        DEFAULT_LAYER_SETTINGS.liquidity.sweepColor
+      ),
+    },
     sr: {
       enabled:
         typeof sr?.enabled === "boolean"
@@ -386,6 +459,8 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     fvgMaxAgeCandles: layers.fvg.maxAgeCandles,
     obUseWick: layers.ob.useWick,
     obRequireFvg: layers.ob.requireFvg,
+    liquidityScope: layers.liquidity.scope,
+    liquidityAtrTolerance: layers.liquidity.atrTolerance,
   };
 }
 

@@ -1,5 +1,8 @@
 import type { SeriesMarker, Time, UTCTimestamp } from "lightweight-charts";
-import type { AnalysisResult } from "@trading-app/engine";
+import {
+  selectLiquiditySweeps,
+  type AnalysisResult,
+} from "@trading-app/engine";
 import type { LayerSettings } from "../store/useChartStore.js";
 
 function toTime(sec: number): UTCTimestamp {
@@ -8,7 +11,7 @@ function toTime(sec: number): UTCTimestamp {
 
 /**
  * Builds lightweight-charts SeriesMarker[] sorted ascending by time for the
- * currently enabled Swings and Market Structure layers.
+ * currently enabled Swings, Market Structure, and Liquidity Sweep markers.
  */
 export function buildChartMarkers(
   result: AnalysisResult | null,
@@ -56,6 +59,28 @@ export function buildChartMarkers(
         color: layers.swings.majorColor,
         shape: "circle",
         size: 0.9,
+      });
+    }
+  }
+
+  if (layers.liquidity.enabled && layers.liquidity.showSweeps) {
+    const sweeps = selectLiquiditySweeps(
+      result.liquidity.sweeps,
+      layers.liquidity.showPdhPdl,
+      25
+    );
+    const seenSweepCandles = new Set<string>();
+    for (const sw of sweeps) {
+      const key = `${String(sw.time)}:${sw.side}`;
+      if (seenSweepCandles.has(key)) continue;
+      seenSweepCandles.add(key);
+      markers.push({
+        time: toTime(sw.time),
+        position: sw.side === "high" ? "aboveBar" : "belowBar",
+        color: layers.liquidity.sweepColor,
+        shape: "circle",
+        text: "Sweep",
+        size: 0.5,
       });
     }
   }

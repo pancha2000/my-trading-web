@@ -1,8 +1,11 @@
 import { useState } from "react";
-import type { StructureBreakScopeSetting } from "@trading-app/engine";
+import type {
+  StructureBreakScopeSetting,
+  SwingScope,
+} from "@trading-app/engine";
 import { useChartStore } from "../store/useChartStore.js";
 
-type LayerId = "swings" | "structure" | "bosChoch" | "fvg" | "ob" | "sr";
+type LayerId = "swings" | "structure" | "bosChoch" | "fvg" | "ob" | "liquidity" | "sr";
 
 const TREND_LABELS = {
   bullish: "Bullish",
@@ -20,6 +23,7 @@ export function AnalysisPanel() {
     bosChoch: false,
     fvg: false,
     ob: false,
+    liquidity: false,
     sr: false,
   });
 
@@ -57,6 +61,15 @@ export function AnalysisPanel() {
           (!layers.ob.hideWeak || ob.quality !== "weak")
       ).length
     : 0;
+  const activeLiqCount =
+    analysisResult?.liquidity.levels.filter(
+      (l) =>
+        l.status !== "consumed" &&
+        l.status !== "expired" &&
+        (layers.liquidity.showPdhPdl ||
+          l.kind === "EQH" ||
+          l.kind === "EQL")
+    ).length ?? 0;
 
   return (
     <aside className="tv-analysis-panel" aria-label="Analysis">
@@ -675,6 +688,186 @@ export function AnalysisPanel() {
                     updateLayers((prev) => ({
                       ...prev,
                       ob: { ...prev.ob, bearishColor: color },
+                    }));
+                  }}
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {/* Liquidity Layer */}
+        <div className="tv-layer-item">
+          <div className="tv-layer-row">
+            <label className="tv-layer-toggle">
+              <input
+                type="checkbox"
+                checked={layers.liquidity.enabled}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  updateLayers((prev) => ({
+                    ...prev,
+                    liquidity: { ...prev.liquidity, enabled: checked },
+                  }));
+                }}
+              />
+              <span>Liquidity</span>
+            </label>
+            <span className="tv-layer-count">
+              {Math.min(activeLiqCount, layers.liquidity.maxItems)}/{activeLiqCount}
+            </span>
+            <input
+              type="color"
+              className="tv-color-swatch"
+              aria-label="Sweep marker color"
+              value={layers.liquidity.sweepColor}
+              onChange={(e) => {
+                const color = e.target.value;
+                updateLayers((prev) => ({
+                  ...prev,
+                  liquidity: { ...prev.liquidity, sweepColor: color },
+                }));
+              }}
+            />
+            <button
+              type="button"
+              className="tv-expander-btn"
+              aria-label="Liquidity settings"
+              aria-expanded={expanded.liquidity}
+              onClick={() => {
+                toggleExpand("liquidity");
+              }}
+            >
+              {expanded.liquidity ? "▴" : "▾"}
+            </button>
+          </div>
+
+          {expanded.liquidity && (
+            <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>Swings</span>
+                <select
+                  value={layers.liquidity.scope}
+                  onChange={(e) => {
+                    const scope = e.target.value as SwingScope;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      liquidity: { ...prev.liquidity, scope },
+                    }));
+                  }}
+                >
+                  <option value="major">Major</option>
+                  <option value="internal">Internal</option>
+                </select>
+              </label>
+              <label className="tv-setting-field">
+                <span>ATR Tolerance</span>
+                <input
+                  type="number"
+                  min={0.02}
+                  max={2}
+                  step={0.05}
+                  value={layers.liquidity.atrTolerance}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    const val = Number.isFinite(parsed)
+                      ? Math.max(0.02, Math.min(2, parsed))
+                      : 0.1;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      liquidity: { ...prev.liquidity, atrTolerance: val },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Show Sweeps</span>
+                <input
+                  type="checkbox"
+                  checked={layers.liquidity.showSweeps}
+                  onChange={(e) => {
+                    const showSweeps = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      liquidity: { ...prev.liquidity, showSweeps },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>PDH/PDL/PWH/PWL</span>
+                <input
+                  type="checkbox"
+                  checked={layers.liquidity.showPdhPdl}
+                  onChange={(e) => {
+                    const showPdhPdl = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      liquidity: { ...prev.liquidity, showPdhPdl },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Max Items</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={layers.liquidity.maxItems}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    const val = Number.isFinite(parsed)
+                      ? Math.max(1, Math.min(50, Math.round(parsed)))
+                      : 10;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      liquidity: { ...prev.liquidity, maxItems: val },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>EQH Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.liquidity.eqhColor}
+                  onChange={(e) => {
+                    const color = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      liquidity: { ...prev.liquidity, eqhColor: color },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>EQL Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.liquidity.eqlColor}
+                  onChange={(e) => {
+                    const color = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      liquidity: { ...prev.liquidity, eqlColor: color },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>PDH/PDL Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.liquidity.pdColor}
+                  onChange={(e) => {
+                    const color = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      liquidity: { ...prev.liquidity, pdColor: color },
                     }));
                   }}
                 />

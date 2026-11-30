@@ -18,6 +18,7 @@ import {
   TIMEFRAMES,
   analyze,
   selectFvgs,
+  selectLiquidityLevels,
   selectOrderBlocks,
   selectStructureBreaks,
   selectTopSrZones,
@@ -25,6 +26,7 @@ import {
   type StructureBreakScopeSetting,
 } from "@trading-app/engine";
 import { FvgPrimitive } from "../chart/fvgPrimitive.js";
+import { LiquidityPrimitive } from "../chart/liquidityPrimitive.js";
 import { buildChartMarkers } from "../chart/markers.js";
 import { OrderBlocksPrimitive } from "../chart/orderBlocksPrimitive.js";
 import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
@@ -94,7 +96,9 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [scopeFilter, setScopeFilter] =
     useState<StructureBreakScopeSetting>("both");
-  const [debugTab, setDebugTab] = useState<"breaks" | "fvg" | "ob">("breaks");
+  const [debugTab, setDebugTab] = useState<"breaks" | "fvg" | "ob" | "liq">(
+    "breaks"
+  );
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -104,6 +108,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const srPrimitiveRef = useRef<SrZonesPrimitive | null>(null);
   const fvgPrimitiveRef = useRef<FvgPrimitive | null>(null);
   const obPrimitiveRef = useRef<OrderBlocksPrimitive | null>(null);
+  const liqPrimitiveRef = useRef<LiquidityPrimitive | null>(null);
   const bosPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
 
   useEffect(() => {
@@ -167,10 +172,12 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     const srPrimitive = new SrZonesPrimitive();
     const fvgPrimitive = new FvgPrimitive();
     const obPrimitive = new OrderBlocksPrimitive();
+    const liqPrimitive = new LiquidityPrimitive();
     const bosPrimitive = new StructureBreaksPrimitive();
     candleSeries.attachPrimitive(srPrimitive);
     candleSeries.attachPrimitive(fvgPrimitive);
     candleSeries.attachPrimitive(obPrimitive);
+    candleSeries.attachPrimitive(liqPrimitive);
     candleSeries.attachPrimitive(bosPrimitive);
     const markersPlugin = createSeriesMarkers(candleSeries, []);
 
@@ -180,6 +187,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     srPrimitiveRef.current = srPrimitive;
     fvgPrimitiveRef.current = fvgPrimitive;
     obPrimitiveRef.current = obPrimitive;
+    liqPrimitiveRef.current = liqPrimitive;
     bosPrimitiveRef.current = bosPrimitive;
     markersPluginRef.current = markersPlugin;
 
@@ -199,6 +207,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       candleSeries.detachPrimitive(srPrimitive);
       candleSeries.detachPrimitive(fvgPrimitive);
       candleSeries.detachPrimitive(obPrimitive);
+      candleSeries.detachPrimitive(liqPrimitive);
       candleSeries.detachPrimitive(bosPrimitive);
       chart.remove();
     };
@@ -326,6 +335,22 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       bullishColor: layers.ob.bullishColor,
       bearishColor: layers.ob.bearishColor,
     });
+
+    const liqLevels =
+      layers.liquidity.enabled && analysis
+        ? selectLiquidityLevels(
+            analysis.liquidity.levels,
+            currentPrice,
+            layers.liquidity.showPdhPdl,
+            layers.liquidity.maxItems
+          )
+        : [];
+    liqPrimitiveRef.current?.setLevels({
+      levels: liqLevels,
+      eqhColor: layers.liquidity.eqhColor,
+      eqlColor: layers.liquidity.eqlColor,
+      pdColor: layers.liquidity.pdColor,
+    });
   }, [visibleCandles, analysis, layers, scopeFilter]);
 
   const debugEvents = useMemo(() => {
@@ -350,6 +375,16 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       ...analysis.orderBlocks.internal,
       ...analysis.orderBlocks.major,
     ].sort((a, b) => b.formedAt - a.formedAt);
+  }, [analysis]);
+
+  const debugLiqLevels = useMemo(() => {
+    if (!analysis) return [];
+    return [...analysis.liquidity.levels].reverse();
+  }, [analysis]);
+
+  const debugLiqSweeps = useMemo(() => {
+    if (!analysis) return [];
+    return [...analysis.liquidity.sweeps].reverse();
   }, [analysis]);
 
   const internalTrend =
@@ -512,6 +547,15 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
               >
                 OB ({debugObs.length})
               </button>
+              <button
+                type="button"
+                className={`tv-scale-btn ${debugTab === "liq" ? "is-active" : ""}`}
+                onClick={() => {
+                  setDebugTab("liq");
+                }}
+              >
+                Liq ({debugLiqLevels.length})
+              </button>
             </div>
             {debugTab === "breaks" && (
               <select
@@ -595,7 +639,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
                   ))}
                 </tbody>
               </table>
-            ) : (
+            ) : debugTab === "ob" ? (
               <table className="tv-replay-table">
                 <thead>
                   <tr>
@@ -622,6 +666,46 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
                       </td>
                       <td>{formatUtcShort(ob.originTime)}</td>
                       <td>{formatUtcShort(ob.obTime)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <table className="tv-replay-table">
+                <thead>
+                  <tr>
+                    <th>Kind</th>
+                    <th>Level</th>
+                    <th>Status</th>
+                    <th>Formed</th>
+                    <th>Swept</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {debugLiqLevels.map((lvl) => (
+                    <tr key={lvl.id}>
+                      <td className={lvl.side === "high" ? "is-bearish" : "is-bullish"}>
+                        {lvl.kind}
+                      </td>
+                      <td>{formatPrice(lvl.price, precision)}</td>
+                      <td>{lvl.status}</td>
+                      <td>{formatUtcShort(lvl.formedAt)}</td>
+                      <td>
+                        {lvl.sweptAt !== undefined
+                          ? formatUtcShort(lvl.sweptAt)
+                          : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                  {debugLiqSweeps.map((sw) => (
+                    <tr key={sw.id}>
+                      <td>Sweep ({sw.kind})</td>
+                      <td>{formatPrice(sw.level, precision)}</td>
+                      <td className={sw.side === "high" ? "is-bearish" : "is-bullish"}>
+                        {sw.side}
+                      </td>
+                      <td>—</td>
+                      <td>{formatUtcShort(sw.time)}</td>
                     </tr>
                   ))}
                 </tbody>
