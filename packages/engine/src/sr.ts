@@ -35,24 +35,23 @@ function rangesOverlapOrTouch(
 
 function insertAndMergeZone(
   zones: MutableSrZone[],
+  activeZones: MutableSrZone[],
   candidate: MutableSrZone,
   cIdx: number,
   candle: Candle
 ): void {
   let unionLow = candidate.low;
   let unionHigh = candidate.high;
-  const overlappingIndices = new Set<number>();
+  const overlapping = new Set<MutableSrZone>();
 
   // Fixed-point expansion in case candidate bridges two previously disjoint zones.
   let expanded = true;
   while (expanded) {
     expanded = false;
-    for (let i = 0; i < zones.length; i++) {
-      if (overlappingIndices.has(i)) continue;
-      const z = zones[i];
-      if (!z || z.status !== "active") continue;
+    for (const z of activeZones) {
+      if (overlapping.has(z) || z.status !== "active") continue;
       if (rangesOverlapOrTouch(unionLow, unionHigh, z.low, z.high)) {
-        overlappingIndices.add(i);
+        overlapping.add(z);
         if (z.low < unionLow) {
           unionLow = z.low;
           expanded = true;
@@ -65,8 +64,9 @@ function insertAndMergeZone(
     }
   }
 
-  if (overlappingIndices.size === 0) {
+  if (overlapping.size === 0) {
     zones.push(candidate);
+    activeZones.push(candidate);
     return;
   }
 
@@ -77,10 +77,8 @@ function insertAndMergeZone(
   let touchCount = candidate.touchCount;
   let strength = candidate.strength;
 
-  const sameCandleIndicesToRemove: number[] = [];
-  for (const idx of overlappingIndices) {
-    const z = zones[idx];
-    if (!z) continue;
+  const sameCandleRemoved = new Set<MutableSrZone>();
+  for (const z of overlapping) {
     startTime = Math.min(startTime, z.startTime);
     lastPivotTime = Math.max(lastPivotTime, z.lastPivotTime);
     lastPivotIndex = Math.max(lastPivotIndex, z.lastPivotIndex);
@@ -89,20 +87,31 @@ function insertAndMergeZone(
     strength += z.strength;
 
     if (z.formIndex === cIdx) {
-      sameCandleIndicesToRemove.push(idx);
+      sameCandleRemoved.add(z);
     } else {
       z.status = "merged";
       z.mergedAt = candle.time;
     }
   }
 
-  sameCandleIndicesToRemove.sort((a, b) => b - a);
-  for (const idx of sameCandleIndicesToRemove) {
-    zones.splice(idx, 1);
+  if (sameCandleRemoved.size > 0) {
+    for (let i = zones.length - 1; i >= 0; i--) {
+      const z = zones[i];
+      if (z && sameCandleRemoved.has(z)) {
+        zones.splice(i, 1);
+      }
+    }
+  }
+
+  for (let i = activeZones.length - 1; i >= 0; i--) {
+    const z = activeZones[i];
+    if (z && overlapping.has(z)) {
+      activeZones.splice(i, 1);
+    }
   }
 
   const mid = (unionLow + unionHigh) / 2;
-  zones.push({
+  const merged: MutableSrZone = {
     id: `sr:merge:${String(candle.time)}:${unionLow.toFixed(6)}:${unionHigh.toFixed(6)}`,
     low: unionLow,
     high: unionHigh,
@@ -117,7 +126,9 @@ function insertAndMergeZone(
     strength,
     role: candle.close >= mid ? "support" : "resistance",
     status: "active",
-  });
+  };
+  zones.push(merged);
+  activeZones.push(merged);
 }
 
 function toImmutableZone(z: MutableSrZone): SrZone {
@@ -167,6 +178,7 @@ export function detectSrZones(
   }
 
   const zones: MutableSrZone[] = [];
+  const activeZones: MutableSrZone[] = [];
   let pendingPivots: SwingPoint[] = [];
 
   for (let cIdx = 0; cIdx < candles.length; cIdx++) {
@@ -176,12 +188,18 @@ export function detectSrZones(
     const breakDist = 0.25 * currentAtr;
 
     // 1. Update active zones formed before this candle
-    for (const z of zones) {
-      if (z.status !== "active" || z.formIndex >= cIdx) continue;
+    for (let i = activeZones.length - 1; i >= 0; i--) {
+      const z = activeZones[i];
+      if (!z || z.status !== "active") {
+        activeZones.splice(i, 1);
+        continue;
+      }
+      if (z.formIndex >= cIdx) continue;
 
       if (cIdx - z.lastPivotIndex >= lookback) {
         z.status = "expired";
         z.expiredAt = candle.time;
+        activeZones.splice(i, 1);
         continue;
       }
 
@@ -219,7 +237,7 @@ export function detectSrZones(
       let bestZone: MutableSrZone | undefined;
       let bestZoneDist = Number.POSITIVE_INFINITY;
 
-      for (const z of zones) {
+      for (const z of activeZones) {
         if (z.status !== "active") continue;
         const dist = Math.abs(p.price - z.mid);
         if (dist <= tol && dist < bestZoneDist) {
@@ -261,6 +279,7 @@ export function detectSrZones(
 
         insertAndMergeZone(
           zones,
+          activeZones,
           {
             id: `sr:${String(candle.time)}:${String(partner.pivotTime)}:${String(p.pivotTime)}`,
             low,

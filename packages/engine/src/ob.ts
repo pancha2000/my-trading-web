@@ -171,24 +171,40 @@ export function detectOrderBlocks(
   }
 
   const obs: MutableOb[] = [];
+  const activeObs: MutableOb[] = [];
+
+  const fvgsByIndex = new Map<number, FvgZone[]>();
+  if (requireFvg) {
+    for (const f of fvgs) {
+      const bucket = fvgsByIndex.get(f.formIndex);
+      if (bucket) bucket.push(f);
+      else fvgsByIndex.set(f.formIndex, [f]);
+    }
+  }
 
   for (let cIdx = 0; cIdx < candles.length; cIdx++) {
     const candle = candles[cIdx];
     if (!candle) continue;
 
     // 1. Update active / tested OBs formed prior to this candle
-    for (const ob of obs) {
-      if (ob.status === "invalidated") continue;
+    for (let idx = activeObs.length - 1; idx >= 0; idx--) {
+      const ob = activeObs[idx];
+      if (!ob || ob.status === "invalidated") {
+        activeObs.splice(idx, 1);
+        continue;
+      }
 
       if (ob.direction === "bullish") {
         if (candle.close < ob.wickLow) {
           ob.status = "invalidated";
           ob.invalidatedAt = candle.time;
+          activeObs.splice(idx, 1);
           continue;
         }
       } else if (candle.close > ob.wickHigh) {
         ob.status = "invalidated";
         ob.invalidatedAt = candle.time;
+        activeObs.splice(idx, 1);
         continue;
       }
 
@@ -240,15 +256,19 @@ export function detectOrderBlocks(
       const low = useWick ? wickLow : bodyLow;
       const high = useWick ? wickHigh : bodyHigh;
 
-      const hasSameDirFvg = fvgs.some(
-        (f) =>
-          f.direction === brk.direction &&
-          f.formIndex >= originIdx &&
-          f.formIndex <= cIdx
-      );
-      const quality: ObQuality = !requireFvg || hasSameDirFvg ? "valid" : "weak";
+      let hasSameDirFvg = !requireFvg;
+      if (requireFvg) {
+        for (let fi = originIdx; fi <= cIdx; fi++) {
+          const list = fvgsByIndex.get(fi);
+          if (list?.some((f) => f.direction === brk.direction)) {
+            hasSameDirFvg = true;
+            break;
+          }
+        }
+      }
+      const quality: ObQuality = hasSameDirFvg ? "valid" : "weak";
 
-      obs.push({
+      const created: MutableOb = {
         id: `ob:${brk.scope}:${brk.direction}:${String(obCandle.time)}:${String(brk.breakTime)}`,
         direction: brk.direction,
         scope: brk.scope,
@@ -266,7 +286,9 @@ export function detectOrderBlocks(
         testCount: 0,
         formedAt: candle.time,
         formIndex: cIdx,
-      });
+      };
+      obs.push(created);
+      activeObs.push(created);
     }
   }
 

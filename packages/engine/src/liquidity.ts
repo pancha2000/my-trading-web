@@ -94,6 +94,7 @@ export function detectLiquidity(
   }
 
   const levels: MutableLevel[] = [];
+  const activeLevels: MutableLevel[] = [];
   const sweeps: LiquidityLevelSweep[] = [];
   let pendingHighs: SwingPoint[] = [];
   let pendingLows: SwingPoint[] = [];
@@ -116,39 +117,38 @@ export function detectLiquidity(
         lowTime: candle.time,
       };
     } else if (dayIdx > currentDay.index) {
-      for (const l of levels) {
-        if (
-          (l.kind === "PDH" || l.kind === "PDL") &&
-          (l.status === "active" || l.status === "swept")
-        ) {
+      for (let i = activeLevels.length - 1; i >= 0; i--) {
+        const l = activeLevels[i];
+        if (l && (l.kind === "PDH" || l.kind === "PDL")) {
           l.status = "expired";
           l.expiredAt = candle.time;
+          activeLevels.splice(i, 1);
         }
       }
-      levels.push(
-        {
-          id: `liq:PDH:${String(currentDay.index)}:${String(candle.time)}`,
-          kind: "PDH",
-          side: "high",
-          price: currentDay.high,
-          startTime: currentDay.highTime,
-          formedAt: candle.time,
-          formIndex: cIdx,
-          pivotCount: 1,
-          status: "active",
-        },
-        {
-          id: `liq:PDL:${String(currentDay.index)}:${String(candle.time)}`,
-          kind: "PDL",
-          side: "low",
-          price: currentDay.low,
-          startTime: currentDay.lowTime,
-          formedAt: candle.time,
-          formIndex: cIdx,
-          pivotCount: 1,
-          status: "active",
-        }
-      );
+      const pdh: MutableLevel = {
+        id: `liq:PDH:${String(currentDay.index)}:${String(candle.time)}`,
+        kind: "PDH",
+        side: "high",
+        price: currentDay.high,
+        startTime: currentDay.highTime,
+        formedAt: candle.time,
+        formIndex: cIdx,
+        pivotCount: 1,
+        status: "active",
+      };
+      const pdl: MutableLevel = {
+        id: `liq:PDL:${String(currentDay.index)}:${String(candle.time)}`,
+        kind: "PDL",
+        side: "low",
+        price: currentDay.low,
+        startTime: currentDay.lowTime,
+        formedAt: candle.time,
+        formIndex: cIdx,
+        pivotCount: 1,
+        status: "active",
+      };
+      levels.push(pdh, pdl);
+      activeLevels.push(pdh, pdl);
       currentDay = {
         index: dayIdx,
         high: candle.high,
@@ -177,39 +177,38 @@ export function detectLiquidity(
         lowTime: candle.time,
       };
     } else if (weekIdx > currentWeek.index) {
-      for (const l of levels) {
-        if (
-          (l.kind === "PWH" || l.kind === "PWL") &&
-          (l.status === "active" || l.status === "swept")
-        ) {
+      for (let i = activeLevels.length - 1; i >= 0; i--) {
+        const l = activeLevels[i];
+        if (l && (l.kind === "PWH" || l.kind === "PWL")) {
           l.status = "expired";
           l.expiredAt = candle.time;
+          activeLevels.splice(i, 1);
         }
       }
-      levels.push(
-        {
-          id: `liq:PWH:${String(currentWeek.index)}:${String(candle.time)}`,
-          kind: "PWH",
-          side: "high",
-          price: currentWeek.high,
-          startTime: currentWeek.highTime,
-          formedAt: candle.time,
-          formIndex: cIdx,
-          pivotCount: 1,
-          status: "active",
-        },
-        {
-          id: `liq:PWL:${String(currentWeek.index)}:${String(candle.time)}`,
-          kind: "PWL",
-          side: "low",
-          price: currentWeek.low,
-          startTime: currentWeek.lowTime,
-          formedAt: candle.time,
-          formIndex: cIdx,
-          pivotCount: 1,
-          status: "active",
-        }
-      );
+      const pwh: MutableLevel = {
+        id: `liq:PWH:${String(currentWeek.index)}:${String(candle.time)}`,
+        kind: "PWH",
+        side: "high",
+        price: currentWeek.high,
+        startTime: currentWeek.highTime,
+        formedAt: candle.time,
+        formIndex: cIdx,
+        pivotCount: 1,
+        status: "active",
+      };
+      const pwl: MutableLevel = {
+        id: `liq:PWL:${String(currentWeek.index)}:${String(candle.time)}`,
+        kind: "PWL",
+        side: "low",
+        price: currentWeek.low,
+        startTime: currentWeek.lowTime,
+        formedAt: candle.time,
+        formIndex: cIdx,
+        pivotCount: 1,
+        status: "active",
+      };
+      levels.push(pwh, pwl);
+      activeLevels.push(pwh, pwl);
       currentWeek = {
         index: weekIdx,
         high: candle.high,
@@ -229,14 +228,19 @@ export function detectLiquidity(
     }
 
     // 2. Test existing non-consumed/non-expired levels for sweeps or consumption
-    for (const lvl of levels) {
-      if (lvl.status === "consumed" || lvl.status === "expired") continue;
+    for (let i = activeLevels.length - 1; i >= 0; i--) {
+      const lvl = activeLevels[i];
+      if (!lvl || lvl.status === "consumed" || lvl.status === "expired") {
+        activeLevels.splice(i, 1);
+        continue;
+      }
       if (!isPeriodKind(lvl.kind) && lvl.formIndex >= cIdx) continue;
 
       if (lvl.side === "high") {
         if (candle.close > lvl.price) {
           lvl.status = "consumed";
           lvl.consumedAt = candle.time;
+          activeLevels.splice(i, 1);
         } else if (candle.high > lvl.price) {
           lvl.status = "swept";
           lvl.sweptAt ??= candle.time;
@@ -257,6 +261,7 @@ export function detectLiquidity(
         if (candle.close < lvl.price) {
           lvl.status = "consumed";
           lvl.consumedAt = candle.time;
+          activeLevels.splice(i, 1);
         } else if (candle.low < lvl.price) {
           lvl.status = "swept";
           lvl.sweptAt ??= candle.time;
@@ -291,14 +296,8 @@ export function detectLiquidity(
 
       let matchedLevel: MutableLevel | undefined;
       let bestLevelDist = Number.POSITIVE_INFINITY;
-      for (const lvl of levels) {
-        if (
-          lvl.kind !== targetKind ||
-          lvl.status === "consumed" ||
-          lvl.status === "expired"
-        ) {
-          continue;
-        }
+      for (const lvl of activeLevels) {
+        if (lvl.kind !== targetKind) continue;
         const dist = Math.abs(p.price - lvl.price);
         if (dist <= tol && dist < bestLevelDist) {
           bestLevelDist = dist;
@@ -334,7 +333,7 @@ export function detectLiquidity(
             ? Math.max(p.price, partner.price)
             : Math.min(p.price, partner.price);
 
-        levels.push({
+        const created: MutableLevel = {
           id: `liq:${targetKind}:${String(partner.pivotTime)}:${String(p.pivotTime)}`,
           kind: targetKind,
           side: p.type,
@@ -344,7 +343,9 @@ export function detectLiquidity(
           formIndex: cIdx,
           pivotCount: 2,
           status: "active",
-        });
+        };
+        levels.push(created);
+        activeLevels.push(created);
       } else {
         pool.push(p);
       }

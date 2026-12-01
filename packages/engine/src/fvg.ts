@@ -53,18 +53,24 @@ export function detectFvgs(
   const minAtrMult = Math.max(0, config.fvgMinAtrMultiple);
   const maxAge = Math.max(0, Math.floor(config.fvgMaxAgeCandles ?? 0));
   const fvgs: MutableFvg[] = [];
+  const activeFvgs: MutableFvg[] = [];
 
   for (let i = 0; i < candles.length; i++) {
     const candle = candles[i];
     if (!candle) continue;
 
     // 1. Update open / partially mitigated FVGs formed on earlier candles
-    for (const f of fvgs) {
-      if (f.status === "filled" || f.status === "expired") continue;
+    for (let idx = activeFvgs.length - 1; idx >= 0; idx--) {
+      const f = activeFvgs[idx];
+      if (!f || f.status === "filled" || f.status === "expired") {
+        activeFvgs.splice(idx, 1);
+        continue;
+      }
 
       if (maxAge > 0 && i - f.formIndex >= maxAge) {
         f.status = "expired";
         f.expiredAt = candle.time;
+        activeFvgs.splice(idx, 1);
         continue;
       }
 
@@ -72,6 +78,7 @@ export function detectFvgs(
         if (candle.close < f.initialLow) {
           f.status = "filled";
           f.filledAt = candle.time;
+          activeFvgs.splice(idx, 1);
         } else if (candle.low < f.high) {
           f.high = Math.max(f.initialLow, Math.min(f.high, candle.low));
           f.status = "partially_mitigated";
@@ -81,6 +88,7 @@ export function detectFvgs(
         if (candle.close > f.initialHigh) {
           f.status = "filled";
           f.filledAt = candle.time;
+          activeFvgs.splice(idx, 1);
         } else if (candle.high > f.low) {
           f.low = Math.min(f.initialHigh, Math.max(f.low, candle.high));
           f.status = "partially_mitigated";
@@ -98,7 +106,7 @@ export function detectFvgs(
 
     const bullGap = candle.low - prev2.high;
     if (bullGap > 0 && bullGap >= minSize) {
-      fvgs.push({
+      const created: MutableFvg = {
         id: `fvg:bullish:${String(candle.time)}`,
         direction: "bullish",
         initialLow: prev2.high,
@@ -109,12 +117,14 @@ export function detectFvgs(
         formIndex: i,
         startTime: candle.time,
         status: "open",
-      });
+      };
+      fvgs.push(created);
+      activeFvgs.push(created);
     }
 
     const bearGap = prev2.low - candle.high;
     if (bearGap > 0 && bearGap >= minSize) {
-      fvgs.push({
+      const created: MutableFvg = {
         id: `fvg:bearish:${String(candle.time)}`,
         direction: "bearish",
         initialLow: candle.high,
@@ -125,7 +135,9 @@ export function detectFvgs(
         formIndex: i,
         startTime: candle.time,
         status: "open",
-      });
+      };
+      fvgs.push(created);
+      activeFvgs.push(created);
     }
   }
 
