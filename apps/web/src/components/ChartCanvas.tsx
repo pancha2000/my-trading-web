@@ -29,6 +29,11 @@ import {
 import { FvgPrimitive } from "../chart/fvgPrimitive.js";
 import { LiquidityPrimitive } from "../chart/liquidityPrimitive.js";
 import { buildChartMarkers } from "../chart/markers.js";
+import {
+  computeScaledPriceRange,
+  DEFAULT_RIGHT_OFFSET_BARS,
+  isAwayFromLatestPosition,
+} from "../chart/navigation.js";
 import { OrderBlocksPrimitive } from "../chart/orderBlocksPrimitive.js";
 import { PremiumDiscountPrimitive } from "../chart/premiumDiscountPrimitive.js";
 import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
@@ -51,8 +56,6 @@ const UP_COLOR = "#26a69a";
 const DOWN_COLOR = "#ef5350";
 const VOL_UP_COLOR = "rgba(38, 166, 154, 0.5)";
 const VOL_DOWN_COLOR = "rgba(239, 83, 80, 0.5)";
-const MAX_RIGHT_BLANK_BARS = 30;
-const AWAY_FROM_LATEST_THRESHOLD_BARS = -8;
 
 function toChartTime(sec: number): UTCTimestamp {
   return sec as UTCTimestamp;
@@ -86,6 +89,7 @@ export function ChartCanvas() {
   const analysisResult = useChartStore((s) => s.analysisResult);
   const setConnectionStatus = useChartStore((s) => s.setConnectionStatus);
   const setAnalysisResult = useChartStore((s) => s.setAnalysisResult);
+  const setAutoScale = useChartStore((s) => s.setAutoScale);
 
   const symbolMeta = useMemo(
     () => symbols.find((item) => item.symbol === symbol),
@@ -122,11 +126,16 @@ export function ChartCanvas() {
   const isHoveringRef = useRef(false);
   const isPagingRef = useRef(false);
   const hasMoreHistoryRef = useRef(true);
-  const isClampingRangeRef = useRef(false);
   const generationRef = useRef(0);
   const socketRef = useRef<BinanceKlineSocket | null>(null);
   const engineConfigRef = useRef<EngineConfig>(engineConfig);
   engineConfigRef.current = engineConfig;
+  const logScaleRef = useRef(logScale);
+  logScaleRef.current = logScale;
+  const autoScaleRef = useRef(autoScale);
+  autoScaleRef.current = autoScale;
+  const setAutoScaleRef = useRef(setAutoScale);
+  setAutoScaleRef.current = setAutoScale;
   const lastAnalyzedClosedRef = useRef<{
     count: number;
     lastTime: number | null;
@@ -269,7 +278,7 @@ export function ChartCanvas() {
       },
       rightPriceScale: {
         borderColor: "#2a2e39",
-        autoScale: true,
+        autoScale: autoScaleRef.current,
         scaleMargins: {
           top: 0.14,
           bottom: 0.08,
@@ -279,7 +288,26 @@ export function ChartCanvas() {
         borderColor: "#2a2e39",
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 8,
+        rightOffset: DEFAULT_RIGHT_OFFSET_BARS,
+        fixRightEdge: false,
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: true,
+      },
+      handleScale: {
+        mouseWheel: true,
+        pinch: true,
+        axisPressedMouseMove: {
+          time: true,
+          price: true,
+        },
+        axisDoubleClickReset: {
+          time: true,
+          price: true,
+        },
       },
       width: el.clientWidth,
       height: el.clientHeight,
@@ -446,32 +474,11 @@ export function ChartCanvas() {
       if (range === null) return;
 
       const totalBars = candlesRef.current.length;
-      if (totalBars > 0 && !isClampingRangeRef.current) {
-        const span = Math.max(2, range.to - range.from);
-        const maxRight = totalBars - 1 + MAX_RIGHT_BLANK_BARS;
-        if (range.to > maxRight) {
-          isClampingRangeRef.current = true;
-          chart.timeScale().setVisibleLogicalRange({
-            from: maxRight - span,
-            to: maxRight,
-          });
-          isClampingRangeRef.current = false;
-          return;
-        }
-        if (!hasMoreHistoryRef.current && range.from < -5) {
-          isClampingRangeRef.current = true;
-          chart.timeScale().setVisibleLogicalRange({
-            from: -5,
-            to: -5 + span,
-          });
-          isClampingRangeRef.current = false;
-          return;
-        }
-      }
-
       if (totalBars > 0) {
         const scrollPos = chart.timeScale().scrollPosition();
-        setIsAwayFromLatest(scrollPos < AWAY_FROM_LATEST_THRESHOLD_BARS);
+        setIsAwayFromLatest(
+          isAwayFromLatestPosition(scrollPos, range.to - range.from)
+        );
       } else {
         setIsAwayFromLatest(false);
       }
@@ -481,7 +488,60 @@ export function ChartCanvas() {
       }
     });
 
+    const syncAutoScaleFromChart = () => {
+      const actualAuto = chart.priceScale("right").options().autoScale;
+      if (actualAuto !== autoScaleRef.current) {
+        setAutoScaleRef.current(actualAuto);
+      }
+    };
+
+    const handlePointerUp = () => {
+      syncAutoScaleFromChart();
+    };
+
+    const handleDblClick = () => {
+      window.requestAnimationFrame(() => {
+        syncAutoScaleFromChart();
+      });
+    };
+
+    const handleWheelCapture = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.shiftKey) return;
+      const delta =
+        Math.abs(event.deltaY) >= Math.abs(event.deltaX)
+          ? event.deltaY
+          : event.deltaX;
+      if (delta === 0) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      const rightScale = chart.priceScale("right");
+      const visibleRange = rightScale.getVisibleRange();
+      if (!visibleRange) return;
+
+      const scaled = computeScaledPriceRange(
+        visibleRange,
+        delta,
+        logScaleRef.current
+      );
+      if (!scaled) return;
+
+      rightScale.setVisibleRange(scaled);
+      setAutoScaleRef.current(false);
+    };
+
+    window.addEventListener("pointerup", handlePointerUp);
+    el.addEventListener("dblclick", handleDblClick);
+    el.addEventListener("wheel", handleWheelCapture, {
+      capture: true,
+      passive: false,
+    });
+
     return () => {
+      window.removeEventListener("pointerup", handlePointerUp);
+      el.removeEventListener("dblclick", handleDblClick);
+      el.removeEventListener("wheel", handleWheelCapture, { capture: true });
       resizeObserver.disconnect();
       socketRef.current?.dispose();
       socketRef.current = null;

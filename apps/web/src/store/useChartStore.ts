@@ -598,6 +598,7 @@ interface ChartState extends PersistedSettings {
   setTimeframe: (timeframe: Timeframe) => void;
   toggleLogScale: () => void;
   toggleAutoScale: () => void;
+  setAutoScale: (autoScale: boolean) => void;
   updateLayers: (updater: (prev: LayerSettings) => LayerSettings) => void;
   applyPreset: (preset: LayerPreset) => void;
   setSymbols: (symbols: readonly SymbolInfo[]) => void;
@@ -647,6 +648,12 @@ export const useChartStore = create<ChartState>((set, get) => ({
 
   toggleAutoScale: () => {
     set({ autoScale: !get().autoScale });
+    persistFromState(get());
+  },
+
+  setAutoScale: (autoScale) => {
+    if (get().autoScale === autoScale) return;
+    set({ autoScale });
     persistFromState(get());
   },
 
