@@ -1,11 +1,17 @@
 node_modules/
 dist/
 coverage/
+logs/
 .env
 .env.*
+!.env.example
 *.env
+.htpasswd
+*.htpasswd
 *.pem
 *.key
+*.crt
+*.csr
 *service-account*.json
 *firebase*.json
 .DS_Store
