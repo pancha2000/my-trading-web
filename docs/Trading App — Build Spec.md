@@ -88,7 +88,7 @@ The interface copies TradingView's layout and feel, all in English.
 
 - Zones (FVG, OB, S/R, premium/discount) are rectangles that start at their formation candle and extend right until mitigated or expired.
 - BOS and CHoCH are horizontal lines from the broken swing to the breaking candle, with a small label at the midpoint.
-- Each layer shows at most K items (default 10, nearest to current price first) so the chart stays readable.
+- Zone layers (FVG, OB, S/R) show at most K items (default 10, nearest to current price first). Structure lines (BOS, CHoCH) are time-based and show the last N events (default 50, 0 = all).
 - Layer on/off state and settings are saved in localStorage and restored on reload.
 - The engine runs in a Web Worker. A symbol or timeframe change does a full recompute; each new closed candle updates incrementally.
 
@@ -140,7 +140,7 @@ SMC/ICT has many variants; these are the owner's rules for v1. A detector may no
 
 - Bullish FVG at candle `i` (the middle candle is `i-1`): `low[i] > high[i-2]`. Zone = `[high[i-2], low[i]]`. Bearish: `high[i] < low[i-2]`, zone = `[high[i], low[i-2]]`.
 - Confirmed when candle `i` closes. Ignore gaps smaller than `0.1 x ATR(14)` (setting).
-- Status: **open** until price trades into it, **partially mitigated** after that (the zone shrinks to the unfilled part), **filled** when a candle closes beyond the far edge. Filled zones are hidden by default. Expire after 500 candles.
+- Status: **open** until price trades into it, **partially mitigated** after that (the zone shrinks to the unfilled part), **filled** when a candle closes beyond the far edge. Filled zones are hidden by default. Unfilled zones never expire by default; an optional max-age setting (in candles, 0 = never) can hide old ones.
 
 **6.3 Order Block (OB)**
 
