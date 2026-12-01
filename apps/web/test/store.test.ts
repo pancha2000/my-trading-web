@@ -1,0 +1,156 @@
+import { describe, expect, it } from "vitest";
+import {
+  applyLayerPreset,
+  DEFAULT_LAYER_SETTINGS,
+  detectLayerPreset,
+  loadPersistedSettings,
+  savePersistedSettings,
+  type LayerSettings,
+} from "../src/store/useChartStore.js";
+
+function createMemoryStorage(): Pick<Storage, "getItem" | "setItem"> {
+  const map = new Map<string, string>();
+  return {
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => {
+      map.set(key, value);
+    },
+  };
+}
+
+describe("useChartStore persistence and presets", () => {
+  it("persists and restores every layer setting and chart state", () => {
+    const storage = createMemoryStorage();
+
+    const customLayers: LayerSettings = {
+      swings: {
+        enabled: false,
+        internalColor: "#112233",
+        majorColor: "#445566",
+        internalN: 5,
+        majorN: 14,
+      },
+      structure: {
+        enabled: false,
+        bullishColor: "#101010",
+        bearishColor: "#202020",
+      },
+      bosChoch: {
+        enabled: false,
+        scope: "major",
+        showLabels: false,
+        maxEvents: 75,
+        bullishColor: "#303030",
+        bearishColor: "#404040",
+      },
+      fvg: {
+        enabled: false,
+        bullishColor: "#505050",
+        bearishColor: "#606060",
+        minAtrMultiple: 0.4,
+        maxAgeCandles: 350,
+        hideFilled: false,
+        maxItems: 15,
+      },
+      ob: {
+        enabled: false,
+        bullishColor: "#707070",
+        bearishColor: "#808080",
+        useWick: true,
+        requireFvg: false,
+        hideWeak: true,
+        maxItems: 12,
+      },
+      liquidity: {
+        enabled: false,
+        scope: "internal",
+        atrTolerance: 0.25,
+        showSweeps: false,
+        showPdhPdl: false,
+        maxItems: 18,
+        maxSweeps: 30,
+        eqhColor: "#909090",
+        eqlColor: "#a0a0a0",
+        pdColor: "#b0b0b0",
+        sweepColor: "#c0c0c0",
+      },
+      premiumDiscount: {
+        enabled: false,
+        showOte: true,
+        premiumColor: "#d0d0d0",
+        discountColor: "#e0e0e0",
+      },
+      sr: {
+        enabled: false,
+        supportColor: "#010203",
+        resistanceColor: "#040506",
+        lookbackCandles: 800,
+        atrTolerance: 0.75,
+        maxZones: 8,
+      },
+    };
+
+    savePersistedSettings(
+      {
+        symbol: "ETHUSDT",
+        timeframe: "1h",
+        logScale: true,
+        autoScale: false,
+        layers: customLayers,
+      },
+      storage
+    );
+
+    const loaded = loadPersistedSettings(storage);
+    expect(loaded).toEqual({
+      symbol: "ETHUSDT",
+      timeframe: "1h",
+      logScale: true,
+      autoScale: false,
+      layers: customLayers,
+    });
+  });
+
+  it("applies Clean, Full, and Minimal presets while preserving sub-settings", () => {
+    const base: LayerSettings = {
+      ...DEFAULT_LAYER_SETTINGS,
+      fvg: { ...DEFAULT_LAYER_SETTINGS.fvg, maxItems: 22 },
+      liquidity: { ...DEFAULT_LAYER_SETTINGS.liquidity, showPdhPdl: false },
+    };
+
+    const clean = applyLayerPreset(base, "clean");
+    expect(detectLayerPreset(clean)).toBe("clean");
+    expect(clean.bosChoch.enabled).toBe(true);
+    expect(clean.ob.enabled).toBe(true);
+    expect(clean.fvg.enabled).toBe(true);
+    expect(clean.swings.enabled).toBe(false);
+    expect(clean.structure.enabled).toBe(false);
+    expect(clean.liquidity.enabled).toBe(false);
+    expect(clean.premiumDiscount.enabled).toBe(false);
+    expect(clean.sr.enabled).toBe(false);
+    expect(clean.fvg.maxItems).toBe(22);
+
+    const minimal = applyLayerPreset(clean, "minimal");
+    expect(detectLayerPreset(minimal)).toBe("minimal");
+    expect(minimal.structure.enabled).toBe(true);
+    expect(minimal.bosChoch.enabled).toBe(false);
+    expect(minimal.ob.enabled).toBe(false);
+    expect(minimal.fvg.enabled).toBe(false);
+
+    const full = applyLayerPreset(minimal, "full");
+    expect(detectLayerPreset(full)).toBe("full");
+    expect(
+      [
+        full.swings,
+        full.structure,
+        full.bosChoch,
+        full.fvg,
+        full.ob,
+        full.liquidity,
+        full.premiumDiscount,
+        full.sr,
+      ].every((layer) => layer.enabled)
+    ).toBe(true);
+    expect(full.liquidity.showPdhPdl).toBe(false);
+  });
+});

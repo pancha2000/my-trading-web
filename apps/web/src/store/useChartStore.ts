@@ -446,12 +446,16 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
   };
 }
 
-function loadPersistedSettings(): PersistedSettings {
+export function loadPersistedSettings(
+  storage: Pick<Storage, "getItem"> | undefined =
+    typeof window !== "undefined" ? window.localStorage : undefined
+): PersistedSettings {
   try {
-    let raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!storage) return DEFAULT_SETTINGS;
+    let raw = storage.getItem(STORAGE_KEY);
     if (!raw) {
       for (const legacyKey of LEGACY_STORAGE_KEYS) {
-        raw = window.localStorage.getItem(legacyKey);
+        raw = storage.getItem(legacyKey);
         if (raw) break;
       }
     }
@@ -481,12 +485,90 @@ function loadPersistedSettings(): PersistedSettings {
   }
 }
 
-function savePersistedSettings(settings: PersistedSettings): void {
+export function savePersistedSettings(
+  settings: PersistedSettings,
+  storage: Pick<Storage, "setItem"> | undefined =
+    typeof window !== "undefined" ? window.localStorage : undefined
+): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    storage?.setItem(STORAGE_KEY, JSON.stringify(settings));
   } catch {
     // Ignore storage quota errors
   }
+}
+
+export type LayerPreset = "clean" | "full" | "minimal";
+
+const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> = {
+  clean: {
+    swings: false,
+    structure: false,
+    bosChoch: true,
+    fvg: true,
+    ob: true,
+    liquidity: false,
+    premiumDiscount: false,
+    sr: false,
+  },
+  full: {
+    swings: true,
+    structure: true,
+    bosChoch: true,
+    fvg: true,
+    ob: true,
+    liquidity: true,
+    premiumDiscount: true,
+    sr: true,
+  },
+  minimal: {
+    swings: false,
+    structure: true,
+    bosChoch: false,
+    fvg: false,
+    ob: false,
+    liquidity: false,
+    premiumDiscount: false,
+    sr: false,
+  },
+};
+
+export function applyLayerPreset(
+  prev: LayerSettings,
+  preset: LayerPreset
+): LayerSettings {
+  const flags = PRESET_LAYERS[preset];
+  return {
+    swings: { ...prev.swings, enabled: flags.swings },
+    structure: { ...prev.structure, enabled: flags.structure },
+    bosChoch: { ...prev.bosChoch, enabled: flags.bosChoch },
+    fvg: { ...prev.fvg, enabled: flags.fvg },
+    ob: { ...prev.ob, enabled: flags.ob },
+    liquidity: { ...prev.liquidity, enabled: flags.liquidity },
+    premiumDiscount: {
+      ...prev.premiumDiscount,
+      enabled: flags.premiumDiscount,
+    },
+    sr: { ...prev.sr, enabled: flags.sr },
+  };
+}
+
+export function detectLayerPreset(layers: LayerSettings): LayerPreset | null {
+  for (const preset of ["clean", "full", "minimal"] as const) {
+    const flags = PRESET_LAYERS[preset];
+    if (
+      layers.swings.enabled === flags.swings &&
+      layers.structure.enabled === flags.structure &&
+      layers.bosChoch.enabled === flags.bosChoch &&
+      layers.fvg.enabled === flags.fvg &&
+      layers.ob.enabled === flags.ob &&
+      layers.liquidity.enabled === flags.liquidity &&
+      layers.premiumDiscount.enabled === flags.premiumDiscount &&
+      layers.sr.enabled === flags.sr
+    ) {
+      return preset;
+    }
+  }
+  return null;
 }
 
 export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
@@ -517,6 +599,7 @@ interface ChartState extends PersistedSettings {
   toggleLogScale: () => void;
   toggleAutoScale: () => void;
   updateLayers: (updater: (prev: LayerSettings) => LayerSettings) => void;
+  applyPreset: (preset: LayerPreset) => void;
   setSymbols: (symbols: readonly SymbolInfo[]) => void;
   setSymbolsLoading: (loading: boolean) => void;
   setSymbolsError: (error: string | null) => void;
@@ -569,6 +652,11 @@ export const useChartStore = create<ChartState>((set, get) => ({
 
   updateLayers: (updater) => {
     set({ layers: updater(get().layers) });
+    persistFromState(get());
+  },
+
+  applyPreset: (preset) => {
+    set({ layers: applyLayerPreset(get().layers, preset) });
     persistFromState(get());
   },
 

@@ -52,3 +52,4 @@ export {
 } from "./premiumDiscount.js";
 export { detectSrZones, selectTopSrZones } from "./sr.js";
 export { analyze } from "./analyze.js";
+export { IncrementalEngineSession } from "./session.js";

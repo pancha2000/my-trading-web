@@ -3,7 +3,11 @@ import type {
   StructureBreakScopeSetting,
   SwingScope,
 } from "@trading-app/engine";
-import { useChartStore } from "../store/useChartStore.js";
+import {
+  detectLayerPreset,
+  useChartStore,
+  type LayerPreset,
+} from "../store/useChartStore.js";
 
 type LayerId =
   | "swings"
@@ -24,7 +28,9 @@ const TREND_LABELS = {
 export function AnalysisPanel() {
   const layers = useChartStore((s) => s.layers);
   const updateLayers = useChartStore((s) => s.updateLayers);
+  const applyPreset = useChartStore((s) => s.applyPreset);
   const analysisResult = useChartStore((s) => s.analysisResult);
+  const activePreset = detectLayerPreset(layers);
   const [expanded, setExpanded] = useState<Record<LayerId, boolean>>({
     swings: false,
     structure: false,
@@ -87,6 +93,36 @@ export function AnalysisPanel() {
         <span className={`tv-trend-badge is-${trend}`}>
           {TREND_LABELS[trend]}
         </span>
+      </div>
+
+      <div className="tv-preset-bar" role="group" aria-label="Layer presets">
+        <span className="tv-preset-label">Presets</span>
+        <div className="tv-preset-buttons">
+          {(
+            [
+              { id: "clean", label: "Clean", title: "BOS/CHoCH + OB + FVG" },
+              { id: "full", label: "Full", title: "All analysis layers on" },
+              { id: "minimal", label: "Minimal", title: "Market structure only" },
+            ] as const satisfies readonly {
+              id: LayerPreset;
+              label: string;
+              title: string;
+            }[]
+          ).map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              className={`tv-preset-btn${activePreset === preset.id ? " is-active" : ""}`}
+              title={preset.title}
+              aria-pressed={activePreset === preset.id}
+              onClick={() => {
+                applyPreset(preset.id);
+              }}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="tv-panel-list">

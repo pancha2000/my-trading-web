@@ -5,6 +5,7 @@ import { useChartStore } from "../store/useChartStore.js";
 const STATUS_LABELS = {
   connecting: "Connecting",
   live: "Live",
+  stale: "Stale / Reconnecting",
   reconnecting: "Reconnecting",
   error: "Error",
 } as const;

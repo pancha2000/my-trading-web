@@ -331,6 +331,28 @@ button {
   color: var(--tv-down);
 }
 
+.tv-go-latest-btn {
+  position: absolute;
+  right: 76px;
+  bottom: 40px;
+  z-index: 12;
+  border: 1px solid var(--tv-border);
+  background: rgba(30, 34, 45, 0.94);
+  color: var(--tv-text);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.tv-go-latest-btn:hover {
+  border-color: var(--tv-accent);
+  background: rgba(41, 98, 255, 0.22);
+  color: #ffffff;
+}
+
 /* Right Analysis panel */
 .tv-analysis-panel {
   border-left: 1px solid var(--tv-border);
@@ -369,6 +391,49 @@ button {
 .tv-trend-badge.is-bearish {
   background: rgba(239, 83, 80, 0.16);
   color: var(--tv-down);
+}
+
+.tv-preset-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--tv-border);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.tv-preset-label {
+  font-size: 11px;
+  color: var(--tv-text-muted);
+  font-weight: 500;
+}
+
+.tv-preset-buttons {
+  display: flex;
+  gap: 4px;
+}
+
+.tv-preset-btn {
+  border: 1px solid var(--tv-border);
+  background: transparent;
+  color: var(--tv-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.tv-preset-btn:hover {
+  color: var(--tv-text);
+  border-color: #434651;
+}
+
+.tv-preset-btn.is-active {
+  background: rgba(41, 98, 255, 0.18);
+  border-color: var(--tv-accent);
+  color: #ffffff;
 }
 
 .tv-panel-list {
@@ -518,6 +583,7 @@ button {
 }
 
 .tv-status-dot.is-connecting,
+.tv-status-dot.is-stale,
 .tv-status-dot.is-reconnecting {
   background: #f7a600;
 }

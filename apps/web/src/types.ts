@@ -9,6 +9,7 @@ export interface SymbolInfo {
 export type ConnectionStatus =
   | "connecting"
   | "live"
+  | "stale"
   | "reconnecting"
   | "error";
 

@@ -51,6 +51,8 @@ const UP_COLOR = "#26a69a";
 const DOWN_COLOR = "#ef5350";
 const VOL_UP_COLOR = "rgba(38, 166, 154, 0.5)";
 const VOL_DOWN_COLOR = "rgba(239, 83, 80, 0.5)";
+const MAX_RIGHT_BLANK_BARS = 30;
+const AWAY_FROM_LATEST_THRESHOLD_BARS = -8;
 
 function toChartTime(sec: number): UTCTimestamp {
   return sec as UTCTimestamp;
@@ -120,13 +122,19 @@ export function ChartCanvas() {
   const isHoveringRef = useRef(false);
   const isPagingRef = useRef(false);
   const hasMoreHistoryRef = useRef(true);
+  const isClampingRangeRef = useRef(false);
   const generationRef = useRef(0);
   const socketRef = useRef<BinanceKlineSocket | null>(null);
   const engineConfigRef = useRef<EngineConfig>(engineConfig);
   engineConfigRef.current = engineConfig;
+  const lastAnalyzedClosedRef = useRef<{
+    count: number;
+    lastTime: number | null;
+  }>({ count: 0, lastTime: null });
 
   const [loading, setLoading] = useState(true);
   const [pagingOlder, setPagingOlder] = useState(false);
+  const [isAwayFromLatest, setIsAwayFromLatest] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [readout, setReadout] = useState<OhlcvReadout | null>(null);
 
@@ -145,14 +153,50 @@ export function ChartCanvas() {
     return all;
   }, []);
 
-  const triggerAnalysis = useCallback(() => {
-    const closed = getClosedCandles();
-    if (closed.length === 0) {
-      setAnalysisResult(null);
-      return;
-    }
-    workerClientRef.current?.run(closed, engineConfigRef.current);
-  }, [getClosedCandles, setAnalysisResult]);
+  const triggerAnalysis = useCallback(
+    (mode: "reset" | "append" | "reconfig" = "reset") => {
+      const closed = getClosedCandles();
+      if (closed.length === 0) {
+        lastAnalyzedClosedRef.current = { count: 0, lastTime: null };
+        setAnalysisResult(null);
+        return;
+      }
+
+      if (mode === "reconfig") {
+        if (lastAnalyzedClosedRef.current.count === closed.length) {
+          workerClientRef.current?.reconfig(engineConfigRef.current, closed);
+          return;
+        }
+      }
+
+      const lastClosed = closed[closed.length - 1];
+      const prevClosed = closed[closed.length - 2];
+      if (
+        mode === "append" &&
+        lastClosed &&
+        closed.length === lastAnalyzedClosedRef.current.count + 1 &&
+        prevClosed?.time === lastAnalyzedClosedRef.current.lastTime
+      ) {
+        lastAnalyzedClosedRef.current = {
+          count: closed.length,
+          lastTime: lastClosed.time,
+        };
+        workerClientRef.current?.append(
+          lastClosed,
+          engineConfigRef.current,
+          closed
+        );
+        return;
+      }
+
+      lastAnalyzedClosedRef.current = {
+        count: closed.length,
+        lastTime: lastClosed ? lastClosed.time : null,
+      };
+      workerClientRef.current?.reset(closed, engineConfigRef.current);
+    },
+    [getClosedCandles, setAnalysisResult]
+  );
 
   const syncLookupMap = useCallback((candles: readonly Candle[]) => {
     const map = new Map<number, Candle>();
@@ -374,7 +418,7 @@ export function ChartCanvas() {
         if (addedCount > 0) {
           const prevRange = chart.timeScale().getVisibleLogicalRange();
           applyAllCandlesToChart(merged);
-          triggerAnalysis();
+          triggerAnalysis("reset");
           if (prevRange) {
             chart.timeScale().setVisibleLogicalRange({
               from: prevRange.from + addedCount,
@@ -384,6 +428,9 @@ export function ChartCanvas() {
         }
         if (merged.length >= MAX_CANDLES) {
           hasMoreHistoryRef.current = false;
+        }
+        if (!hasMoreHistoryRef.current) {
+          chart.timeScale().applyOptions({ fixLeftEdge: true });
         }
       } catch {
         // Leave existing candles intact if left-scroll paging fails transiently.
@@ -396,7 +443,40 @@ export function ChartCanvas() {
     };
 
     chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-      if (range !== null && range.from < 20) {
+      if (range === null) return;
+
+      const totalBars = candlesRef.current.length;
+      if (totalBars > 0 && !isClampingRangeRef.current) {
+        const span = Math.max(2, range.to - range.from);
+        const maxRight = totalBars - 1 + MAX_RIGHT_BLANK_BARS;
+        if (range.to > maxRight) {
+          isClampingRangeRef.current = true;
+          chart.timeScale().setVisibleLogicalRange({
+            from: maxRight - span,
+            to: maxRight,
+          });
+          isClampingRangeRef.current = false;
+          return;
+        }
+        if (!hasMoreHistoryRef.current && range.from < -5) {
+          isClampingRangeRef.current = true;
+          chart.timeScale().setVisibleLogicalRange({
+            from: -5,
+            to: -5 + span,
+          });
+          isClampingRangeRef.current = false;
+          return;
+        }
+      }
+
+      if (totalBars > 0) {
+        const scrollPos = chart.timeScale().scrollPosition();
+        setIsAwayFromLatest(scrollPos < AWAY_FROM_LATEST_THRESHOLD_BARS);
+      } else {
+        setIsAwayFromLatest(false);
+      }
+
+      if (range.from < 20) {
         void loadOlderHistory();
       }
     });
@@ -445,7 +525,7 @@ export function ChartCanvas() {
 
   // Re-run analysis when engine config parameters change
   useEffect(() => {
-    triggerAnalysis();
+    triggerAnalysis("reconfig");
   }, [
     engineConfig.internalSwingN,
     engineConfig.majorSwingN,
@@ -588,9 +668,11 @@ export function ChartCanvas() {
     candlesRef.current = [];
     candleByTimeRef.current.clear();
     formingTimeRef.current = null;
+    lastAnalyzedClosedRef.current = { count: 0, lastTime: null };
     isHoveringRef.current = false;
     isPagingRef.current = false;
     hasMoreHistoryRef.current = true;
+    chartRef.current?.timeScale().applyOptions({ fixLeftEdge: false });
     candleSeriesRef.current?.setData([]);
     volumeSeriesRef.current?.setData([]);
     markersPluginRef.current?.setMarkers([]);
@@ -634,6 +716,7 @@ export function ChartCanvas() {
     setErrorMsg(null);
     setLoading(true);
     setPagingOlder(false);
+    setIsAwayFromLatest(false);
     setConnectionStatus("connecting");
 
     const loadInitialAndConnect = async () => {
@@ -651,10 +734,14 @@ export function ChartCanvas() {
         formingTimeRef.current = newest ? newest.time : null;
         hasMoreHistoryRef.current =
           initial.length >= 1500 && initial.length < MAX_CANDLES;
+        chartRef.current
+          ?.timeScale()
+          .applyOptions({ fixLeftEdge: !hasMoreHistoryRef.current });
         applyAllCandlesToChart(initial);
         chartRef.current?.timeScale().fitContent();
+        setIsAwayFromLatest(false);
         setLoading(false);
-        triggerAnalysis();
+        triggerAnalysis("reset");
 
         const ws = new BinanceKlineSocket(symbol, timeframe, {
           onStatus: (status) => {
@@ -697,7 +784,7 @@ export function ChartCanvas() {
             }
 
             if (shouldAnalyze) {
-              triggerAnalysis();
+              triggerAnalysis("append");
             }
           },
           onReconnected: () => {
@@ -717,7 +804,7 @@ export function ChartCanvas() {
                 const latest = merged[merged.length - 1];
                 formingTimeRef.current = latest ? latest.time : null;
                 applyAllCandlesToChart(merged);
-                triggerAnalysis();
+                triggerAnalysis("reset");
                 if (prevRange) {
                   chartRef.current
                     ?.timeScale()
@@ -806,6 +893,20 @@ export function ChartCanvas() {
       </div>
 
       <div ref={containerRef} className="tv-chart-canvas" />
+
+      {!loading && isAwayFromLatest && (
+        <button
+          type="button"
+          className="tv-go-latest-btn"
+          title="Jump to latest candle"
+          onClick={() => {
+            chartRef.current?.timeScale().scrollToRealTime();
+            setIsAwayFromLatest(false);
+          }}
+        >
+          Go to latest &raquo;
+        </button>
+      )}
 
       {loading && (
         <div className="tv-chart-overlay">

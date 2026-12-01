@@ -1,0 +1,428 @@
+import { computeAtr } from "./atr.js";
+import { detectStructureBreaks } from "./bosChoch.js";
+import { detectFvgs } from "./fvg.js";
+import { detectLiquidity } from "./liquidity.js";
+import { detectOrderBlocks } from "./ob.js";
+import { detectPremiumDiscount } from "./premiumDiscount.js";
+import { detectSrZones } from "./sr.js";
+import { detectMarketStructure } from "./structure.js";
+import { detectSwingAt, detectSwings } from "./swings.js";
+import {
+  DEFAULT_ENGINE_CONFIG,
+  type AnalysisResult,
+  type Candle,
+  type EngineConfig,
+  type FvgZone,
+  type LiquidityLevel,
+  type LiquidityLevelSweep,
+  type LiquiditySweepRecord,
+  type OrderBlock,
+  type PremiumDiscountRange,
+  type SrZone,
+  type StructureBreak,
+  type StructureLabel,
+  type SwingPoint,
+  type TrendDirection,
+} from "./types.js";
+
+const ATR_PERIOD = 14;
+const DEFAULT_MAX_CANDLES = 10_000;
+
+function candleTrueRange(curr: Candle, prev: Candle | undefined): number {
+  if (!prev) return curr.high - curr.low;
+  return Math.max(
+    curr.high - curr.low,
+    Math.abs(curr.high - prev.close),
+    Math.abs(curr.low - prev.close)
+  );
+}
+
+/**
+ * Stateful incremental analysis runner that caches upstream engine stages
+ * (ATR, fractal swings, market structure, FVG, OB, S/R, liquidity, P/D) across
+ * live candle closes and localized setting changes without altering outputs vs `analyze()`.
+ */
+export class IncrementalEngineSession {
+  private readonly maxCandles: number;
+  private candles: Candle[] = [];
+  private config: EngineConfig = DEFAULT_ENGINE_CONFIG;
+  private hasState = false;
+
+  private atr: number[] = [];
+  private initialTrSum = 0;
+  private internalSwings: SwingPoint[] = [];
+  private majorSwings: SwingPoint[] = [];
+  private structure: {
+    readonly labels: readonly StructureLabel[];
+    readonly trend: TrendDirection;
+  } = {
+    labels: [],
+    trend: "ranging",
+  };
+  private internalBreaks: {
+    readonly breaks: readonly StructureBreak[];
+    readonly sweeps: readonly LiquiditySweepRecord[];
+  } = { breaks: [], sweeps: [] };
+  private majorBreaks: {
+    readonly breaks: readonly StructureBreak[];
+    readonly sweeps: readonly LiquiditySweepRecord[];
+  } = { breaks: [], sweeps: [] };
+  private srZones: SrZone[] = [];
+  private fvgs: FvgZone[] = [];
+  private internalObs: OrderBlock[] = [];
+  private majorObs: OrderBlock[] = [];
+  private liquidity: {
+    readonly levels: readonly LiquidityLevel[];
+    readonly sweeps: readonly LiquidityLevelSweep[];
+  } = { levels: [], sweeps: [] };
+  private premiumDiscount: PremiumDiscountRange[] = [];
+
+  constructor(maxCandles = DEFAULT_MAX_CANDLES) {
+    this.maxCandles = Math.max(1, Math.floor(maxCandles));
+  }
+
+  /**
+   * Replaces candle history and recomputes all engine stages.
+   */
+  reset(
+    candles: readonly Candle[],
+    config: EngineConfig = this.config
+  ): AnalysisResult {
+    const startIdx = Math.max(0, candles.length - this.maxCandles);
+    this.candles = candles.slice(startIdx);
+    this.config = config;
+
+    this.atr = computeAtr(this.candles, ATR_PERIOD);
+    this.initialTrSum = 0;
+    const warmLimit = Math.min(this.candles.length, ATR_PERIOD);
+    for (let i = 0; i < warmLimit; i++) {
+      const c = this.candles[i];
+      if (!c) continue;
+      this.initialTrSum += candleTrueRange(
+        c,
+        i > 0 ? this.candles[i - 1] : undefined
+      );
+    }
+
+    this.internalSwings = detectSwings(
+      this.candles,
+      config.internalSwingN,
+      "internal"
+    );
+    this.majorSwings = detectSwings(this.candles, config.majorSwingN, "major");
+    this.structure = detectMarketStructure(this.majorSwings);
+    this.internalBreaks = detectStructureBreaks(
+      this.candles,
+      this.internalSwings,
+      "internal"
+    );
+    this.majorBreaks = detectStructureBreaks(
+      this.candles,
+      this.majorSwings,
+      "major"
+    );
+    this.srZones = detectSrZones(
+      this.candles,
+      this.majorSwings,
+      this.atr,
+      config
+    );
+    this.fvgs = detectFvgs(this.candles, this.atr, config);
+    this.internalObs = detectOrderBlocks(
+      this.candles,
+      this.internalBreaks.breaks,
+      this.fvgs,
+      config
+    );
+    this.majorObs = detectOrderBlocks(
+      this.candles,
+      this.majorBreaks.breaks,
+      this.fvgs,
+      config
+    );
+    const liqSwings =
+      config.liquidityScope === "internal"
+        ? this.internalSwings
+        : this.majorSwings;
+    this.liquidity = detectLiquidity(this.candles, liqSwings, this.atr, config);
+    this.premiumDiscount = detectPremiumDiscount(this.majorSwings);
+    this.hasState = true;
+
+    return this.buildResult();
+  }
+
+  /**
+   * Re-evaluates only the stages affected by a change in `EngineConfig`.
+   */
+  reconfig(config: EngineConfig): AnalysisResult {
+    if (!this.hasState) {
+      return this.reset(this.candles, config);
+    }
+
+    const prev = this.config;
+    this.config = config;
+
+    const internalSwingChanged = config.internalSwingN !== prev.internalSwingN;
+    const majorSwingChanged = config.majorSwingN !== prev.majorSwingN;
+
+    if (internalSwingChanged) {
+      this.internalSwings = detectSwings(
+        this.candles,
+        config.internalSwingN,
+        "internal"
+      );
+      this.internalBreaks = detectStructureBreaks(
+        this.candles,
+        this.internalSwings,
+        "internal"
+      );
+    }
+
+    if (majorSwingChanged) {
+      this.majorSwings = detectSwings(
+        this.candles,
+        config.majorSwingN,
+        "major"
+      );
+      this.structure = detectMarketStructure(this.majorSwings);
+      this.majorBreaks = detectStructureBreaks(
+        this.candles,
+        this.majorSwings,
+        "major"
+      );
+      this.premiumDiscount = detectPremiumDiscount(this.majorSwings);
+    }
+
+    const srChanged =
+      majorSwingChanged ||
+      config.srLookbackCandles !== prev.srLookbackCandles ||
+      config.srAtrTolerance !== prev.srAtrTolerance ||
+      config.srMaxZones !== prev.srMaxZones;
+    if (srChanged) {
+      this.srZones = detectSrZones(
+        this.candles,
+        this.majorSwings,
+        this.atr,
+        config
+      );
+    }
+
+    const fvgChanged =
+      config.fvgMinAtrMultiple !== prev.fvgMinAtrMultiple ||
+      config.fvgMaxAgeCandles !== prev.fvgMaxAgeCandles;
+    if (fvgChanged) {
+      this.fvgs = detectFvgs(this.candles, this.atr, config);
+    }
+
+    const obFlagsChanged =
+      config.obUseWick !== prev.obUseWick ||
+      config.obRequireFvg !== prev.obRequireFvg;
+    const fvgImpactsOb = fvgChanged && config.obRequireFvg;
+
+    if (internalSwingChanged || obFlagsChanged || fvgImpactsOb) {
+      this.internalObs = detectOrderBlocks(
+        this.candles,
+        this.internalBreaks.breaks,
+        this.fvgs,
+        config
+      );
+    }
+
+    if (majorSwingChanged || obFlagsChanged || fvgImpactsOb) {
+      this.majorObs = detectOrderBlocks(
+        this.candles,
+        this.majorBreaks.breaks,
+        this.fvgs,
+        config
+      );
+    }
+
+    const liqSwingsChanged =
+      config.liquidityScope !== prev.liquidityScope ||
+      (config.liquidityScope === "internal"
+        ? internalSwingChanged
+        : majorSwingChanged);
+    const liqChanged =
+      liqSwingsChanged ||
+      config.liquidityAtrTolerance !== prev.liquidityAtrTolerance;
+
+    if (liqChanged) {
+      const liqSwings =
+        config.liquidityScope === "internal"
+          ? this.internalSwings
+          : this.majorSwings;
+      this.liquidity = detectLiquidity(
+        this.candles,
+        liqSwings,
+        this.atr,
+        config
+      );
+    }
+
+    return this.buildResult();
+  }
+
+  /**
+   * Appends a single closed candle, updating ATR and swing pivots in O(1)/O(N_swing)
+   * and avoiding structure / P-D recomputation when no new major swing confirms.
+   */
+  append(candle: Candle, config: EngineConfig = this.config): AnalysisResult {
+    const last = this.candles[this.candles.length - 1];
+    if (!this.hasState) {
+      return this.reset([candle], config);
+    }
+
+    // Duplicate/in-place or out-of-order candle falls back cleanly to reset.
+    if (last && candle.time <= last.time) {
+      if (candle.time === last.time) {
+        const nextCandles = this.candles.slice(0, -1);
+        nextCandles.push(candle);
+        return this.reset(nextCandles, config);
+      }
+      return this.reset([...this.candles, candle], config);
+    }
+
+    // If capped window slides and evicts candle[0], Wilder ATR and pivot indices shift.
+    if (this.candles.length >= this.maxCandles) {
+      const shifted = this.candles.slice(
+        this.candles.length + 1 - this.maxCandles
+      );
+      shifted.push(candle);
+      return this.reset(shifted, config);
+    }
+
+    const configChanged = config !== this.config && !configsEqual(config, this.config);
+    if (configChanged) {
+      this.reconfig(config);
+    }
+
+    const idx = this.candles.length;
+    const tr = candleTrueRange(candle, last);
+    this.candles.push(candle);
+
+    if (idx < ATR_PERIOD) {
+      this.initialTrSum += tr;
+      this.atr.push(this.initialTrSum / (idx + 1));
+    } else {
+      const prevAtr = this.atr[idx - 1] ?? tr;
+      this.atr.push((prevAtr * (ATR_PERIOD - 1) + tr) / ATR_PERIOD);
+    }
+
+    const safeInternalN = Math.max(1, Math.floor(this.config.internalSwingN));
+    detectSwingAt(
+      this.candles,
+      idx - safeInternalN,
+      safeInternalN,
+      "internal",
+      this.internalSwings
+    );
+
+    const safeMajorN = Math.max(1, Math.floor(this.config.majorSwingN));
+    const addedMajor = detectSwingAt(
+      this.candles,
+      idx - safeMajorN,
+      safeMajorN,
+      "major",
+      this.majorSwings
+    );
+
+    if (addedMajor) {
+      this.structure = detectMarketStructure(this.majorSwings);
+      this.premiumDiscount = detectPremiumDiscount(this.majorSwings);
+    }
+
+    this.internalBreaks = detectStructureBreaks(
+      this.candles,
+      this.internalSwings,
+      "internal"
+    );
+    this.majorBreaks = detectStructureBreaks(
+      this.candles,
+      this.majorSwings,
+      "major"
+    );
+    this.srZones = detectSrZones(
+      this.candles,
+      this.majorSwings,
+      this.atr,
+      this.config
+    );
+    this.fvgs = detectFvgs(this.candles, this.atr, this.config);
+    this.internalObs = detectOrderBlocks(
+      this.candles,
+      this.internalBreaks.breaks,
+      this.fvgs,
+      this.config
+    );
+    this.majorObs = detectOrderBlocks(
+      this.candles,
+      this.majorBreaks.breaks,
+      this.fvgs,
+      this.config
+    );
+    const liqSwings =
+      this.config.liquidityScope === "internal"
+        ? this.internalSwings
+        : this.majorSwings;
+    this.liquidity = detectLiquidity(
+      this.candles,
+      liqSwings,
+      this.atr,
+      this.config
+    );
+
+    return this.buildResult();
+  }
+
+  getCandleCount(): number {
+    return this.candles.length;
+  }
+
+  private buildResult(): AnalysisResult {
+    const lastCandle = this.candles[this.candles.length - 1];
+    return {
+      atr: this.atr,
+      swings: {
+        internal: this.internalSwings,
+        major: this.majorSwings,
+      },
+      structure: {
+        labels: this.structure.labels,
+        trend: this.structure.trend,
+      },
+      structureBreaks: {
+        internal: this.internalBreaks.breaks,
+        major: this.majorBreaks.breaks,
+      },
+      sweeps: {
+        internal: this.internalBreaks.sweeps,
+        major: this.majorBreaks.sweeps,
+      },
+      srZones: this.srZones,
+      fvgs: this.fvgs,
+      orderBlocks: {
+        internal: this.internalObs,
+        major: this.majorObs,
+      },
+      liquidity: this.liquidity,
+      premiumDiscount: this.premiumDiscount,
+      lastClosedTime: lastCandle ? lastCandle.time : null,
+    };
+  }
+}
+
+function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
+  return (
+    a.internalSwingN === b.internalSwingN &&
+    a.majorSwingN === b.majorSwingN &&
+    a.srLookbackCandles === b.srLookbackCandles &&
+    a.srAtrTolerance === b.srAtrTolerance &&
+    a.srMaxZones === b.srMaxZones &&
+    a.fvgMinAtrMultiple === b.fvgMinAtrMultiple &&
+    a.fvgMaxAgeCandles === b.fvgMaxAgeCandles &&
+    a.obUseWick === b.obUseWick &&
+    a.obRequireFvg === b.obRequireFvg &&
+    a.liquidityScope === b.liquidityScope &&
+    a.liquidityAtrTolerance === b.liquidityAtrTolerance
+  );
+}
