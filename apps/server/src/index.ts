@@ -270,7 +270,10 @@ const host = process.env["HOST"] ?? "127.0.0.1";
 
 if (process.env["NODE_ENV"] !== "test" && !process.env["VITEST"]) {
   const app = createApp();
-  app.listen(port, host, () => {
-    console.log(`Server listening on http://${host}:${String(port)}`);
+  const server = app.listen(port, host, () => {
+    const addr = server.address();
+    const actualPort =
+      typeof addr === "object" && addr !== null ? addr.port : port;
+    console.log(`Server listening on http://${host}:${String(actualPort)}`);
   });
 }
