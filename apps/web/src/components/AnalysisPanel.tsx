@@ -1,7 +1,12 @@
 import { useState } from "react";
-import type {
-  StructureBreakScopeSetting,
-  SwingScope,
+import {
+  TIMEFRAMES,
+  TIMEFRAME_SECONDS,
+  resolveHtfTimeframes,
+  type HtfMode,
+  type StructureBreakScopeSetting,
+  type SwingScope,
+  type Timeframe,
 } from "@trading-app/engine";
 import {
   detectLayerPreset,
@@ -17,7 +22,8 @@ type LayerId =
   | "ob"
   | "liquidity"
   | "premiumDiscount"
-  | "sr";
+  | "sr"
+  | "htf";
 
 const TREND_LABELS = {
   bullish: "Bullish",
@@ -26,10 +32,12 @@ const TREND_LABELS = {
 } as const;
 
 export function AnalysisPanel() {
+  const timeframe = useChartStore((s) => s.timeframe);
   const layers = useChartStore((s) => s.layers);
   const updateLayers = useChartStore((s) => s.updateLayers);
   const applyPreset = useChartStore((s) => s.applyPreset);
   const analysisResult = useChartStore((s) => s.analysisResult);
+  const htfOverlays = useChartStore((s) => s.htfOverlays);
   const activePreset = detectLayerPreset(layers);
   const [expanded, setExpanded] = useState<Record<LayerId, boolean>>({
     swings: false,
@@ -40,7 +48,21 @@ export function AnalysisPanel() {
     liquidity: false,
     premiumDiscount: false,
     sr: false,
+    htf: false,
   });
+
+  const resolvedHtfs = resolveHtfTimeframes(timeframe, layers.htf);
+  const higherTimeframes = TIMEFRAMES.filter(
+    (tf) => TIMEFRAME_SECONDS[tf] > TIMEFRAME_SECONDS[timeframe]
+  );
+  const htfItemCount = htfOverlays.reduce(
+    (sum, o) =>
+      sum +
+      (layers.htf.showOb ? o.orderBlocks.length : 0) +
+      (layers.htf.showFvg ? o.fvgs.length : 0) +
+      (layers.htf.showLiquidity ? o.liquidityLevels.length : 0),
+    0
+  );
 
   const toggleExpand = (id: LayerId) => {
     setExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -1167,6 +1189,174 @@ export function AnalysisPanel() {
                     updateLayers((prev) => ({
                       ...prev,
                       sr: { ...prev.sr, resistanceColor: color },
+                    }));
+                  }}
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {/* HTF Overlay Layer */}
+        <div className="tv-layer-item">
+          <div className="tv-layer-row">
+            <label className="tv-layer-toggle">
+              <input
+                type="checkbox"
+                checked={layers.htf.enabled}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  updateLayers((prev) => ({
+                    ...prev,
+                    htf: { ...prev.htf, enabled: checked },
+                  }));
+                }}
+              />
+              <span>HTF overlay</span>
+            </label>
+            <span
+              className="tv-layer-count"
+              title={
+                resolvedHtfs.length > 0
+                  ? `Active: ${resolvedHtfs.join(", ")}`
+                  : "No higher timeframe"
+              }
+            >
+              {layers.htf.enabled
+                ? resolvedHtfs.length > 0
+                  ? `${resolvedHtfs.join(",")} (${String(htfItemCount)})`
+                  : "none"
+                : "off"}
+            </span>
+            <button
+              type="button"
+              className="tv-expander-btn"
+              aria-label="HTF overlay settings"
+              aria-expanded={expanded.htf}
+              onClick={() => {
+                toggleExpand("htf");
+              }}
+            >
+              {expanded.htf ? "▴" : "▾"}
+            </button>
+          </div>
+
+          {expanded.htf && (
+            <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>Mode</span>
+                <select
+                  value={layers.htf.mode}
+                  onChange={(e) => {
+                    const mode = e.target.value as HtfMode;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      htf: { ...prev.htf, mode },
+                    }));
+                  }}
+                >
+                  <option value="auto">
+                    Auto ({resolvedHtfs.join(", ") || "none"})
+                  </option>
+                  <option value="manual">Manual</option>
+                </select>
+              </label>
+
+              {layers.htf.mode === "manual" && (
+                <>
+                  <label className="tv-setting-field">
+                    <span>HTF 1</span>
+                    <select
+                      value={
+                        layers.htf.htf1 &&
+                        higherTimeframes.includes(layers.htf.htf1)
+                          ? layers.htf.htf1
+                          : ""
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const next = val ? (val as Timeframe) : null;
+                        updateLayers((prev) => ({
+                          ...prev,
+                          htf: { ...prev.htf, htf1: next },
+                        }));
+                      }}
+                    >
+                      <option value="">None</option>
+                      {higherTimeframes.map((tf) => (
+                        <option key={tf} value={tf}>
+                          {tf === "1d" ? "1D" : tf}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="tv-setting-field">
+                    <span>HTF 2</span>
+                    <select
+                      value={
+                        layers.htf.htf2 &&
+                        higherTimeframes.includes(layers.htf.htf2)
+                          ? layers.htf.htf2
+                          : ""
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const next = val ? (val as Timeframe) : null;
+                        updateLayers((prev) => ({
+                          ...prev,
+                          htf: { ...prev.htf, htf2: next },
+                        }));
+                      }}
+                    >
+                      <option value="">None</option>
+                      {higherTimeframes.map((tf) => (
+                        <option key={tf} value={tf}>
+                          {tf === "1d" ? "1D" : tf}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </>
+              )}
+
+              <label className="tv-setting-field">
+                <span>Order Blocks</span>
+                <input
+                  type="checkbox"
+                  checked={layers.htf.showOb}
+                  onChange={(e) => {
+                    const showOb = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      htf: { ...prev.htf, showOb },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>FVG</span>
+                <input
+                  type="checkbox"
+                  checked={layers.htf.showFvg}
+                  onChange={(e) => {
+                    const showFvg = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      htf: { ...prev.htf, showFvg },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Liquidity</span>
+                <input
+                  type="checkbox"
+                  checked={layers.htf.showLiquidity}
+                  onChange={(e) => {
+                    const showLiquidity = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      htf: { ...prev.htf, showLiquidity },
                     }));
                   }}
                 />

@@ -6,7 +6,7 @@ import type {
   SeriesAttachedParameter,
   UTCTimestamp,
 } from "lightweight-charts";
-import type { OrderBlock } from "@trading-app/engine";
+import type { HtfOrderBlockItem, OrderBlock } from "@trading-app/engine";
 
 type CanvasTarget = Parameters<IPrimitivePaneRenderer["draw"]>[0];
 
@@ -104,6 +104,7 @@ class OrderBlocksPaneView implements IPrimitivePaneView {
 
 export interface OrderBlocksRenderConfig {
   readonly orderBlocks: readonly OrderBlock[];
+  readonly htfOrderBlocks?: readonly HtfOrderBlockItem[];
   readonly bullishColor: string;
   readonly bearishColor: string;
 }
@@ -139,7 +140,13 @@ export class OrderBlocksPrimitive implements ISeriesPrimitive {
   }
 
   computeBoxes(): ObBox[] {
-    if (!this.attachedParam || this.config.orderBlocks.length === 0) return [];
+    const htfList = this.config.htfOrderBlocks ?? [];
+    if (
+      !this.attachedParam ||
+      (this.config.orderBlocks.length === 0 && htfList.length === 0)
+    ) {
+      return [];
+    }
 
     const { chart, series } = this.attachedParam;
     const timeScale = chart.timeScale();
@@ -153,13 +160,13 @@ export class OrderBlocksPrimitive implements ISeriesPrimitive {
         : undefined;
 
     const boxes: ObBox[] = [];
-    for (const ob of this.config.orderBlocks) {
-      if (ob.status === "invalidated") continue;
-      if (lastVisible !== undefined && ob.startTime > lastVisible) continue;
+    const appendOb = (ob: OrderBlock, htfTag: string | null): void => {
+      if (ob.status === "invalidated") return;
+      if (lastVisible !== undefined && ob.startTime > lastVisible) return;
 
       const yTop = series.priceToCoordinate(ob.high);
       const yBottom = series.priceToCoordinate(ob.low);
-      if (yTop === null || yBottom === null) continue;
+      if (yTop === null || yBottom === null) return;
 
       const coord1 = timeScale.timeToCoordinate(ob.startTime as UTCTimestamp);
       const x1: number = coord1 !== null ? coord1 : 0;
@@ -169,8 +176,10 @@ export class OrderBlocksPrimitive implements ISeriesPrimitive {
           ? this.config.bullishColor
           : this.config.bearishColor;
 
+      const isHtf = htfTag !== null;
       const isWeak = ob.quality === "weak";
-      const prefix = ob.scope === "internal" ? "iOB" : "OB";
+      const baseTag = ob.scope === "internal" ? "iOB" : "OB";
+      const prefix = isHtf ? `${htfTag} ${baseTag}` : baseTag;
       const suffix =
         ob.testCount > 0
           ? ` ×${String(ob.testCount)}`
@@ -183,12 +192,28 @@ export class OrderBlocksPrimitive implements ISeriesPrimitive {
         x2: chartWidth,
         yTop,
         yBottom,
-        fillColor: hexToRgba(baseHex, isWeak ? 0.1 : 0.2),
-        borderColor: hexToRgba(baseHex, isWeak ? 0.45 : 0.75),
-        labelColor: hexToRgba(baseHex, isWeak ? 0.75 : 0.95),
-        dashed: isWeak || ob.scope === "internal",
+        fillColor: hexToRgba(
+          baseHex,
+          isHtf ? (isWeak ? 0.05 : 0.08) : isWeak ? 0.1 : 0.2
+        ),
+        borderColor: hexToRgba(
+          baseHex,
+          isHtf ? (isWeak ? 0.35 : 0.52) : isWeak ? 0.45 : 0.75
+        ),
+        labelColor: hexToRgba(
+          baseHex,
+          isHtf ? 0.85 : isWeak ? 0.75 : 0.95
+        ),
+        dashed: isHtf || isWeak || ob.scope === "internal",
         label: `${prefix}${suffix}`,
       });
+    };
+
+    for (const hob of htfList) {
+      appendOb(hob, hob.htf);
+    }
+    for (const ob of this.config.orderBlocks) {
+      appendOb(ob, null);
     }
 
     return boxes;

@@ -16,7 +16,9 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import {
+  TIMEFRAME_SECONDS,
   getActivePremiumDiscount,
+  resolveHtfTimeframes,
   selectFvgs,
   selectLiquidityLevels,
   selectLiquiditySweeps,
@@ -25,6 +27,11 @@ import {
   selectTopSrZones,
   type Candle,
   type EngineConfig,
+  type HtfFvgItem,
+  type HtfLiquidityItem,
+  type HtfOrderBlockItem,
+  type HtfOverlayOptions,
+  type Timeframe,
 } from "@trading-app/engine";
 import { FvgPrimitive } from "../chart/fvgPrimitive.js";
 import { LiquidityPrimitive } from "../chart/liquidityPrimitive.js";
@@ -39,6 +46,7 @@ import { PremiumDiscountPrimitive } from "../chart/premiumDiscountPrimitive.js";
 import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
 import { StructureBreaksPrimitive } from "../chart/structureBreaksPrimitive.js";
 import { AnalysisWorkerClient } from "../lib/analysisClient.js";
+import type { HtfSeriesPayload } from "../workers/analysis.worker.js";
 import { fetchKlines } from "../lib/api.js";
 import {
   MAX_CANDLES,
@@ -87,8 +95,10 @@ export function ChartCanvas() {
   const symbols = useChartStore((s) => s.symbols);
   const layers = useChartStore((s) => s.layers);
   const analysisResult = useChartStore((s) => s.analysisResult);
+  const htfOverlays = useChartStore((s) => s.htfOverlays);
   const setConnectionStatus = useChartStore((s) => s.setConnectionStatus);
   const setAnalysisResult = useChartStore((s) => s.setAnalysisResult);
+  const setHtfOverlays = useChartStore((s) => s.setHtfOverlays);
   const setAutoScale = useChartStore((s) => s.setAutoScale);
 
   const symbolMeta = useMemo(
@@ -106,6 +116,19 @@ export function ChartCanvas() {
     () => layersToEngineConfig(layers),
     [layers]
   );
+  const resolvedHtfs = useMemo(
+    () => resolveHtfTimeframes(timeframe, layers.htf),
+    [timeframe, layers.htf]
+  );
+  const htfOverlayOptions: HtfOverlayOptions = useMemo(
+    () => ({
+      hideFilledFvgs: layers.fvg.hideFilled,
+      hideWeakObs: layers.ob.hideWeak,
+      showPdhPdl: layers.liquidity.showPdhPdl,
+      maxPerLayer: 5,
+    }),
+    [layers.fvg.hideFilled, layers.ob.hideWeak, layers.liquidity.showPdhPdl]
+  );
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -122,6 +145,8 @@ export function ChartCanvas() {
 
   const candlesRef = useRef<Candle[]>([]);
   const candleByTimeRef = useRef<Map<number, Candle>>(new Map());
+  const htfCacheRef = useRef<Map<string, Candle[]>>(new Map());
+  const lastHtfBucketRef = useRef<Map<string, number>>(new Map());
   const formingTimeRef = useRef<number | null>(null);
   const isHoveringRef = useRef(false);
   const isPagingRef = useRef(false);
@@ -130,6 +155,12 @@ export function ChartCanvas() {
   const socketRef = useRef<BinanceKlineSocket | null>(null);
   const engineConfigRef = useRef<EngineConfig>(engineConfig);
   engineConfigRef.current = engineConfig;
+  const resolvedHtfsRef = useRef<readonly Timeframe[]>(resolvedHtfs);
+  resolvedHtfsRef.current = resolvedHtfs;
+  const htfEnabledRef = useRef(layers.htf.enabled);
+  htfEnabledRef.current = layers.htf.enabled;
+  const htfOverlayOptsRef = useRef<HtfOverlayOptions>(htfOverlayOptions);
+  htfOverlayOptsRef.current = htfOverlayOptions;
   const logScaleRef = useRef(logScale);
   logScaleRef.current = logScale;
   const autoScaleRef = useRef(autoScale);
@@ -207,6 +238,37 @@ export function ChartCanvas() {
     [getClosedCandles, setAnalysisResult]
   );
 
+  const triggerHtfAnalysis = useCallback(() => {
+    const ltfCandles = candlesRef.current;
+    const activeHtfs = resolvedHtfsRef.current;
+    if (
+      !htfEnabledRef.current ||
+      activeHtfs.length === 0 ||
+      ltfCandles.length === 0
+    ) {
+      setHtfOverlays([]);
+      return;
+    }
+
+    const { symbol: curSymbol } = activeContextRef.current;
+    const series: HtfSeriesPayload[] = [];
+    for (const htf of activeHtfs) {
+      const cached = htfCacheRef.current.get(`${curSymbol}:${htf}`);
+      if (cached && cached.length > 0) {
+        series.push({ htf, candles: cached });
+      }
+    }
+
+    if (series.length === 0) return;
+
+    workerClientRef.current?.analyzeHtf(
+      series,
+      ltfCandles,
+      engineConfigRef.current,
+      htfOverlayOptsRef.current
+    );
+  }, [setHtfOverlays]);
+
   const syncLookupMap = useCallback((candles: readonly Candle[]) => {
     const map = new Map<number, Candle>();
     for (const c of candles) {
@@ -239,16 +301,21 @@ export function ChartCanvas() {
   );
 
   useEffect(() => {
-    const workerClient = new AnalysisWorkerClient((result) => {
-      setAnalysisResult(result);
-    });
+    const workerClient = new AnalysisWorkerClient(
+      (result) => {
+        setAnalysisResult(result);
+      },
+      (overlays) => {
+        setHtfOverlays(overlays);
+      }
+    );
     workerClientRef.current = workerClient;
 
     return () => {
       workerClient.dispose();
       workerClientRef.current = null;
     };
-  }, [setAnalysisResult]);
+  }, [setAnalysisResult, setHtfOverlays]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -447,6 +514,7 @@ export function ChartCanvas() {
           const prevRange = chart.timeScale().getVisibleLogicalRange();
           applyAllCandlesToChart(merged);
           triggerAnalysis("reset");
+          triggerHtfAnalysis();
           if (prevRange) {
             chart.timeScale().setVisibleLogicalRange({
               from: prevRange.from + addedCount,
@@ -564,7 +632,7 @@ export function ChartCanvas() {
       bosChochPrimitiveRef.current = null;
       markersPluginRef.current = null;
     };
-  }, [applyAllCandlesToChart, triggerAnalysis]);
+  }, [applyAllCandlesToChart, triggerAnalysis, triggerHtfAnalysis]);
 
   useEffect(() => {
     chartRef.current?.priceScale("right").applyOptions({
@@ -586,6 +654,7 @@ export function ChartCanvas() {
   // Re-run analysis when engine config parameters change
   useEffect(() => {
     triggerAnalysis("reconfig");
+    triggerHtfAnalysis();
   }, [
     engineConfig.internalSwingN,
     engineConfig.majorSwingN,
@@ -597,8 +666,63 @@ export function ChartCanvas() {
     engineConfig.obRequireFvg,
     engineConfig.liquidityScope,
     engineConfig.liquidityAtrTolerance,
+    htfOverlayOptions.hideFilledFvgs,
+    htfOverlayOptions.hideWeakObs,
+    htfOverlayOptions.showPdhPdl,
     triggerAnalysis,
+    triggerHtfAnalysis,
   ]);
+
+  // Fetch 1,500 HTF candles (cached per symbol:htf) when HTF settings or symbol/timeframe change
+  useEffect(() => {
+    if (!layers.htf.enabled || resolvedHtfs.length === 0) {
+      setHtfOverlays([]);
+      return;
+    }
+
+    const controller = new AbortController();
+    const gen = generationRef.current;
+
+    const loadHtf = async () => {
+      try {
+        await Promise.all(
+          resolvedHtfs.map(async (htf) => {
+            const cacheKey = `${symbol}:${htf}`;
+            if (htfCacheRef.current.has(cacheKey)) return;
+            const fetched = await fetchKlines(
+              symbol,
+              htf,
+              1500,
+              undefined,
+              controller.signal
+            );
+            if (controller.signal.aborted || gen !== generationRef.current) {
+              return;
+            }
+            htfCacheRef.current.set(cacheKey, fetched);
+            const newest = fetched[fetched.length - 1];
+            if (newest) {
+              lastHtfBucketRef.current.set(
+                cacheKey,
+                Math.floor(newest.time / TIMEFRAME_SECONDS[htf])
+              );
+            }
+          })
+        );
+        if (!controller.signal.aborted && gen === generationRef.current) {
+          triggerHtfAnalysis();
+        }
+      } catch {
+        // Ignore transient HTF fetch failures; keep existing overlays cleanly.
+      }
+    };
+
+    void loadHtf();
+
+    return () => {
+      controller.abort();
+    };
+  }, [symbol, timeframe, layers.htf.enabled, resolvedHtfs, setHtfOverlays, triggerHtfAnalysis]);
 
   // Sync visual layers (markers + S/R primitives) whenever result or layer settings change
   useEffect(() => {
@@ -639,6 +763,24 @@ export function ChartCanvas() {
       bearishColor: layers.bosChoch.bearishColor,
     });
 
+    const htfFvgs: HtfFvgItem[] = [];
+    const htfObs: HtfOrderBlockItem[] = [];
+    const htfLevels: HtfLiquidityItem[] = [];
+
+    if (layers.htf.enabled) {
+      for (const overlay of htfOverlays) {
+        if (layers.htf.showFvg) {
+          htfFvgs.push(...overlay.fvgs);
+        }
+        if (layers.htf.showOb) {
+          htfObs.push(...overlay.orderBlocks);
+        }
+        if (layers.htf.showLiquidity) {
+          htfLevels.push(...overlay.liquidityLevels);
+        }
+      }
+    }
+
     const fvgs =
       layers.fvg.enabled && analysisResult
         ? selectFvgs(
@@ -651,6 +793,7 @@ export function ChartCanvas() {
 
     fvgPrimitiveRef.current?.setFvgs({
       fvgs,
+      htfFvgs,
       bullishColor: layers.fvg.bullishColor,
       bearishColor: layers.fvg.bearishColor,
     });
@@ -670,6 +813,7 @@ export function ChartCanvas() {
 
     obPrimitiveRef.current?.setOrderBlocks({
       orderBlocks: obs,
+      htfOrderBlocks: htfObs,
       bullishColor: layers.ob.bullishColor,
       bearishColor: layers.ob.bearishColor,
     });
@@ -697,6 +841,7 @@ export function ChartCanvas() {
 
     liqPrimitiveRef.current?.setLevels({
       levels: liqLevels,
+      htfLevels,
       sweeps: liqSweeps,
       eqhColor: layers.liquidity.eqhColor,
       eqlColor: layers.liquidity.eqlColor,
@@ -715,7 +860,7 @@ export function ChartCanvas() {
       premiumColor: layers.premiumDiscount.premiumColor,
       discountColor: layers.premiumDiscount.discountColor,
     });
-  }, [analysisResult, layers]);
+  }, [analysisResult, htfOverlays, layers]);
 
   useEffect(() => {
     generationRef.current += 1;
@@ -772,6 +917,7 @@ export function ChartCanvas() {
       bearishColor: layers.bosChoch.bearishColor,
     });
     setAnalysisResult(null);
+    setHtfOverlays([]);
     setReadout(null);
     setErrorMsg(null);
     setLoading(true);
@@ -802,6 +948,7 @@ export function ChartCanvas() {
         setIsAwayFromLatest(false);
         setLoading(false);
         triggerAnalysis("reset");
+        triggerHtfAnalysis();
 
         const ws = new BinanceKlineSocket(symbol, timeframe, {
           onStatus: (status) => {
@@ -845,6 +992,35 @@ export function ChartCanvas() {
 
             if (shouldAnalyze) {
               triggerAnalysis("append");
+              triggerHtfAnalysis();
+            }
+
+            if (htfEnabledRef.current && resolvedHtfsRef.current.length > 0) {
+              for (const htf of resolvedHtfsRef.current) {
+                const bucket = Math.floor(
+                  parsed.candle.time / TIMEFRAME_SECONDS[htf]
+                );
+                const cacheKey = `${symbol}:${htf}`;
+                const prevBucket = lastHtfBucketRef.current.get(cacheKey);
+                if (prevBucket !== undefined && bucket > prevBucket) {
+                  lastHtfBucketRef.current.set(cacheKey, bucket);
+                  void fetchKlines(symbol, htf, 20)
+                    .then((recentHtf) => {
+                      if (gen !== generationRef.current) return;
+                      const prevHtf = htfCacheRef.current.get(cacheKey) ?? [];
+                      const mergedHtf = upsertRecentCandles(
+                        prevHtf,
+                        recentHtf,
+                        1500
+                      );
+                      htfCacheRef.current.set(cacheKey, mergedHtf);
+                      triggerHtfAnalysis();
+                    })
+                    .catch(() => {
+                      // Ignore transient HTF boundary refresh error.
+                    });
+                }
+              }
             }
           },
           onReconnected: () => {
@@ -865,6 +1041,27 @@ export function ChartCanvas() {
                 formingTimeRef.current = latest ? latest.time : null;
                 applyAllCandlesToChart(merged);
                 triggerAnalysis("reset");
+
+                if (
+                  htfEnabledRef.current &&
+                  resolvedHtfsRef.current.length > 0
+                ) {
+                  await Promise.all(
+                    resolvedHtfsRef.current.map(async (htf) => {
+                      const cacheKey = `${symbol}:${htf}`;
+                      const recentHtf = await fetchKlines(symbol, htf, 20);
+                      if (gen !== generationRef.current) return;
+                      const prevHtf = htfCacheRef.current.get(cacheKey) ?? [];
+                      htfCacheRef.current.set(
+                        cacheKey,
+                        upsertRecentCandles(prevHtf, recentHtf, 1500)
+                      );
+                    })
+                  );
+                }
+                if (gen === generationRef.current) {
+                  triggerHtfAnalysis();
+                }
                 if (prevRange) {
                   chartRef.current
                     ?.timeScale()

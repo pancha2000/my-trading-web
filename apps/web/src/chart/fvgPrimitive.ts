@@ -6,7 +6,7 @@ import type {
   SeriesAttachedParameter,
   UTCTimestamp,
 } from "lightweight-charts";
-import type { FvgZone } from "@trading-app/engine";
+import type { FvgZone, HtfFvgItem } from "@trading-app/engine";
 
 type CanvasTarget = Parameters<IPrimitivePaneRenderer["draw"]>[0];
 
@@ -19,6 +19,7 @@ interface FvgBox {
   readonly borderColor: string;
   readonly labelColor: string;
   readonly dashed: boolean;
+  readonly label: string;
 }
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -64,7 +65,7 @@ class FvgRenderer implements IPrimitivePaneRenderer {
 
         context.strokeStyle = box.borderColor;
         context.lineWidth = 1;
-        context.setLineDash(box.dashed ? [3, 2] : []);
+        context.setLineDash(box.dashed ? [5, 3] : []);
         context.strokeRect(
           left + 0.5,
           top + 0.5,
@@ -74,7 +75,7 @@ class FvgRenderer implements IPrimitivePaneRenderer {
 
         if (width > 32 && height >= 11) {
           context.fillStyle = box.labelColor;
-          context.fillText("FVG", right - 4, top + height / 2);
+          context.fillText(box.label, right - 4, top + height / 2);
         }
       }
 
@@ -103,6 +104,7 @@ class FvgPaneView implements IPrimitivePaneView {
 
 export interface FvgRenderConfig {
   readonly fvgs: readonly FvgZone[];
+  readonly htfFvgs?: readonly HtfFvgItem[];
   readonly bullishColor: string;
   readonly bearishColor: string;
 }
@@ -138,7 +140,13 @@ export class FvgPrimitive implements ISeriesPrimitive {
   }
 
   computeBoxes(): FvgBox[] {
-    if (!this.attachedParam || this.config.fvgs.length === 0) return [];
+    const htfList = this.config.htfFvgs ?? [];
+    if (
+      !this.attachedParam ||
+      (this.config.fvgs.length === 0 && htfList.length === 0)
+    ) {
+      return [];
+    }
 
     const { chart, series } = this.attachedParam;
     const timeScale = chart.timeScale();
@@ -156,10 +164,13 @@ export class FvgPrimitive implements ISeriesPrimitive {
         : undefined;
 
     const boxes: FvgBox[] = [];
-    for (const f of this.config.fvgs) {
+    const appendBox = (
+      f: FvgZone,
+      htfTag: string | null
+    ): void => {
       const yTop = series.priceToCoordinate(f.high);
       const yBottom = series.priceToCoordinate(f.low);
-      if (yTop === null || yBottom === null) continue;
+      if (yTop === null || yBottom === null) return;
 
       const endTime = f.filledAt ?? f.expiredAt;
       if (
@@ -168,7 +179,7 @@ export class FvgPrimitive implements ISeriesPrimitive {
           endTime !== undefined &&
           endTime < firstVisible)
       ) {
-        continue;
+        return;
       }
 
       const coord1 = timeScale.timeToCoordinate(f.startTime as UTCTimestamp);
@@ -185,8 +196,14 @@ export class FvgPrimitive implements ISeriesPrimitive {
           ? this.config.bullishColor
           : this.config.bearishColor;
 
-      const fillAlpha =
-        f.status === "open"
+      const isHtf = htfTag !== null;
+      const fillAlpha = isHtf
+        ? f.status === "open"
+          ? 0.08
+          : f.status === "partially_mitigated"
+            ? 0.05
+            : 0.03
+        : f.status === "open"
           ? 0.2
           : f.status === "partially_mitigated"
             ? 0.14
@@ -198,10 +215,31 @@ export class FvgPrimitive implements ISeriesPrimitive {
         yTop,
         yBottom,
         fillColor: hexToRgba(baseHex, fillAlpha),
-        borderColor: hexToRgba(baseHex, f.status === "filled" ? 0.28 : 0.55),
-        labelColor: hexToRgba(baseHex, f.status === "filled" ? 0.5 : 0.9),
-        dashed: f.status !== "open",
+        borderColor: hexToRgba(
+          baseHex,
+          isHtf
+            ? f.status === "filled"
+              ? 0.22
+              : 0.48
+            : f.status === "filled"
+              ? 0.28
+              : 0.55
+        ),
+        labelColor: hexToRgba(
+          baseHex,
+          f.status === "filled" ? 0.5 : isHtf ? 0.85 : 0.9
+        ),
+        dashed: isHtf || f.status !== "open",
+        label: isHtf ? `${htfTag} FVG` : "FVG",
       });
+    };
+
+    // Draw HTF lighter boxes behind local FVGs
+    for (const hf of htfList) {
+      appendBox(hf, hf.htf);
+    }
+    for (const f of this.config.fvgs) {
+      appendBox(f, null);
     }
 
     return boxes;

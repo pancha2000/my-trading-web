@@ -17,15 +17,24 @@ import {
 import {
   TIMEFRAMES,
   analyze,
+  filterClosedHtfCandles,
   getActivePremiumDiscount,
+  projectHtfAnalysis,
+  resolveHtfTimeframes,
   selectFvgs,
   selectLiquidityLevels,
   selectLiquiditySweeps,
   selectOrderBlocks,
   selectStructureBreaks,
   selectTopSrZones,
+  type AnalysisResult,
   type Candle,
+  type HtfFvgItem,
+  type HtfLiquidityItem,
+  type HtfOrderBlockItem,
+  type HtfOverlayResult,
   type StructureBreakScopeSetting,
+  type Timeframe,
 } from "@trading-app/engine";
 import { FvgPrimitive } from "../chart/fvgPrimitive.js";
 import { LiquidityPrimitive } from "../chart/liquidityPrimitive.js";
@@ -93,6 +102,9 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const precision = symbolMeta?.precision ?? 2;
 
   const [allCandles, setAllCandles] = useState<Candle[]>([]);
+  const [htfSeries, setHtfSeries] = useState<
+    ReadonlyMap<Timeframe, readonly Candle[]>
+  >(() => new Map());
   const [stepIndex, setStepIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -100,8 +112,9 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const [scopeFilter, setScopeFilter] =
     useState<StructureBreakScopeSetting>("both");
   const [debugTab, setDebugTab] = useState<
-    "breaks" | "fvg" | "ob" | "liq" | "pd"
+    "breaks" | "fvg" | "ob" | "liq" | "pd" | "htf"
   >("breaks");
+  const htfRawCacheRef = useRef<Map<string, AnalysisResult>>(new Map());
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -221,17 +234,39 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     };
   }, []);
 
+  const resolvedHtfs = useMemo(
+    () => resolveHtfTimeframes(timeframe, layers.htf),
+    [timeframe, layers.htf]
+  );
+
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setPlaying(false);
     setErrorMsg(null);
+    setHtfSeries(new Map());
+    htfRawCacheRef.current.clear();
 
-    void fetchKlines(symbol, timeframe, 1500, undefined, controller.signal)
-      .then((raw) => {
+    void Promise.all([
+      fetchKlines(symbol, timeframe, 1500, undefined, controller.signal),
+      Promise.all(
+        resolvedHtfs.map(async (htf) => {
+          const candles = await fetchKlines(
+            symbol,
+            htf,
+            1500,
+            undefined,
+            controller.signal
+          );
+          return [htf, candles] as const;
+        })
+      ),
+    ])
+      .then(([raw, htfEntries]) => {
         if (controller.signal.aborted) return;
         const closed = raw.length > 1 ? raw.slice(0, -1) : raw;
         setAllCandles(closed);
+        setHtfSeries(new Map(htfEntries));
         setStepIndex(Math.min(Math.max(0, closed.length - 1), 120));
         setLoading(false);
       })
@@ -246,7 +281,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     return () => {
       controller.abort();
     };
-  }, [symbol, timeframe]);
+  }, [symbol, timeframe, resolvedHtfs]);
 
   useEffect(() => {
     if (!playing) return;
@@ -275,6 +310,51 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     if (visibleCandles.length === 0) return null;
     return analyze(visibleCandles, engineConfig);
   }, [visibleCandles, engineConfig]);
+
+  const htfOverlays: HtfOverlayResult[] = useMemo(() => {
+    const lastLtf = visibleCandles[visibleCandles.length - 1];
+    if (!lastLtf || !layers.htf.enabled || resolvedHtfs.length === 0) {
+      return [];
+    }
+
+    const cfgKey = JSON.stringify(engineConfig);
+    const out: HtfOverlayResult[] = [];
+    for (const htf of resolvedHtfs) {
+      const htfCandles = htfSeries.get(htf);
+      if (!htfCandles || htfCandles.length === 0) continue;
+
+      const closedHtf = filterClosedHtfCandles(htfCandles, htf, lastLtf.time);
+      if (closedHtf.length === 0) continue;
+
+      const lastClosed = closedHtf[closedHtf.length - 1];
+      const cacheKey = `${symbol}:${htf}:${String(closedHtf.length)}:${String(lastClosed?.time ?? 0)}:${cfgKey}`;
+      let raw = htfRawCacheRef.current.get(cacheKey);
+      if (!raw) {
+        raw = analyze(closedHtf, engineConfig);
+        htfRawCacheRef.current.set(cacheKey, raw);
+      }
+
+      out.push(
+        projectHtfAnalysis(htf, raw, closedHtf.length, visibleCandles, {
+          hideFilledFvgs: layers.fvg.hideFilled,
+          hideWeakObs: layers.ob.hideWeak,
+          showPdhPdl: layers.liquidity.showPdhPdl,
+          maxPerLayer: 5,
+        })
+      );
+    }
+    return out;
+  }, [
+    symbol,
+    visibleCandles,
+    htfSeries,
+    resolvedHtfs,
+    layers.htf.enabled,
+    layers.fvg.hideFilled,
+    layers.ob.hideWeak,
+    layers.liquidity.showPdhPdl,
+    engineConfig,
+  ]);
 
   useEffect(() => {
     candleSeriesRef.current?.setData(visibleCandles.map(toCandleDatum));
@@ -311,6 +391,17 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       bearishColor: layers.bosChoch.bearishColor,
     });
 
+    const htfFvgs: HtfFvgItem[] = [];
+    const htfObs: HtfOrderBlockItem[] = [];
+    const htfLevels: HtfLiquidityItem[] = [];
+    if (layers.htf.enabled) {
+      for (const overlay of htfOverlays) {
+        if (layers.htf.showFvg) htfFvgs.push(...overlay.fvgs);
+        if (layers.htf.showOb) htfObs.push(...overlay.orderBlocks);
+        if (layers.htf.showLiquidity) htfLevels.push(...overlay.liquidityLevels);
+      }
+    }
+
     const fvgs =
       layers.fvg.enabled && analysis
         ? selectFvgs(
@@ -322,6 +413,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
         : [];
     fvgPrimitiveRef.current?.setFvgs({
       fvgs,
+      htfFvgs,
       bullishColor: layers.fvg.bullishColor,
       bearishColor: layers.fvg.bearishColor,
     });
@@ -340,6 +432,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
         : [];
     obPrimitiveRef.current?.setOrderBlocks({
       orderBlocks: obs,
+      htfOrderBlocks: htfObs,
       bullishColor: layers.ob.bullishColor,
       bearishColor: layers.ob.bearishColor,
     });
@@ -365,6 +458,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
         : [];
     liqPrimitiveRef.current?.setLevels({
       levels: liqLevels,
+      htfLevels,
       sweeps: liqSweeps,
       eqhColor: layers.liquidity.eqhColor,
       eqlColor: layers.liquidity.eqlColor,
@@ -382,7 +476,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       premiumColor: layers.premiumDiscount.premiumColor,
       discountColor: layers.premiumDiscount.discountColor,
     });
-  }, [visibleCandles, analysis, layers, scopeFilter]);
+  }, [visibleCandles, analysis, htfOverlays, layers, scopeFilter]);
 
   const debugEvents = useMemo(() => {
     if (!analysis) return [];
@@ -422,6 +516,66 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     if (!analysis) return [];
     return [...analysis.premiumDiscount].reverse();
   }, [analysis]);
+
+  const debugHtfItems = useMemo(() => {
+    interface HtfDebugRow {
+      readonly id: string;
+      readonly htf: Timeframe;
+      readonly layer: string;
+      readonly polarity: "bullish" | "bearish" | "neutral";
+      readonly rangeText: string;
+      readonly status: string;
+      readonly formedAt: number;
+      readonly visibleFromTime: number;
+    }
+    const rows: HtfDebugRow[] = [];
+    for (const overlay of htfOverlays) {
+      if (layers.htf.showOb) {
+        for (const ob of overlay.orderBlocks) {
+          rows.push({
+            id: `${overlay.htf}:${ob.id}`,
+            htf: overlay.htf,
+            layer: ob.scope === "internal" ? "iOB" : "OB",
+            polarity: ob.direction,
+            rangeText: `${formatPrice(ob.low, precision)} – ${formatPrice(ob.high, precision)}`,
+            status: ob.status,
+            formedAt: ob.formedAt,
+            visibleFromTime: ob.visibleFromTime,
+          });
+        }
+      }
+      if (layers.htf.showFvg) {
+        for (const f of overlay.fvgs) {
+          rows.push({
+            id: `${overlay.htf}:${f.id}`,
+            htf: overlay.htf,
+            layer: "FVG",
+            polarity: f.direction,
+            rangeText: `${formatPrice(f.low, precision)} – ${formatPrice(f.high, precision)}`,
+            status: f.status,
+            formedAt: f.formedAt,
+            visibleFromTime: f.visibleFromTime,
+          });
+        }
+      }
+      if (layers.htf.showLiquidity) {
+        for (const lvl of overlay.liquidityLevels) {
+          rows.push({
+            id: `${overlay.htf}:${lvl.id}`,
+            htf: overlay.htf,
+            layer: lvl.kind,
+            polarity: lvl.side === "high" ? "bearish" : "bullish",
+            rangeText: formatPrice(lvl.price, precision),
+            status: lvl.status,
+            formedAt: lvl.formedAt,
+            visibleFromTime: lvl.visibleFromTime,
+          });
+        }
+      }
+    }
+    rows.sort((a, b) => b.visibleFromTime - a.visibleFromTime);
+    return rows;
+  }, [htfOverlays, layers.htf, precision]);
 
   const internalTrend =
     analysis?.structureBreaks.internal[
@@ -601,6 +755,15 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
               >
                 P/D ({debugPdRanges.length})
               </button>
+              <button
+                type="button"
+                className={`tv-scale-btn ${debugTab === "htf" ? "is-active" : ""}`}
+                onClick={() => {
+                  setDebugTab("htf");
+                }}
+              >
+                HTF ({debugHtfItems.length})
+              </button>
             </div>
             {debugTab === "breaks" && (
               <select
@@ -755,7 +918,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
                   ))}
                 </tbody>
               </table>
-            ) : (
+            ) : debugTab === "pd" ? (
               <table className="tv-replay-table">
                 <thead>
                   <tr>
@@ -780,6 +943,39 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
                       </td>
                       <td>{pd.legDirection}</td>
                       <td>{formatUtcShort(pd.formedAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <table className="tv-replay-table">
+                <thead>
+                  <tr>
+                    <th>TF</th>
+                    <th>Type</th>
+                    <th>Level / Zone</th>
+                    <th>Status</th>
+                    <th>Formed</th>
+                    <th>Visible</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {debugHtfItems.map((item) => (
+                    <tr key={item.id}>
+                      <td>{item.htf === "1d" ? "1D" : item.htf}</td>
+                      <td
+                        className={
+                          item.polarity !== "neutral"
+                            ? `is-${item.polarity}`
+                            : undefined
+                        }
+                      >
+                        {item.layer}
+                      </td>
+                      <td>{item.rangeText}</td>
+                      <td>{item.status}</td>
+                      <td>{formatUtcShort(item.formedAt)}</td>
+                      <td>{formatUtcShort(item.visibleFromTime)}</td>
                     </tr>
                   ))}
                 </tbody>

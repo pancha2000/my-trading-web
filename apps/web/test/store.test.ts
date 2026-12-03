@@ -88,6 +88,15 @@ describe("useChartStore persistence and presets", () => {
         atrTolerance: 0.75,
         maxZones: 8,
       },
+      htf: {
+        enabled: false,
+        mode: "manual",
+        htf1: "4h",
+        htf2: "1d",
+        showOb: false,
+        showFvg: true,
+        showLiquidity: false,
+      },
     };
 
     savePersistedSettings(
@@ -149,6 +158,7 @@ describe("useChartStore persistence and presets", () => {
         full.liquidity,
         full.premiumDiscount,
         full.sr,
+        full.htf,
       ].every((layer) => layer.enabled)
     ).toBe(true);
     expect(full.liquidity.showPdhPdl).toBe(false);

@@ -7,6 +7,7 @@ import type {
   UTCTimestamp,
 } from "lightweight-charts";
 import type {
+  HtfLiquidityItem,
   LiquidityLevel,
   LiquidityLevelSweep,
 } from "@trading-app/engine";
@@ -268,6 +269,7 @@ class LiquidityPaneView implements IPrimitivePaneView {
 
 export interface LiquidityRenderConfig {
   readonly levels: readonly LiquidityLevel[];
+  readonly htfLevels?: readonly HtfLiquidityItem[];
   readonly sweeps: readonly LiquidityLevelSweep[];
   readonly eqhColor: string;
   readonly eqlColor: string;
@@ -309,9 +311,12 @@ export class LiquidityPrimitive implements ISeriesPrimitive {
   }
 
   computePrimitives(): { lines: LiqLine[]; sweeps: SweepLine[] } {
+    const htfList = this.config.htfLevels ?? [];
     if (
       !this.attachedParam ||
-      (this.config.levels.length === 0 && this.config.sweeps.length === 0)
+      (this.config.levels.length === 0 &&
+        htfList.length === 0 &&
+        this.config.sweeps.length === 0)
     ) {
       return { lines: [], sweeps: [] };
     }
@@ -332,33 +337,44 @@ export class LiquidityPrimitive implements ISeriesPrimitive {
         : undefined;
 
     const lines: LiqLine[] = [];
-    for (const lvl of this.config.levels) {
-      if (lvl.status === "consumed" || lvl.status === "expired") continue;
-      if (lastVisible !== undefined && lvl.startTime > lastVisible) continue;
+    const appendLevel = (lvl: LiquidityLevel, htfTag: string | null): void => {
+      if (lvl.status === "consumed" || lvl.status === "expired") return;
+      if (lastVisible !== undefined && lvl.startTime > lastVisible) return;
 
       const y = series.priceToCoordinate(lvl.price);
-      if (y === null) continue;
+      if (y === null) return;
 
       const coord1 = timeScale.timeToCoordinate(lvl.startTime as UTCTimestamp);
       const x1: number = coord1 !== null ? coord1 : 0;
 
       const isEq = lvl.kind === "EQH" || lvl.kind === "EQL";
-      const color = isEq
+      const baseColor = isEq
         ? lvl.kind === "EQH"
           ? this.config.eqhColor
           : this.config.eqlColor
         : this.config.pdColor;
 
-      const label = lvl.status === "swept" ? `${lvl.kind} (swept)` : lvl.kind;
+      const tagPrefix = htfTag !== null ? `${htfTag} ` : "";
+      const label =
+        lvl.status === "swept"
+          ? `${tagPrefix}${lvl.kind} (swept)`
+          : `${tagPrefix}${lvl.kind}`;
 
       lines.push({
         x1,
         x2: chartWidth,
         y,
-        color,
-        dashed: isEq,
+        color: baseColor,
+        dashed: htfTag !== null || isEq,
         label,
       });
+    };
+
+    for (const lvl of this.config.levels) {
+      appendLevel(lvl, null);
+    }
+    for (const hlvl of htfList) {
+      appendLevel(hlvl, hlvl.htf);
     }
 
     const sweeps: SweepLine[] = [];

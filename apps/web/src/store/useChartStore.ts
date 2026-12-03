@@ -4,14 +4,17 @@ import {
   isTimeframe,
   type AnalysisResult,
   type EngineConfig,
+  type HtfMode,
+  type HtfOverlayResult,
   type StructureBreakScopeSetting,
   type SwingScope,
   type Timeframe,
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v9";
+const STORAGE_KEY = "trading-app:settings:v10";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v9",
   "trading-app:settings:v8",
   "trading-app:settings:v7",
   "trading-app:settings:v6",
@@ -87,6 +90,15 @@ export interface LayerSettings {
     atrTolerance: number;
     maxZones: number;
   };
+  htf: {
+    enabled: boolean;
+    mode: HtfMode;
+    htf1: Timeframe | null;
+    htf2: Timeframe | null;
+    showOb: boolean;
+    showFvg: boolean;
+    showLiquidity: boolean;
+  };
 }
 
 export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
@@ -155,6 +167,15 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     atrTolerance: DEFAULT_ENGINE_CONFIG.srAtrTolerance,
     maxZones: DEFAULT_ENGINE_CONFIG.srMaxZones,
   },
+  htf: {
+    enabled: true,
+    mode: "auto",
+    htf1: "4h",
+    htf2: null,
+    showOb: true,
+    showFvg: true,
+    showLiquidity: true,
+  },
 };
 
 interface PersistedSettings {
@@ -196,6 +217,15 @@ function pickScope(
     : fallback;
 }
 
+function pickOptionalTimeframe(
+  val: unknown,
+  fallback: Timeframe | null
+): Timeframe | null {
+  if (val === null || val === "") return null;
+  if (typeof val === "string" && isTimeframe(val)) return val;
+  return fallback;
+}
+
 function mergeLayerSettings(raw: unknown): LayerSettings {
   if (typeof raw !== "object" || raw === null) return DEFAULT_LAYER_SETTINGS;
   const r = raw as Partial<LayerSettings>;
@@ -207,6 +237,7 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
   const liq = r.liquidity;
   const pd = r.premiumDiscount;
   const sr = r.sr;
+  const htf = r.htf;
   return {
     swings: {
       enabled:
@@ -443,6 +474,30 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         DEFAULT_LAYER_SETTINGS.sr.maxZones
       ),
     },
+    htf: {
+      enabled:
+        typeof htf?.enabled === "boolean"
+          ? htf.enabled
+          : DEFAULT_LAYER_SETTINGS.htf.enabled,
+      mode:
+        htf?.mode === "auto" || htf?.mode === "manual"
+          ? htf.mode
+          : DEFAULT_LAYER_SETTINGS.htf.mode,
+      htf1: pickOptionalTimeframe(htf?.htf1, DEFAULT_LAYER_SETTINGS.htf.htf1),
+      htf2: pickOptionalTimeframe(htf?.htf2, DEFAULT_LAYER_SETTINGS.htf.htf2),
+      showOb:
+        typeof htf?.showOb === "boolean"
+          ? htf.showOb
+          : DEFAULT_LAYER_SETTINGS.htf.showOb,
+      showFvg:
+        typeof htf?.showFvg === "boolean"
+          ? htf.showFvg
+          : DEFAULT_LAYER_SETTINGS.htf.showFvg,
+      showLiquidity:
+        typeof htf?.showLiquidity === "boolean"
+          ? htf.showLiquidity
+          : DEFAULT_LAYER_SETTINGS.htf.showLiquidity,
+    },
   };
 }
 
@@ -509,6 +564,7 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     liquidity: false,
     premiumDiscount: false,
     sr: false,
+    htf: false,
   },
   full: {
     swings: true,
@@ -519,6 +575,7 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     liquidity: true,
     premiumDiscount: true,
     sr: true,
+    htf: true,
   },
   minimal: {
     swings: false,
@@ -529,6 +586,7 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     liquidity: false,
     premiumDiscount: false,
     sr: false,
+    htf: false,
   },
 };
 
@@ -549,6 +607,7 @@ export function applyLayerPreset(
       enabled: flags.premiumDiscount,
     },
     sr: { ...prev.sr, enabled: flags.sr },
+    htf: { ...prev.htf, enabled: flags.htf },
   };
 }
 
@@ -563,7 +622,8 @@ export function detectLayerPreset(layers: LayerSettings): LayerPreset | null {
       layers.ob.enabled === flags.ob &&
       layers.liquidity.enabled === flags.liquidity &&
       layers.premiumDiscount.enabled === flags.premiumDiscount &&
-      layers.sr.enabled === flags.sr
+      layers.sr.enabled === flags.sr &&
+      layers.htf.enabled === flags.htf
     ) {
       return preset;
     }
@@ -594,6 +654,7 @@ interface ChartState extends PersistedSettings {
   connectionStatus: ConnectionStatus;
   serverTimeOffsetMs: number;
   analysisResult: AnalysisResult | null;
+  htfOverlays: readonly HtfOverlayResult[];
   setSymbol: (symbol: string) => void;
   setTimeframe: (timeframe: Timeframe) => void;
   toggleLogScale: () => void;
@@ -607,6 +668,7 @@ interface ChartState extends PersistedSettings {
   setConnectionStatus: (status: ConnectionStatus) => void;
   setServerTimeOffsetMs: (offsetMs: number) => void;
   setAnalysisResult: (result: AnalysisResult | null) => void;
+  setHtfOverlays: (overlays: readonly HtfOverlayResult[]) => void;
 }
 
 const initial = loadPersistedSettings();
@@ -629,15 +691,16 @@ export const useChartStore = create<ChartState>((set, get) => ({
   connectionStatus: "connecting",
   serverTimeOffsetMs: 0,
   analysisResult: null,
+  htfOverlays: [],
 
   setSymbol: (symbol) => {
     const nextSymbol = symbol.toUpperCase();
-    set({ symbol: nextSymbol, analysisResult: null });
+    set({ symbol: nextSymbol, analysisResult: null, htfOverlays: [] });
     persistFromState(get());
   },
 
   setTimeframe: (timeframe) => {
-    set({ timeframe, analysisResult: null });
+    set({ timeframe, analysisResult: null, htfOverlays: [] });
     persistFromState(get());
   },
 
@@ -684,5 +747,8 @@ export const useChartStore = create<ChartState>((set, get) => ({
   },
   setAnalysisResult: (analysisResult) => {
     set({ analysisResult });
+  },
+  setHtfOverlays: (htfOverlays) => {
+    set({ htfOverlays });
   },
 }));

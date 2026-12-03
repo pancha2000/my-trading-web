@@ -53,3 +53,19 @@ export {
 export { detectSrZones, selectTopSrZones } from "./sr.js";
 export { analyze } from "./analyze.js";
 export { IncrementalEngineSession } from "./session.js";
+export {
+  DEFAULT_HTF_MAPPING,
+  analyzeHtfOverlay,
+  filterClosedHtfCandles,
+  findFirstLtfCandleAtOrAfter,
+  getHtfCloseTime,
+  projectHtfAnalysis,
+  resolveHtfTimeframes,
+  type HtfFvgItem,
+  type HtfLiquidityItem,
+  type HtfMode,
+  type HtfOrderBlockItem,
+  type HtfOverlayOptions,
+  type HtfOverlayResult,
+  type HtfSelection,
+} from "./htf.js";
