@@ -9,7 +9,7 @@
     "dev": "pnpm --filter @trading-app/engine build && pnpm --stream --parallel --filter @trading-app/server --filter @trading-app/web dev",
     "build": "pnpm --filter @trading-app/engine build && pnpm --filter @trading-app/server --filter @trading-app/web build",
     "test": "pnpm --filter @trading-app/engine --filter @trading-app/server build && vitest run",
-    "lint": "eslint .",
+    "lint": "eslint packages apps scripts deploy eslint.config.mjs vitest.config.ts",
     "typecheck": "pnpm --filter @trading-app/engine build && pnpm -r typecheck",
     "verify:server": "node scripts/verify-built-server.mjs"
   },
