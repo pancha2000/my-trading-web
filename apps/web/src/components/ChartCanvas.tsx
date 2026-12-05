@@ -146,6 +146,7 @@ export function ChartCanvas() {
   const candlesRef = useRef<Candle[]>([]);
   const candleByTimeRef = useRef<Map<number, Candle>>(new Map());
   const htfCacheRef = useRef<Map<string, Candle[]>>(new Map());
+  const htfFetchedAtRef = useRef<Map<string, number>>(new Map());
   const lastHtfBucketRef = useRef<Map<string, number>>(new Map());
   const formingTimeRef = useRef<number | null>(null);
   const isHoveringRef = useRef(false);
@@ -688,7 +689,14 @@ export function ChartCanvas() {
         await Promise.all(
           resolvedHtfs.map(async (htf) => {
             const cacheKey = `${symbol}:${htf}`;
-            if (htfCacheRef.current.has(cacheKey)) return;
+            const fetchedAt = htfFetchedAtRef.current.get(cacheKey);
+            if (
+              htfCacheRef.current.has(cacheKey) &&
+              fetchedAt !== undefined &&
+              Date.now() - fetchedAt < 15_000
+            ) {
+              return;
+            }
             const fetched = await fetchKlines(
               symbol,
               htf,
@@ -700,6 +708,7 @@ export function ChartCanvas() {
               return;
             }
             htfCacheRef.current.set(cacheKey, fetched);
+            htfFetchedAtRef.current.set(cacheKey, Date.now());
             const newest = fetched[fetched.length - 1];
             if (newest) {
               lastHtfBucketRef.current.set(
