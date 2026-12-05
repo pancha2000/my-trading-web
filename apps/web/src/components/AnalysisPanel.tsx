@@ -19,7 +19,9 @@ type LayerId =
   | "structure"
   | "bosChoch"
   | "fvg"
+  | "ifvg"
   | "ob"
+  | "breakers"
   | "liquidity"
   | "premiumDiscount"
   | "sr"
@@ -44,7 +46,9 @@ export function AnalysisPanel() {
     structure: false,
     bosChoch: false,
     fvg: false,
+    ifvg: false,
     ob: false,
+    breakers: false,
     liquidity: false,
     premiumDiscount: false,
     sr: false,
@@ -60,7 +64,9 @@ export function AnalysisPanel() {
       sum +
       (layers.htf.showOb ? o.orderBlocks.length : 0) +
       (layers.htf.showFvg ? o.fvgs.length : 0) +
-      (layers.htf.showLiquidity ? o.liquidityLevels.length : 0),
+      (layers.htf.showLiquidity ? o.liquidityLevels.length : 0) +
+      (layers.htf.showIfvg ? o.ifvgs.length : 0) +
+      (layers.htf.showBreakers ? o.breakers.length : 0),
     0
   );
 
@@ -88,6 +94,10 @@ export function AnalysisPanel() {
         f.status !== "expired" &&
         (!layers.fvg.hideFilled || f.status !== "filled")
     ).length ?? 0;
+  const activeIfvgCount =
+    analysisResult?.ifvgs.filter(
+      (z) => !layers.ifvg.hideInvalidated || z.status !== "invalidated"
+    ).length ?? 0;
   const activeObCount = analysisResult
     ? [
         ...analysisResult.orderBlocks.internal,
@@ -96,6 +106,16 @@ export function AnalysisPanel() {
         (ob) =>
           ob.status !== "invalidated" &&
           (!layers.ob.hideWeak || ob.quality !== "weak")
+      ).length
+    : 0;
+  const activeBreakerCount = analysisResult
+    ? [
+        ...analysisResult.breakers.internal,
+        ...analysisResult.breakers.major,
+      ].filter(
+        (b) =>
+          (!layers.breakers.hideInvalidated || b.status !== "invalidated") &&
+          (!layers.breakers.hideWeak || b.quality !== "weak")
       ).length
     : 0;
   const activeLiqCount =
@@ -618,6 +638,121 @@ export function AnalysisPanel() {
           )}
         </div>
 
+        {/* IFVG Layer */}
+        <div className="tv-layer-item">
+          <div className="tv-layer-row">
+            <label className="tv-layer-toggle">
+              <input
+                type="checkbox"
+                checked={layers.ifvg.enabled}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  updateLayers((prev) => ({
+                    ...prev,
+                    ifvg: { ...prev.ifvg, enabled: checked },
+                  }));
+                }}
+              />
+              <span>IFVG</span>
+            </label>
+            <span className="tv-layer-count">
+              {Math.min(activeIfvgCount, layers.ifvg.maxItems)}/{activeIfvgCount}
+            </span>
+            <input
+              type="color"
+              className="tv-color-swatch"
+              aria-label="Bullish IFVG color"
+              value={layers.ifvg.bullishColor}
+              onChange={(e) => {
+                const color = e.target.value;
+                updateLayers((prev) => ({
+                  ...prev,
+                  ifvg: { ...prev.ifvg, bullishColor: color },
+                }));
+              }}
+            />
+            <button
+              type="button"
+              className="tv-expander-btn"
+              aria-label="IFVG settings"
+              aria-expanded={expanded.ifvg}
+              onClick={() => {
+                toggleExpand("ifvg");
+              }}
+            >
+              {expanded.ifvg ? "▴" : "▾"}
+            </button>
+          </div>
+
+          {expanded.ifvg && (
+            <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>Hide Invalidated</span>
+                <input
+                  type="checkbox"
+                  checked={layers.ifvg.hideInvalidated}
+                  onChange={(e) => {
+                    const hideInvalidated = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      ifvg: { ...prev.ifvg, hideInvalidated },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Max Items</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={layers.ifvg.maxItems}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    const val = Number.isFinite(parsed)
+                      ? Math.max(1, Math.min(50, Math.round(parsed)))
+                      : 10;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      ifvg: { ...prev.ifvg, maxItems: val },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Bullish Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.ifvg.bullishColor}
+                  onChange={(e) => {
+                    const color = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      ifvg: { ...prev.ifvg, bullishColor: color },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Bearish Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.ifvg.bearishColor}
+                  onChange={(e) => {
+                    const color = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      ifvg: { ...prev.ifvg, bearishColor: color },
+                    }));
+                  }}
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
         {/* Order Blocks Layer */}
         <div className="tv-layer-item">
           <div className="tv-layer-row">
@@ -755,6 +890,136 @@ export function AnalysisPanel() {
                     updateLayers((prev) => ({
                       ...prev,
                       ob: { ...prev.ob, bearishColor: color },
+                    }));
+                  }}
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {/* Breakers Layer */}
+        <div className="tv-layer-item">
+          <div className="tv-layer-row">
+            <label className="tv-layer-toggle">
+              <input
+                type="checkbox"
+                checked={layers.breakers.enabled}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  updateLayers((prev) => ({
+                    ...prev,
+                    breakers: { ...prev.breakers, enabled: checked },
+                  }));
+                }}
+              />
+              <span>Breakers</span>
+            </label>
+            <span className="tv-layer-count">
+              {Math.min(activeBreakerCount, layers.breakers.maxItems)}/
+              {activeBreakerCount}
+            </span>
+            <input
+              type="color"
+              className="tv-color-swatch"
+              aria-label="Bullish Breaker color"
+              value={layers.breakers.bullishColor}
+              onChange={(e) => {
+                const color = e.target.value;
+                updateLayers((prev) => ({
+                  ...prev,
+                  breakers: { ...prev.breakers, bullishColor: color },
+                }));
+              }}
+            />
+            <button
+              type="button"
+              className="tv-expander-btn"
+              aria-label="Breakers settings"
+              aria-expanded={expanded.breakers}
+              onClick={() => {
+                toggleExpand("breakers");
+              }}
+            >
+              {expanded.breakers ? "▴" : "▾"}
+            </button>
+          </div>
+
+          {expanded.breakers && (
+            <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>Hide Weak</span>
+                <input
+                  type="checkbox"
+                  checked={layers.breakers.hideWeak}
+                  onChange={(e) => {
+                    const hideWeak = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      breakers: { ...prev.breakers, hideWeak },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Hide Invalidated</span>
+                <input
+                  type="checkbox"
+                  checked={layers.breakers.hideInvalidated}
+                  onChange={(e) => {
+                    const hideInvalidated = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      breakers: { ...prev.breakers, hideInvalidated },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Max Items</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={layers.breakers.maxItems}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    const val = Number.isFinite(parsed)
+                      ? Math.max(1, Math.min(50, Math.round(parsed)))
+                      : 10;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      breakers: { ...prev.breakers, maxItems: val },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Bullish Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.breakers.bullishColor}
+                  onChange={(e) => {
+                    const color = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      breakers: { ...prev.breakers, bullishColor: color },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Bearish Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.breakers.bearishColor}
+                  onChange={(e) => {
+                    const color = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      breakers: { ...prev.breakers, bearishColor: color },
                     }));
                   }}
                 />
@@ -1357,6 +1622,34 @@ export function AnalysisPanel() {
                     updateLayers((prev) => ({
                       ...prev,
                       htf: { ...prev.htf, showLiquidity },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>IFVG</span>
+                <input
+                  type="checkbox"
+                  checked={layers.htf.showIfvg}
+                  onChange={(e) => {
+                    const showIfvg = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      htf: { ...prev.htf, showIfvg },
+                    }));
+                  }}
+                />
+              </label>
+              <label className="tv-setting-field">
+                <span>Breakers</span>
+                <input
+                  type="checkbox"
+                  checked={layers.htf.showBreakers}
+                  onChange={(e) => {
+                    const showBreakers = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      htf: { ...prev.htf, showBreakers },
                     }));
                   }}
                 />

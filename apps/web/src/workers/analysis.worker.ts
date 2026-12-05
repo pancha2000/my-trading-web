@@ -94,6 +94,8 @@ function evaluateHtfSeries(
         orderBlocks: [],
         fvgs: [],
         liquidityLevels: [],
+        ifvgs: [],
+        breakers: [],
       });
       continue;
     }

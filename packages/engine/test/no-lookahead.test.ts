@@ -118,7 +118,39 @@ describe("no look-ahead property", () => {
       }));
       expect(actualFvgs).toEqual(expectedFvgs);
 
-      // Order Blocks invariance (immutable formation + causal status as of cutoff)
+      // IFVG invariance (immutable formation + causal status as of cutoff)
+      const expectedIfvgs = full.ifvgs
+        .filter((z) => z.formedAt <= cutoff)
+        .map((z) => {
+          const isInv =
+            z.invalidatedAt !== undefined && z.invalidatedAt <= cutoff;
+          const isTested = z.testedAt !== undefined && z.testedAt <= cutoff;
+          return {
+            id: z.id,
+            sourceFvgId: z.sourceFvgId,
+            direction: z.direction,
+            low: z.low,
+            high: z.high,
+            formedAt: z.formedAt,
+            formIndex: z.formIndex,
+            startTime: z.startTime,
+            status: isInv ? "invalidated" : isTested ? "tested" : "open",
+          };
+        });
+      const actualIfvgs = prefix.ifvgs.map((z) => ({
+        id: z.id,
+        sourceFvgId: z.sourceFvgId,
+        direction: z.direction,
+        low: z.low,
+        high: z.high,
+        formedAt: z.formedAt,
+        formIndex: z.formIndex,
+        startTime: z.startTime,
+        status: z.status,
+      }));
+      expect(actualIfvgs).toEqual(expectedIfvgs);
+
+      // Order Blocks & Breakers invariance (immutable formation + causal status as of cutoff)
       for (const scope of ["internal", "major"] as const) {
         const expectedObs = full.orderBlocks[scope]
           .filter((ob) => ob.formedAt <= cutoff)
@@ -157,6 +189,37 @@ describe("no look-ahead property", () => {
           status: ob.status,
         }));
         expect(actualObs).toEqual(expectedObs);
+
+        const expectedBreakers = full.breakers[scope]
+          .filter((b) => b.formedAt <= cutoff)
+          .map((b) => {
+            const isInv =
+              b.invalidatedAt !== undefined && b.invalidatedAt <= cutoff;
+            const isTested = b.testedAt !== undefined && b.testedAt <= cutoff;
+            return {
+              id: b.id,
+              sourceObId: b.sourceObId,
+              direction: b.direction,
+              scope: b.scope,
+              low: b.low,
+              high: b.high,
+              quality: b.quality,
+              formedAt: b.formedAt,
+              status: isInv ? "invalidated" : isTested ? "tested" : "active",
+            };
+          });
+        const actualBreakers = prefix.breakers[scope].map((b) => ({
+          id: b.id,
+          sourceObId: b.sourceObId,
+          direction: b.direction,
+          scope: b.scope,
+          low: b.low,
+          high: b.high,
+          quality: b.quality,
+          formedAt: b.formedAt,
+          status: b.status,
+        }));
+        expect(actualBreakers).toEqual(expectedBreakers);
       }
 
       // Liquidity levels & sweeps invariance

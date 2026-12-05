@@ -19,7 +19,9 @@ import {
   TIMEFRAME_SECONDS,
   getActivePremiumDiscount,
   resolveHtfTimeframes,
+  selectBreakers,
   selectFvgs,
+  selectIfvgs,
   selectLiquidityLevels,
   selectLiquiditySweeps,
   selectOrderBlocks,
@@ -27,13 +29,17 @@ import {
   selectTopSrZones,
   type Candle,
   type EngineConfig,
+  type HtfBreakerItem,
   type HtfFvgItem,
+  type HtfIfvgItem,
   type HtfLiquidityItem,
   type HtfOrderBlockItem,
   type HtfOverlayOptions,
   type Timeframe,
 } from "@trading-app/engine";
+import { BreakersPrimitive } from "../chart/breakersPrimitive.js";
 import { FvgPrimitive } from "../chart/fvgPrimitive.js";
+import { IfvgPrimitive } from "../chart/ifvgPrimitive.js";
 import { LiquidityPrimitive } from "../chart/liquidityPrimitive.js";
 import { buildChartMarkers } from "../chart/markers.js";
 import {
@@ -125,9 +131,19 @@ export function ChartCanvas() {
       hideFilledFvgs: layers.fvg.hideFilled,
       hideWeakObs: layers.ob.hideWeak,
       showPdhPdl: layers.liquidity.showPdhPdl,
+      hideInvalidatedIfvgs: layers.ifvg.hideInvalidated,
+      hideWeakBreakers: layers.breakers.hideWeak,
+      hideInvalidatedBreakers: layers.breakers.hideInvalidated,
       maxPerLayer: 5,
     }),
-    [layers.fvg.hideFilled, layers.ob.hideWeak, layers.liquidity.showPdhPdl]
+    [
+      layers.fvg.hideFilled,
+      layers.ob.hideWeak,
+      layers.liquidity.showPdhPdl,
+      layers.ifvg.hideInvalidated,
+      layers.breakers.hideWeak,
+      layers.breakers.hideInvalidated,
+    ]
   );
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -137,7 +153,9 @@ export function ChartCanvas() {
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const srPrimitiveRef = useRef<SrZonesPrimitive | null>(null);
   const fvgPrimitiveRef = useRef<FvgPrimitive | null>(null);
+  const ifvgPrimitiveRef = useRef<IfvgPrimitive | null>(null);
   const obPrimitiveRef = useRef<OrderBlocksPrimitive | null>(null);
+  const breakersPrimitiveRef = useRef<BreakersPrimitive | null>(null);
   const liqPrimitiveRef = useRef<LiquidityPrimitive | null>(null);
   const pdPrimitiveRef = useRef<PremiumDiscountPrimitive | null>(null);
   const bosChochPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
@@ -412,14 +430,18 @@ export function ChartCanvas() {
 
     const srPrimitive = new SrZonesPrimitive();
     const fvgPrimitive = new FvgPrimitive();
+    const ifvgPrimitive = new IfvgPrimitive();
     const obPrimitive = new OrderBlocksPrimitive();
+    const breakersPrimitive = new BreakersPrimitive();
     const liqPrimitive = new LiquidityPrimitive();
     const pdPrimitive = new PremiumDiscountPrimitive();
     const bosChochPrimitive = new StructureBreaksPrimitive();
     candleSeries.attachPrimitive(pdPrimitive);
     candleSeries.attachPrimitive(srPrimitive);
     candleSeries.attachPrimitive(fvgPrimitive);
+    candleSeries.attachPrimitive(ifvgPrimitive);
     candleSeries.attachPrimitive(obPrimitive);
+    candleSeries.attachPrimitive(breakersPrimitive);
     candleSeries.attachPrimitive(liqPrimitive);
     candleSeries.attachPrimitive(bosChochPrimitive);
     const markersPlugin = createSeriesMarkers(candleSeries, []);
@@ -429,7 +451,9 @@ export function ChartCanvas() {
     volumeSeriesRef.current = volumeSeries;
     srPrimitiveRef.current = srPrimitive;
     fvgPrimitiveRef.current = fvgPrimitive;
+    ifvgPrimitiveRef.current = ifvgPrimitive;
     obPrimitiveRef.current = obPrimitive;
+    breakersPrimitiveRef.current = breakersPrimitive;
     liqPrimitiveRef.current = liqPrimitive;
     pdPrimitiveRef.current = pdPrimitive;
     bosChochPrimitiveRef.current = bosChochPrimitive;
@@ -618,7 +642,9 @@ export function ChartCanvas() {
       candleSeries.detachPrimitive(pdPrimitive);
       candleSeries.detachPrimitive(srPrimitive);
       candleSeries.detachPrimitive(fvgPrimitive);
+      candleSeries.detachPrimitive(ifvgPrimitive);
       candleSeries.detachPrimitive(obPrimitive);
+      candleSeries.detachPrimitive(breakersPrimitive);
       candleSeries.detachPrimitive(liqPrimitive);
       candleSeries.detachPrimitive(bosChochPrimitive);
       chart.remove();
@@ -627,7 +653,9 @@ export function ChartCanvas() {
       volumeSeriesRef.current = null;
       srPrimitiveRef.current = null;
       fvgPrimitiveRef.current = null;
+      ifvgPrimitiveRef.current = null;
       obPrimitiveRef.current = null;
+      breakersPrimitiveRef.current = null;
       liqPrimitiveRef.current = null;
       pdPrimitiveRef.current = null;
       bosChochPrimitiveRef.current = null;
@@ -670,6 +698,9 @@ export function ChartCanvas() {
     htfOverlayOptions.hideFilledFvgs,
     htfOverlayOptions.hideWeakObs,
     htfOverlayOptions.showPdhPdl,
+    htfOverlayOptions.hideInvalidatedIfvgs,
+    htfOverlayOptions.hideWeakBreakers,
+    htfOverlayOptions.hideInvalidatedBreakers,
     triggerAnalysis,
     triggerHtfAnalysis,
   ]);
@@ -773,7 +804,9 @@ export function ChartCanvas() {
     });
 
     const htfFvgs: HtfFvgItem[] = [];
+    const htfIfvgs: HtfIfvgItem[] = [];
     const htfObs: HtfOrderBlockItem[] = [];
+    const htfBreakers: HtfBreakerItem[] = [];
     const htfLevels: HtfLiquidityItem[] = [];
 
     if (layers.htf.enabled) {
@@ -781,8 +814,14 @@ export function ChartCanvas() {
         if (layers.htf.showFvg) {
           htfFvgs.push(...overlay.fvgs);
         }
+        if (layers.htf.showIfvg) {
+          htfIfvgs.push(...overlay.ifvgs);
+        }
         if (layers.htf.showOb) {
           htfObs.push(...overlay.orderBlocks);
+        }
+        if (layers.htf.showBreakers) {
+          htfBreakers.push(...overlay.breakers);
         }
         if (layers.htf.showLiquidity) {
           htfLevels.push(...overlay.liquidityLevels);
@@ -807,6 +846,23 @@ export function ChartCanvas() {
       bearishColor: layers.fvg.bearishColor,
     });
 
+    const ifvgs =
+      layers.ifvg.enabled && analysisResult
+        ? selectIfvgs(
+            analysisResult.ifvgs,
+            currentPrice,
+            layers.ifvg.hideInvalidated,
+            layers.ifvg.maxItems
+          )
+        : [];
+
+    ifvgPrimitiveRef.current?.setIfvgs({
+      ifvgs,
+      htfIfvgs,
+      bullishColor: layers.ifvg.bullishColor,
+      bearishColor: layers.ifvg.bearishColor,
+    });
+
     const obs =
       layers.ob.enabled && analysisResult
         ? selectOrderBlocks(
@@ -825,6 +881,27 @@ export function ChartCanvas() {
       htfOrderBlocks: htfObs,
       bullishColor: layers.ob.bullishColor,
       bearishColor: layers.ob.bearishColor,
+    });
+
+    const breakers =
+      layers.breakers.enabled && analysisResult
+        ? selectBreakers(
+            [
+              ...analysisResult.breakers.internal,
+              ...analysisResult.breakers.major,
+            ],
+            currentPrice,
+            layers.breakers.hideWeak,
+            layers.breakers.hideInvalidated,
+            layers.breakers.maxItems
+          )
+        : [];
+
+    breakersPrimitiveRef.current?.setBreakers({
+      breakers,
+      htfBreakers,
+      bullishColor: layers.breakers.bullishColor,
+      bearishColor: layers.breakers.bearishColor,
     });
 
     const liqLevels =
@@ -900,10 +977,20 @@ export function ChartCanvas() {
       bullishColor: layers.fvg.bullishColor,
       bearishColor: layers.fvg.bearishColor,
     });
+    ifvgPrimitiveRef.current?.setIfvgs({
+      ifvgs: [],
+      bullishColor: layers.ifvg.bullishColor,
+      bearishColor: layers.ifvg.bearishColor,
+    });
     obPrimitiveRef.current?.setOrderBlocks({
       orderBlocks: [],
       bullishColor: layers.ob.bullishColor,
       bearishColor: layers.ob.bearishColor,
+    });
+    breakersPrimitiveRef.current?.setBreakers({
+      breakers: [],
+      bullishColor: layers.breakers.bullishColor,
+      bearishColor: layers.breakers.bearishColor,
     });
     liqPrimitiveRef.current?.setLevels({
       levels: [],

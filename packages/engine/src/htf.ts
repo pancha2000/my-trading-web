@@ -1,13 +1,17 @@
 import { TIMEFRAME_SECONDS, type Timeframe } from "./index.js";
 import { analyze } from "./analyze.js";
+import { selectBreakers } from "./breaker.js";
 import { selectFvgs } from "./fvg.js";
+import { selectIfvgs } from "./ifvg.js";
 import { selectLiquidityLevels } from "./liquidity.js";
 import { selectOrderBlocks } from "./ob.js";
 import type {
   AnalysisResult,
+  BreakerBlock,
   Candle,
   EngineConfig,
   FvgZone,
+  IfvgZone,
   LiquidityLevel,
   OrderBlock,
 } from "./types.js";
@@ -56,6 +60,18 @@ export interface HtfLiquidityItem extends LiquidityLevel {
   readonly visibleFromTime: number;
 }
 
+export interface HtfIfvgItem extends IfvgZone {
+  readonly htf: Timeframe;
+  readonly htfCloseTime: number;
+  readonly visibleFromTime: number;
+}
+
+export interface HtfBreakerItem extends BreakerBlock {
+  readonly htf: Timeframe;
+  readonly htfCloseTime: number;
+  readonly visibleFromTime: number;
+}
+
 export interface HtfOverlayResult {
   readonly htf: Timeframe;
   readonly asOfLtfTime: number | null;
@@ -64,12 +80,17 @@ export interface HtfOverlayResult {
   readonly orderBlocks: readonly HtfOrderBlockItem[];
   readonly fvgs: readonly HtfFvgItem[];
   readonly liquidityLevels: readonly HtfLiquidityItem[];
+  readonly ifvgs: readonly HtfIfvgItem[];
+  readonly breakers: readonly HtfBreakerItem[];
 }
 
 export interface HtfOverlayOptions {
   readonly hideFilledFvgs?: boolean;
   readonly hideWeakObs?: boolean;
   readonly showPdhPdl?: boolean;
+  readonly hideInvalidatedIfvgs?: boolean;
+  readonly hideWeakBreakers?: boolean;
+  readonly hideInvalidatedBreakers?: boolean;
   readonly maxPerLayer?: number;
 }
 
@@ -174,6 +195,8 @@ export function projectHtfAnalysis(
       orderBlocks: [],
       fvgs: [],
       liquidityLevels: [],
+      ifvgs: [],
+      breakers: [],
     };
   }
 
@@ -181,6 +204,9 @@ export function projectHtfAnalysis(
   const hideFilledFvgs = options.hideFilledFvgs ?? true;
   const hideWeakObs = options.hideWeakObs ?? false;
   const showPdhPdl = options.showPdhPdl ?? true;
+  const hideInvalidatedIfvgs = options.hideInvalidatedIfvgs ?? true;
+  const hideWeakBreakers = options.hideWeakBreakers ?? false;
+  const hideInvalidatedBreakers = options.hideInvalidatedBreakers ?? true;
   const currentPrice = lastLtf.close;
   const htfDuration = TIMEFRAME_SECONDS[htf];
 
@@ -259,6 +285,69 @@ export function projectHtfAnalysis(
     });
   }
 
+  const selectedIfvgs = selectIfvgs(
+    rawAnalysis.ifvgs,
+    currentPrice,
+    hideInvalidatedIfvgs,
+    maxPerLayer
+  );
+  const ifvgs: HtfIfvgItem[] = [];
+  for (const z of selectedIfvgs) {
+    const htfCloseTime = z.formedAt + htfDuration;
+    const visibleFromTime = findFirstLtfCandleAtOrAfter(
+      ltfCandles,
+      htfCloseTime
+    );
+    if (visibleFromTime === null) continue;
+    const mappedInv =
+      z.invalidatedAt !== undefined
+        ? (findFirstLtfCandleAtOrAfter(
+            ltfCandles,
+            z.invalidatedAt + htfDuration
+          ) ?? z.invalidatedAt + htfDuration)
+        : undefined;
+    ifvgs.push({
+      ...z,
+      startTime: visibleFromTime,
+      ...(mappedInv !== undefined ? { invalidatedAt: mappedInv } : {}),
+      htf,
+      htfCloseTime,
+      visibleFromTime,
+    });
+  }
+
+  const selectedBreakers = selectBreakers(
+    [...rawAnalysis.breakers.internal, ...rawAnalysis.breakers.major],
+    currentPrice,
+    hideWeakBreakers,
+    hideInvalidatedBreakers,
+    maxPerLayer
+  );
+  const breakers: HtfBreakerItem[] = [];
+  for (const brk of selectedBreakers) {
+    const htfCloseTime = brk.formedAt + htfDuration;
+    const visibleFromTime = findFirstLtfCandleAtOrAfter(
+      ltfCandles,
+      htfCloseTime
+    );
+    if (visibleFromTime === null) continue;
+    const mappedInv =
+      brk.invalidatedAt !== undefined
+        ? (findFirstLtfCandleAtOrAfter(
+            ltfCandles,
+            brk.invalidatedAt + htfDuration
+          ) ?? brk.invalidatedAt + htfDuration)
+        : undefined;
+    breakers.push({
+      ...brk,
+      startTime: visibleFromTime,
+      ...(mappedInv !== undefined ? { invalidatedAt: mappedInv } : {}),
+      htf,
+      htfCloseTime,
+      visibleFromTime,
+    });
+  }
+
   return {
     htf,
     asOfLtfTime: lastLtf.time,
@@ -267,6 +356,8 @@ export function projectHtfAnalysis(
     orderBlocks,
     fvgs,
     liquidityLevels,
+    ifvgs,
+    breakers,
   };
 }
 
@@ -291,6 +382,8 @@ export function analyzeHtfOverlay(
       orderBlocks: [],
       fvgs: [],
       liquidityLevels: [],
+      ifvgs: [],
+      breakers: [],
     };
   }
 
@@ -304,6 +397,8 @@ export function analyzeHtfOverlay(
       orderBlocks: [],
       fvgs: [],
       liquidityLevels: [],
+      ifvgs: [],
+      breakers: [],
     };
   }
 

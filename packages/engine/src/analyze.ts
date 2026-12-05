@@ -1,6 +1,8 @@
 import { computeAtr } from "./atr.js";
 import { detectStructureBreaks } from "./bosChoch.js";
+import { detectBreakers } from "./breaker.js";
 import { detectFvgs } from "./fvg.js";
+import { detectIfvgs } from "./ifvg.js";
 import { detectLiquidity } from "./liquidity.js";
 import { detectOrderBlocks } from "./ob.js";
 import { detectPremiumDiscount } from "./premiumDiscount.js";
@@ -37,6 +39,7 @@ export function analyze(
   const majorBreaks = detectStructureBreaks(candles, majorSwings, "major");
   const srZones = detectSrZones(candles, majorSwings, atr, config);
   const fvgs = detectFvgs(candles, atr, config);
+  const ifvgs = detectIfvgs(candles, fvgs);
   const internalObs = detectOrderBlocks(
     candles,
     internalBreaks.breaks,
@@ -44,6 +47,12 @@ export function analyze(
     config
   );
   const majorObs = detectOrderBlocks(candles, majorBreaks.breaks, fvgs, config);
+  const internalBreakers = detectBreakers(
+    candles,
+    internalObs,
+    internalBreaks.breaks
+  );
+  const majorBreakers = detectBreakers(candles, majorObs, majorBreaks.breaks);
   const liqSwings =
     config.liquidityScope === "internal" ? internalSwings : majorSwings;
   const liquidity = detectLiquidity(candles, liqSwings, atr, config);
@@ -70,9 +79,14 @@ export function analyze(
     },
     srZones,
     fvgs,
+    ifvgs,
     orderBlocks: {
       internal: internalObs,
       major: majorObs,
+    },
+    breakers: {
+      internal: internalBreakers,
+      major: majorBreakers,
     },
     liquidity,
     premiumDiscount,

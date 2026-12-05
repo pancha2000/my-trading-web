@@ -108,6 +108,49 @@ export interface OrderBlock {
   readonly invalidatedAt?: number;
 }
 
+export type IfvgStatus = "open" | "tested" | "invalidated";
+
+export interface IfvgZone {
+  readonly id: string;
+  readonly sourceFvgId: string;
+  readonly direction: FvgDirection;
+  readonly low: number;
+  readonly high: number;
+  readonly formedAt: number;
+  readonly formIndex: number;
+  readonly startTime: number;
+  readonly status: IfvgStatus;
+  readonly testCount: number;
+  readonly testedAt?: number;
+  readonly invalidatedAt?: number;
+}
+
+export type BreakerQuality = "confirmed" | "weak";
+export type BreakerStatus = "active" | "tested" | "invalidated";
+
+export interface BreakerBlock {
+  readonly id: string;
+  readonly sourceObId: string;
+  readonly direction: "bullish" | "bearish";
+  readonly scope: SwingScope;
+  readonly originTime: number;
+  readonly obTime: number;
+  readonly startTime: number;
+  readonly bodyLow: number;
+  readonly bodyHigh: number;
+  readonly wickLow: number;
+  readonly wickHigh: number;
+  readonly low: number;
+  readonly high: number;
+  readonly quality: BreakerQuality;
+  readonly status: BreakerStatus;
+  readonly testCount: number;
+  readonly formedAt: number;
+  readonly formIndex: number;
+  readonly testedAt?: number;
+  readonly invalidatedAt?: number;
+}
+
 export type LiquidityLevelKind = "EQH" | "EQL" | "PDH" | "PDL" | "PWH" | "PWL";
 export type LiquidityLevelStatus = "active" | "swept" | "consumed" | "expired";
 
@@ -232,9 +275,14 @@ export interface AnalysisResult {
   };
   readonly srZones: readonly SrZone[];
   readonly fvgs: readonly FvgZone[];
+  readonly ifvgs: readonly IfvgZone[];
   readonly orderBlocks: {
     readonly internal: readonly OrderBlock[];
     readonly major: readonly OrderBlock[];
+  };
+  readonly breakers: {
+    readonly internal: readonly BreakerBlock[];
+    readonly major: readonly BreakerBlock[];
   };
   readonly liquidity: {
     readonly levels: readonly LiquidityLevel[];

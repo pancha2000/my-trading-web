@@ -40,7 +40,9 @@ export { detectSwings } from "./swings.js";
 export { detectMarketStructure } from "./structure.js";
 export { detectStructureBreaks, selectStructureBreaks } from "./bosChoch.js";
 export { detectFvgs, selectFvgs } from "./fvg.js";
+export { detectIfvgs, selectIfvgs } from "./ifvg.js";
 export { detectOrderBlocks, selectOrderBlocks } from "./ob.js";
+export { detectBreakers, selectBreakers } from "./breaker.js";
 export {
   detectLiquidity,
   selectLiquidityLevels,
@@ -61,7 +63,9 @@ export {
   getHtfCloseTime,
   projectHtfAnalysis,
   resolveHtfTimeframes,
+  type HtfBreakerItem,
   type HtfFvgItem,
+  type HtfIfvgItem,
   type HtfLiquidityItem,
   type HtfMode,
   type HtfOrderBlockItem,

@@ -12,8 +12,9 @@ import {
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v10";
+const STORAGE_KEY = "trading-app:settings:v11";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v10",
   "trading-app:settings:v9",
   "trading-app:settings:v8",
   "trading-app:settings:v7",
@@ -54,6 +55,13 @@ export interface LayerSettings {
     hideFilled: boolean;
     maxItems: number;
   };
+  ifvg: {
+    enabled: boolean;
+    bullishColor: string;
+    bearishColor: string;
+    hideInvalidated: boolean;
+    maxItems: number;
+  };
   ob: {
     enabled: boolean;
     bullishColor: string;
@@ -61,6 +69,14 @@ export interface LayerSettings {
     useWick: boolean;
     requireFvg: boolean;
     hideWeak: boolean;
+    maxItems: number;
+  };
+  breakers: {
+    enabled: boolean;
+    bullishColor: string;
+    bearishColor: string;
+    hideWeak: boolean;
+    hideInvalidated: boolean;
     maxItems: number;
   };
   liquidity: {
@@ -98,6 +114,8 @@ export interface LayerSettings {
     showOb: boolean;
     showFvg: boolean;
     showLiquidity: boolean;
+    showIfvg: boolean;
+    showBreakers: boolean;
   };
 }
 
@@ -131,6 +149,13 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     hideFilled: true,
     maxItems: 10,
   },
+  ifvg: {
+    enabled: true,
+    bullishColor: "#00bcd4",
+    bearishColor: "#ff7043",
+    hideInvalidated: true,
+    maxItems: 10,
+  },
   ob: {
     enabled: true,
     bullishColor: "#2962ff",
@@ -138,6 +163,14 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     useWick: DEFAULT_ENGINE_CONFIG.obUseWick,
     requireFvg: DEFAULT_ENGINE_CONFIG.obRequireFvg,
     hideWeak: false,
+    maxItems: 10,
+  },
+  breakers: {
+    enabled: true,
+    bullishColor: "#4caf50",
+    bearishColor: "#ab47bc",
+    hideWeak: false,
+    hideInvalidated: true,
     maxItems: 10,
   },
   liquidity: {
@@ -175,6 +208,8 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     showOb: true,
     showFvg: true,
     showLiquidity: true,
+    showIfvg: true,
+    showBreakers: true,
   },
 };
 
@@ -233,7 +268,9 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
   const st = r.structure;
   const bc = r.bosChoch;
   const fvg = r.fvg;
+  const ifvg = r.ifvg;
   const ob = r.ob;
+  const brk = r.breakers;
   const liq = r.liquidity;
   const pd = r.premiumDiscount;
   const sr = r.sr;
@@ -340,6 +377,30 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         DEFAULT_LAYER_SETTINGS.fvg.maxItems
       ),
     },
+    ifvg: {
+      enabled:
+        typeof ifvg?.enabled === "boolean"
+          ? ifvg.enabled
+          : DEFAULT_LAYER_SETTINGS.ifvg.enabled,
+      bullishColor: pickColor(
+        ifvg?.bullishColor,
+        DEFAULT_LAYER_SETTINGS.ifvg.bullishColor
+      ),
+      bearishColor: pickColor(
+        ifvg?.bearishColor,
+        DEFAULT_LAYER_SETTINGS.ifvg.bearishColor
+      ),
+      hideInvalidated:
+        typeof ifvg?.hideInvalidated === "boolean"
+          ? ifvg.hideInvalidated
+          : DEFAULT_LAYER_SETTINGS.ifvg.hideInvalidated,
+      maxItems: clampInt(
+        ifvg?.maxItems,
+        1,
+        50,
+        DEFAULT_LAYER_SETTINGS.ifvg.maxItems
+      ),
+    },
     ob: {
       enabled:
         typeof ob?.enabled === "boolean"
@@ -370,6 +431,34 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         1,
         50,
         DEFAULT_LAYER_SETTINGS.ob.maxItems
+      ),
+    },
+    breakers: {
+      enabled:
+        typeof brk?.enabled === "boolean"
+          ? brk.enabled
+          : DEFAULT_LAYER_SETTINGS.breakers.enabled,
+      bullishColor: pickColor(
+        brk?.bullishColor,
+        DEFAULT_LAYER_SETTINGS.breakers.bullishColor
+      ),
+      bearishColor: pickColor(
+        brk?.bearishColor,
+        DEFAULT_LAYER_SETTINGS.breakers.bearishColor
+      ),
+      hideWeak:
+        typeof brk?.hideWeak === "boolean"
+          ? brk.hideWeak
+          : DEFAULT_LAYER_SETTINGS.breakers.hideWeak,
+      hideInvalidated:
+        typeof brk?.hideInvalidated === "boolean"
+          ? brk.hideInvalidated
+          : DEFAULT_LAYER_SETTINGS.breakers.hideInvalidated,
+      maxItems: clampInt(
+        brk?.maxItems,
+        1,
+        50,
+        DEFAULT_LAYER_SETTINGS.breakers.maxItems
       ),
     },
     liquidity: {
@@ -497,6 +586,14 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         typeof htf?.showLiquidity === "boolean"
           ? htf.showLiquidity
           : DEFAULT_LAYER_SETTINGS.htf.showLiquidity,
+      showIfvg:
+        typeof htf?.showIfvg === "boolean"
+          ? htf.showIfvg
+          : DEFAULT_LAYER_SETTINGS.htf.showIfvg,
+      showBreakers:
+        typeof htf?.showBreakers === "boolean"
+          ? htf.showBreakers
+          : DEFAULT_LAYER_SETTINGS.htf.showBreakers,
     },
   };
 }
@@ -560,7 +657,9 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     structure: false,
     bosChoch: true,
     fvg: true,
+    ifvg: false,
     ob: true,
+    breakers: false,
     liquidity: false,
     premiumDiscount: false,
     sr: false,
@@ -571,7 +670,9 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     structure: true,
     bosChoch: true,
     fvg: true,
+    ifvg: true,
     ob: true,
+    breakers: true,
     liquidity: true,
     premiumDiscount: true,
     sr: true,
@@ -582,7 +683,9 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     structure: true,
     bosChoch: false,
     fvg: false,
+    ifvg: false,
     ob: false,
+    breakers: false,
     liquidity: false,
     premiumDiscount: false,
     sr: false,
@@ -600,7 +703,9 @@ export function applyLayerPreset(
     structure: { ...prev.structure, enabled: flags.structure },
     bosChoch: { ...prev.bosChoch, enabled: flags.bosChoch },
     fvg: { ...prev.fvg, enabled: flags.fvg },
+    ifvg: { ...prev.ifvg, enabled: flags.ifvg },
     ob: { ...prev.ob, enabled: flags.ob },
+    breakers: { ...prev.breakers, enabled: flags.breakers },
     liquidity: { ...prev.liquidity, enabled: flags.liquidity },
     premiumDiscount: {
       ...prev.premiumDiscount,
@@ -619,7 +724,9 @@ export function detectLayerPreset(layers: LayerSettings): LayerPreset | null {
       layers.structure.enabled === flags.structure &&
       layers.bosChoch.enabled === flags.bosChoch &&
       layers.fvg.enabled === flags.fvg &&
+      layers.ifvg.enabled === flags.ifvg &&
       layers.ob.enabled === flags.ob &&
+      layers.breakers.enabled === flags.breakers &&
       layers.liquidity.enabled === flags.liquidity &&
       layers.premiumDiscount.enabled === flags.premiumDiscount &&
       layers.sr.enabled === flags.sr &&

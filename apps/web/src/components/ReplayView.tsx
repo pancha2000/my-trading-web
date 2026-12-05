@@ -21,7 +21,9 @@ import {
   getActivePremiumDiscount,
   projectHtfAnalysis,
   resolveHtfTimeframes,
+  selectBreakers,
   selectFvgs,
+  selectIfvgs,
   selectLiquidityLevels,
   selectLiquiditySweeps,
   selectOrderBlocks,
@@ -29,14 +31,18 @@ import {
   selectTopSrZones,
   type AnalysisResult,
   type Candle,
+  type HtfBreakerItem,
   type HtfFvgItem,
+  type HtfIfvgItem,
   type HtfLiquidityItem,
   type HtfOrderBlockItem,
   type HtfOverlayResult,
   type StructureBreakScopeSetting,
   type Timeframe,
 } from "@trading-app/engine";
+import { BreakersPrimitive } from "../chart/breakersPrimitive.js";
 import { FvgPrimitive } from "../chart/fvgPrimitive.js";
+import { IfvgPrimitive } from "../chart/ifvgPrimitive.js";
 import { LiquidityPrimitive } from "../chart/liquidityPrimitive.js";
 import { buildChartMarkers } from "../chart/markers.js";
 import { OrderBlocksPrimitive } from "../chart/orderBlocksPrimitive.js";
@@ -112,7 +118,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const [scopeFilter, setScopeFilter] =
     useState<StructureBreakScopeSetting>("both");
   const [debugTab, setDebugTab] = useState<
-    "breaks" | "fvg" | "ob" | "liq" | "pd" | "htf"
+    "breaks" | "fvg" | "ifvg" | "ob" | "brk" | "liq" | "pd" | "htf"
   >("breaks");
   const htfRawCacheRef = useRef<Map<string, AnalysisResult>>(new Map());
 
@@ -123,7 +129,9 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const srPrimitiveRef = useRef<SrZonesPrimitive | null>(null);
   const fvgPrimitiveRef = useRef<FvgPrimitive | null>(null);
+  const ifvgPrimitiveRef = useRef<IfvgPrimitive | null>(null);
   const obPrimitiveRef = useRef<OrderBlocksPrimitive | null>(null);
+  const breakersPrimitiveRef = useRef<BreakersPrimitive | null>(null);
   const liqPrimitiveRef = useRef<LiquidityPrimitive | null>(null);
   const pdPrimitiveRef = useRef<PremiumDiscountPrimitive | null>(null);
   const bosPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
@@ -188,14 +196,18 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
 
     const srPrimitive = new SrZonesPrimitive();
     const fvgPrimitive = new FvgPrimitive();
+    const ifvgPrimitive = new IfvgPrimitive();
     const obPrimitive = new OrderBlocksPrimitive();
+    const breakersPrimitive = new BreakersPrimitive();
     const liqPrimitive = new LiquidityPrimitive();
     const pdPrimitive = new PremiumDiscountPrimitive();
     const bosPrimitive = new StructureBreaksPrimitive();
     candleSeries.attachPrimitive(pdPrimitive);
     candleSeries.attachPrimitive(srPrimitive);
     candleSeries.attachPrimitive(fvgPrimitive);
+    candleSeries.attachPrimitive(ifvgPrimitive);
     candleSeries.attachPrimitive(obPrimitive);
+    candleSeries.attachPrimitive(breakersPrimitive);
     candleSeries.attachPrimitive(liqPrimitive);
     candleSeries.attachPrimitive(bosPrimitive);
     const markersPlugin = createSeriesMarkers(candleSeries, []);
@@ -205,7 +217,9 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     volumeSeriesRef.current = volumeSeries;
     srPrimitiveRef.current = srPrimitive;
     fvgPrimitiveRef.current = fvgPrimitive;
+    ifvgPrimitiveRef.current = ifvgPrimitive;
     obPrimitiveRef.current = obPrimitive;
+    breakersPrimitiveRef.current = breakersPrimitive;
     liqPrimitiveRef.current = liqPrimitive;
     pdPrimitiveRef.current = pdPrimitive;
     bosPrimitiveRef.current = bosPrimitive;
@@ -227,7 +241,9 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       candleSeries.detachPrimitive(pdPrimitive);
       candleSeries.detachPrimitive(srPrimitive);
       candleSeries.detachPrimitive(fvgPrimitive);
+      candleSeries.detachPrimitive(ifvgPrimitive);
       candleSeries.detachPrimitive(obPrimitive);
+      candleSeries.detachPrimitive(breakersPrimitive);
       candleSeries.detachPrimitive(liqPrimitive);
       candleSeries.detachPrimitive(bosPrimitive);
       chart.remove();
@@ -339,6 +355,9 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
           hideFilledFvgs: layers.fvg.hideFilled,
           hideWeakObs: layers.ob.hideWeak,
           showPdhPdl: layers.liquidity.showPdhPdl,
+          hideInvalidatedIfvgs: layers.ifvg.hideInvalidated,
+          hideWeakBreakers: layers.breakers.hideWeak,
+          hideInvalidatedBreakers: layers.breakers.hideInvalidated,
           maxPerLayer: 5,
         })
       );
@@ -353,6 +372,9 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     layers.fvg.hideFilled,
     layers.ob.hideWeak,
     layers.liquidity.showPdhPdl,
+    layers.ifvg.hideInvalidated,
+    layers.breakers.hideWeak,
+    layers.breakers.hideInvalidated,
     engineConfig,
   ]);
 
@@ -392,12 +414,16 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     });
 
     const htfFvgs: HtfFvgItem[] = [];
+    const htfIfvgs: HtfIfvgItem[] = [];
     const htfObs: HtfOrderBlockItem[] = [];
+    const htfBreakers: HtfBreakerItem[] = [];
     const htfLevels: HtfLiquidityItem[] = [];
     if (layers.htf.enabled) {
       for (const overlay of htfOverlays) {
         if (layers.htf.showFvg) htfFvgs.push(...overlay.fvgs);
+        if (layers.htf.showIfvg) htfIfvgs.push(...overlay.ifvgs);
         if (layers.htf.showOb) htfObs.push(...overlay.orderBlocks);
+        if (layers.htf.showBreakers) htfBreakers.push(...overlay.breakers);
         if (layers.htf.showLiquidity) htfLevels.push(...overlay.liquidityLevels);
       }
     }
@@ -418,6 +444,22 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       bearishColor: layers.fvg.bearishColor,
     });
 
+    const ifvgs =
+      layers.ifvg.enabled && analysis
+        ? selectIfvgs(
+            analysis.ifvgs,
+            currentPrice,
+            layers.ifvg.hideInvalidated,
+            layers.ifvg.maxItems
+          )
+        : [];
+    ifvgPrimitiveRef.current?.setIfvgs({
+      ifvgs,
+      htfIfvgs,
+      bullishColor: layers.ifvg.bullishColor,
+      bearishColor: layers.ifvg.bearishColor,
+    });
+
     const obs =
       layers.ob.enabled && analysis
         ? selectOrderBlocks(
@@ -435,6 +477,26 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       htfOrderBlocks: htfObs,
       bullishColor: layers.ob.bullishColor,
       bearishColor: layers.ob.bearishColor,
+    });
+
+    const breakers =
+      layers.breakers.enabled && analysis
+        ? selectBreakers(
+            [
+              ...analysis.breakers.internal,
+              ...analysis.breakers.major,
+            ],
+            currentPrice,
+            layers.breakers.hideWeak,
+            layers.breakers.hideInvalidated,
+            layers.breakers.maxItems
+          )
+        : [];
+    breakersPrimitiveRef.current?.setBreakers({
+      breakers,
+      htfBreakers,
+      bullishColor: layers.breakers.bullishColor,
+      bearishColor: layers.breakers.bearishColor,
     });
 
     const liqLevels =
@@ -494,11 +556,24 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     return [...analysis.fvgs].reverse();
   }, [analysis]);
 
+  const debugIfvgs = useMemo(() => {
+    if (!analysis) return [];
+    return [...analysis.ifvgs].reverse();
+  }, [analysis]);
+
   const debugObs = useMemo(() => {
     if (!analysis) return [];
     return [
       ...analysis.orderBlocks.internal,
       ...analysis.orderBlocks.major,
+    ].sort((a, b) => b.formedAt - a.formedAt);
+  }, [analysis]);
+
+  const debugBreakers = useMemo(() => {
+    if (!analysis) return [];
+    return [
+      ...analysis.breakers.internal,
+      ...analysis.breakers.major,
     ].sort((a, b) => b.formedAt - a.formedAt);
   }, [analysis]);
 
@@ -555,6 +630,34 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
             status: f.status,
             formedAt: f.formedAt,
             visibleFromTime: f.visibleFromTime,
+          });
+        }
+      }
+      if (layers.htf.showIfvg) {
+        for (const z of overlay.ifvgs) {
+          rows.push({
+            id: `${overlay.htf}:${z.id}`,
+            htf: overlay.htf,
+            layer: "IFVG",
+            polarity: z.direction,
+            rangeText: `${formatPrice(z.low, precision)} – ${formatPrice(z.high, precision)}`,
+            status: z.status,
+            formedAt: z.formedAt,
+            visibleFromTime: z.visibleFromTime,
+          });
+        }
+      }
+      if (layers.htf.showBreakers) {
+        for (const b of overlay.breakers) {
+          rows.push({
+            id: `${overlay.htf}:${b.id}`,
+            htf: overlay.htf,
+            layer: b.scope === "internal" ? "iBreaker" : "Breaker",
+            polarity: b.direction,
+            rangeText: `${formatPrice(b.low, precision)} – ${formatPrice(b.high, precision)}`,
+            status: b.status,
+            formedAt: b.formedAt,
+            visibleFromTime: b.visibleFromTime,
           });
         }
       }
@@ -730,12 +833,30 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
               </button>
               <button
                 type="button"
+                className={`tv-scale-btn ${debugTab === "ifvg" ? "is-active" : ""}`}
+                onClick={() => {
+                  setDebugTab("ifvg");
+                }}
+              >
+                IFVG ({debugIfvgs.length})
+              </button>
+              <button
+                type="button"
                 className={`tv-scale-btn ${debugTab === "ob" ? "is-active" : ""}`}
                 onClick={() => {
                   setDebugTab("ob");
                 }}
               >
                 OB ({debugObs.length})
+              </button>
+              <button
+                type="button"
+                className={`tv-scale-btn ${debugTab === "brk" ? "is-active" : ""}`}
+                onClick={() => {
+                  setDebugTab("brk");
+                }}
+              >
+                Brk ({debugBreakers.length})
               </button>
               <button
                 type="button"
@@ -914,6 +1035,69 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
                       <td>swept</td>
                       <td>{formatUtcShort(sw.levelFormedAt)}</td>
                       <td>{formatUtcShort(sw.time)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : debugTab === "ifvg" ? (
+              <table className="tv-replay-table">
+                <thead>
+                  <tr>
+                    <th>Dir</th>
+                    <th>Zone</th>
+                    <th>Status</th>
+                    <th>Source FVG</th>
+                    <th>Formed</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {debugIfvgs.map((z) => (
+                    <tr key={z.id}>
+                      <td className={`is-${z.direction}`}>
+                        {z.direction === "bullish" ? "bull" : "bear"}
+                      </td>
+                      <td>
+                        {formatPrice(z.low, precision)} –{" "}
+                        {formatPrice(z.high, precision)}
+                      </td>
+                      <td>
+                        {z.status === "tested"
+                          ? `tested (${String(z.testCount)})`
+                          : z.status}
+                      </td>
+                      <td title={z.sourceFvgId}>{z.sourceFvgId.slice(-10)}</td>
+                      <td>{formatUtcShort(z.formedAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : debugTab === "brk" ? (
+              <table className="tv-replay-table">
+                <thead>
+                  <tr>
+                    <th>Scope</th>
+                    <th>Dir</th>
+                    <th>Qual</th>
+                    <th>Status</th>
+                    <th>Source OB</th>
+                    <th>Formed</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {debugBreakers.map((b) => (
+                    <tr key={b.id}>
+                      <td>{b.scope === "internal" ? "int" : "maj"}</td>
+                      <td className={`is-${b.direction}`}>
+                        {b.direction === "bullish" ? "bull" : "bear"}
+                      </td>
+                      <td>{b.quality}</td>
+                      <td>
+                        {b.status === "tested"
+                          ? `tested (${String(b.testCount)})`
+                          : b.status}
+                      </td>
+                      <td title={b.sourceObId}>{b.sourceObId.slice(-10)}</td>
+                      <td>{formatUtcShort(b.formedAt)}</td>
                     </tr>
                   ))}
                 </tbody>

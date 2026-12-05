@@ -52,6 +52,13 @@ describe("useChartStore persistence and presets", () => {
         hideFilled: false,
         maxItems: 15,
       },
+      ifvg: {
+        enabled: false,
+        bullishColor: "#515151",
+        bearishColor: "#616161",
+        hideInvalidated: false,
+        maxItems: 14,
+      },
       ob: {
         enabled: false,
         bullishColor: "#707070",
@@ -60,6 +67,14 @@ describe("useChartStore persistence and presets", () => {
         requireFvg: false,
         hideWeak: true,
         maxItems: 12,
+      },
+      breakers: {
+        enabled: false,
+        bullishColor: "#717171",
+        bearishColor: "#818181",
+        hideWeak: true,
+        hideInvalidated: false,
+        maxItems: 13,
       },
       liquidity: {
         enabled: false,
@@ -96,6 +111,8 @@ describe("useChartStore persistence and presets", () => {
         showOb: false,
         showFvg: true,
         showLiquidity: false,
+        showIfvg: true,
+        showBreakers: false,
       },
     };
 
@@ -154,7 +171,9 @@ describe("useChartStore persistence and presets", () => {
         full.structure,
         full.bosChoch,
         full.fvg,
+        full.ifvg,
         full.ob,
+        full.breakers,
         full.liquidity,
         full.premiumDiscount,
         full.sr,

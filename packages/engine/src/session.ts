@@ -1,6 +1,8 @@
 import { computeAtr } from "./atr.js";
 import { detectStructureBreaks } from "./bosChoch.js";
+import { detectBreakers } from "./breaker.js";
 import { detectFvgs } from "./fvg.js";
+import { detectIfvgs } from "./ifvg.js";
 import { detectLiquidity } from "./liquidity.js";
 import { detectOrderBlocks } from "./ob.js";
 import { detectPremiumDiscount } from "./premiumDiscount.js";
@@ -10,9 +12,11 @@ import { detectSwingAt, detectSwings } from "./swings.js";
 import {
   DEFAULT_ENGINE_CONFIG,
   type AnalysisResult,
+  type BreakerBlock,
   type Candle,
   type EngineConfig,
   type FvgZone,
+  type IfvgZone,
   type LiquidityLevel,
   type LiquidityLevelSweep,
   type LiquiditySweepRecord,
@@ -69,8 +73,11 @@ export class IncrementalEngineSession {
   } = { breaks: [], sweeps: [] };
   private srZones: SrZone[] = [];
   private fvgs: FvgZone[] = [];
+  private ifvgs: IfvgZone[] = [];
   private internalObs: OrderBlock[] = [];
   private majorObs: OrderBlock[] = [];
+  private internalBreakers: BreakerBlock[] = [];
+  private majorBreakers: BreakerBlock[] = [];
   private liquidity: {
     readonly levels: readonly LiquidityLevel[];
     readonly sweeps: readonly LiquidityLevelSweep[];
@@ -128,6 +135,7 @@ export class IncrementalEngineSession {
       config
     );
     this.fvgs = detectFvgs(this.candles, this.atr, config);
+    this.ifvgs = detectIfvgs(this.candles, this.fvgs);
     this.internalObs = detectOrderBlocks(
       this.candles,
       this.internalBreaks.breaks,
@@ -139,6 +147,16 @@ export class IncrementalEngineSession {
       this.majorBreaks.breaks,
       this.fvgs,
       config
+    );
+    this.internalBreakers = detectBreakers(
+      this.candles,
+      this.internalObs,
+      this.internalBreaks.breaks
+    );
+    this.majorBreakers = detectBreakers(
+      this.candles,
+      this.majorObs,
+      this.majorBreaks.breaks
     );
     const liqSwings =
       config.liquidityScope === "internal"
@@ -212,6 +230,7 @@ export class IncrementalEngineSession {
       config.fvgMaxAgeCandles !== prev.fvgMaxAgeCandles;
     if (fvgChanged) {
       this.fvgs = detectFvgs(this.candles, this.atr, config);
+      this.ifvgs = detectIfvgs(this.candles, this.fvgs);
     }
 
     const obFlagsChanged =
@@ -226,6 +245,11 @@ export class IncrementalEngineSession {
         this.fvgs,
         config
       );
+      this.internalBreakers = detectBreakers(
+        this.candles,
+        this.internalObs,
+        this.internalBreaks.breaks
+      );
     }
 
     if (majorSwingChanged || obFlagsChanged || fvgImpactsOb) {
@@ -234,6 +258,11 @@ export class IncrementalEngineSession {
         this.majorBreaks.breaks,
         this.fvgs,
         config
+      );
+      this.majorBreakers = detectBreakers(
+        this.candles,
+        this.majorObs,
+        this.majorBreaks.breaks
       );
     }
 
@@ -348,6 +377,7 @@ export class IncrementalEngineSession {
       this.config
     );
     this.fvgs = detectFvgs(this.candles, this.atr, this.config);
+    this.ifvgs = detectIfvgs(this.candles, this.fvgs);
     this.internalObs = detectOrderBlocks(
       this.candles,
       this.internalBreaks.breaks,
@@ -359,6 +389,16 @@ export class IncrementalEngineSession {
       this.majorBreaks.breaks,
       this.fvgs,
       this.config
+    );
+    this.internalBreakers = detectBreakers(
+      this.candles,
+      this.internalObs,
+      this.internalBreaks.breaks
+    );
+    this.majorBreakers = detectBreakers(
+      this.candles,
+      this.majorObs,
+      this.majorBreaks.breaks
     );
     const liqSwings =
       this.config.liquidityScope === "internal"
@@ -400,9 +440,14 @@ export class IncrementalEngineSession {
       },
       srZones: this.srZones,
       fvgs: this.fvgs,
+      ifvgs: this.ifvgs,
       orderBlocks: {
         internal: this.internalObs,
         major: this.majorObs,
+      },
+      breakers: {
+        internal: this.internalBreakers,
+        major: this.majorBreakers,
       },
       liquidity: this.liquidity,
       premiumDiscount: this.premiumDiscount,
