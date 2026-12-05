@@ -1,6 +1,7 @@
 import {
   IncrementalEngineSession,
   analyze,
+  createIntlNyTimeResolver,
   filterClosedHtfCandles,
   projectHtfAnalysis,
   type AnalysisResult,
@@ -57,7 +58,8 @@ export type AnalysisWorkerResponse =
       readonly elapsedMs: number;
     };
 
-const session = new IncrementalEngineSession();
+const nyTimeResolver = createIntlNyTimeResolver();
+const session = new IncrementalEngineSession(undefined, nyTimeResolver);
 const htfAnalysisCache = new Map<
   Timeframe,
   {
@@ -109,7 +111,7 @@ function evaluateHtfSeries(
     if (cached && cached.cacheKey === cacheKey) {
       rawAnalysis = cached.rawAnalysis;
     } else {
-      rawAnalysis = analyze(closedHtf, config);
+      rawAnalysis = analyze(closedHtf, config, nyTimeResolver);
       htfAnalysisCache.set(item.htf, {
         cacheKey,
         rawAnalysis,

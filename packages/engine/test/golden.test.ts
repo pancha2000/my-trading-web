@@ -92,6 +92,14 @@ describe("BTCUSDT 15m 1000-candle golden snapshot & real-data causality", () => 
           .filter((b) => b.formedAt <= cutoff)
           .map((b) => b.id)
       );
+      expect(prefix.sessions.sweeps).toEqual(
+        full.sessions.sweeps.filter((s) => s.formedAt <= cutoff)
+      );
+      expect(prefix.sessions.levels.map((l) => l.id)).toEqual(
+        full.sessions.levels
+          .filter((l) => l.formedAt <= cutoff)
+          .map((l) => l.id)
+      );
     }
   });
 });

@@ -12,8 +12,9 @@ import {
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v11";
+const STORAGE_KEY = "trading-app:settings:v12";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v11",
   "trading-app:settings:v10",
   "trading-app:settings:v9",
   "trading-app:settings:v8",
@@ -117,6 +118,23 @@ export interface LayerSettings {
     showIfvg: boolean;
     showBreakers: boolean;
   };
+  sessions: {
+    enabled: boolean;
+    showAsia: boolean;
+    asiaColor: string;
+    showLondon: boolean;
+    londonColor: string;
+    showNewYork: boolean;
+    newYorkColor: string;
+    showLondonKz: boolean;
+    londonKzColor: string;
+    showNyAmKz: boolean;
+    nyAmKzColor: string;
+    showLondonCloseKz: boolean;
+    londonCloseKzColor: string;
+    showHighLow: boolean;
+    showSweeps: boolean;
+  };
 }
 
 export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
@@ -211,6 +229,23 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     showIfvg: true,
     showBreakers: true,
   },
+  sessions: {
+    enabled: true,
+    showAsia: true,
+    asiaColor: "#26a69a",
+    showLondon: true,
+    londonColor: "#2962ff",
+    showNewYork: true,
+    newYorkColor: "#ab47bc",
+    showLondonKz: true,
+    londonKzColor: "#42a5f5",
+    showNyAmKz: true,
+    nyAmKzColor: "#ffa726",
+    showLondonCloseKz: true,
+    londonCloseKzColor: "#ec407a",
+    showHighLow: true,
+    showSweeps: true,
+  },
 };
 
 interface PersistedSettings {
@@ -275,6 +310,7 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
   const pd = r.premiumDiscount;
   const sr = r.sr;
   const htf = r.htf;
+  const sess = r.sessions;
   return {
     swings: {
       enabled:
@@ -595,6 +631,68 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
           ? htf.showBreakers
           : DEFAULT_LAYER_SETTINGS.htf.showBreakers,
     },
+    sessions: {
+      enabled:
+        typeof sess?.enabled === "boolean"
+          ? sess.enabled
+          : DEFAULT_LAYER_SETTINGS.sessions.enabled,
+      showAsia:
+        typeof sess?.showAsia === "boolean"
+          ? sess.showAsia
+          : DEFAULT_LAYER_SETTINGS.sessions.showAsia,
+      asiaColor: pickColor(
+        sess?.asiaColor,
+        DEFAULT_LAYER_SETTINGS.sessions.asiaColor
+      ),
+      showLondon:
+        typeof sess?.showLondon === "boolean"
+          ? sess.showLondon
+          : DEFAULT_LAYER_SETTINGS.sessions.showLondon,
+      londonColor: pickColor(
+        sess?.londonColor,
+        DEFAULT_LAYER_SETTINGS.sessions.londonColor
+      ),
+      showNewYork:
+        typeof sess?.showNewYork === "boolean"
+          ? sess.showNewYork
+          : DEFAULT_LAYER_SETTINGS.sessions.showNewYork,
+      newYorkColor: pickColor(
+        sess?.newYorkColor,
+        DEFAULT_LAYER_SETTINGS.sessions.newYorkColor
+      ),
+      showLondonKz:
+        typeof sess?.showLondonKz === "boolean"
+          ? sess.showLondonKz
+          : DEFAULT_LAYER_SETTINGS.sessions.showLondonKz,
+      londonKzColor: pickColor(
+        sess?.londonKzColor,
+        DEFAULT_LAYER_SETTINGS.sessions.londonKzColor
+      ),
+      showNyAmKz:
+        typeof sess?.showNyAmKz === "boolean"
+          ? sess.showNyAmKz
+          : DEFAULT_LAYER_SETTINGS.sessions.showNyAmKz,
+      nyAmKzColor: pickColor(
+        sess?.nyAmKzColor,
+        DEFAULT_LAYER_SETTINGS.sessions.nyAmKzColor
+      ),
+      showLondonCloseKz:
+        typeof sess?.showLondonCloseKz === "boolean"
+          ? sess.showLondonCloseKz
+          : DEFAULT_LAYER_SETTINGS.sessions.showLondonCloseKz,
+      londonCloseKzColor: pickColor(
+        sess?.londonCloseKzColor,
+        DEFAULT_LAYER_SETTINGS.sessions.londonCloseKzColor
+      ),
+      showHighLow:
+        typeof sess?.showHighLow === "boolean"
+          ? sess.showHighLow
+          : DEFAULT_LAYER_SETTINGS.sessions.showHighLow,
+      showSweeps:
+        typeof sess?.showSweeps === "boolean"
+          ? sess.showSweeps
+          : DEFAULT_LAYER_SETTINGS.sessions.showSweeps,
+    },
   };
 }
 
@@ -664,6 +762,7 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     premiumDiscount: false,
     sr: false,
     htf: false,
+    sessions: false,
   },
   full: {
     swings: true,
@@ -677,6 +776,7 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     premiumDiscount: true,
     sr: true,
     htf: true,
+    sessions: true,
   },
   minimal: {
     swings: false,
@@ -690,6 +790,7 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     premiumDiscount: false,
     sr: false,
     htf: false,
+    sessions: false,
   },
 };
 
@@ -713,6 +814,7 @@ export function applyLayerPreset(
     },
     sr: { ...prev.sr, enabled: flags.sr },
     htf: { ...prev.htf, enabled: flags.htf },
+    sessions: { ...prev.sessions, enabled: flags.sessions },
   };
 }
 
@@ -730,7 +832,8 @@ export function detectLayerPreset(layers: LayerSettings): LayerPreset | null {
       layers.liquidity.enabled === flags.liquidity &&
       layers.premiumDiscount.enabled === flags.premiumDiscount &&
       layers.sr.enabled === flags.sr &&
-      layers.htf.enabled === flags.htf
+      layers.htf.enabled === flags.htf &&
+      layers.sessions.enabled === flags.sessions
     ) {
       return preset;
     }

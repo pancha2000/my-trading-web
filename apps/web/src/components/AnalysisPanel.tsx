@@ -25,6 +25,7 @@ type LayerId =
   | "liquidity"
   | "premiumDiscount"
   | "sr"
+  | "sessions"
   | "htf";
 
 const TREND_LABELS = {
@@ -52,6 +53,7 @@ export function AnalysisPanel() {
     liquidity: false,
     premiumDiscount: false,
     sr: false,
+    sessions: false,
     htf: false,
   });
 
@@ -127,6 +129,11 @@ export function AnalysisPanel() {
           l.kind === "EQH" ||
           l.kind === "EQL")
     ).length ?? 0;
+  const sessionsIntraday =
+    TIMEFRAME_SECONDS[timeframe] <= TIMEFRAME_SECONDS["4h"];
+  const activeSessionLevelCount =
+    analysisResult?.sessions.levels.filter((l) => l.status !== "consumed")
+      .length ?? 0;
 
   return (
     <aside className="tv-analysis-panel" aria-label="Analysis">
@@ -1454,6 +1461,259 @@ export function AnalysisPanel() {
                     updateLayers((prev) => ({
                       ...prev,
                       sr: { ...prev.sr, resistanceColor: color },
+                    }));
+                  }}
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {/* Sessions & Kill Zones Layer */}
+        <div className="tv-layer-item">
+          <div className="tv-layer-row">
+            <label className="tv-layer-toggle">
+              <input
+                type="checkbox"
+                checked={layers.sessions.enabled}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  updateLayers((prev) => ({
+                    ...prev,
+                    sessions: { ...prev.sessions, enabled: checked },
+                  }));
+                }}
+              />
+              <span>Sessions</span>
+            </label>
+            <span
+              className="tv-layer-count"
+              title={
+                sessionsIntraday
+                  ? "UTC sessions, DST NY kill zones & H/L levels"
+                  : "Hidden on 6h and above timeframes"
+              }
+            >
+              {!layers.sessions.enabled
+                ? "off"
+                : sessionsIntraday
+                  ? activeSessionLevelCount
+                  : "≤4h"}
+            </span>
+            <button
+              type="button"
+              className="tv-expander-btn"
+              aria-label="Sessions settings"
+              aria-expanded={expanded.sessions}
+              onClick={() => {
+                toggleExpand("sessions");
+              }}
+            >
+              {expanded.sessions ? "▴" : "▾"}
+            </button>
+          </div>
+
+          {expanded.sessions && (
+            <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>Asia (00–08 UTC)</span>
+                <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                  <input
+                    type="checkbox"
+                    checked={layers.sessions.showAsia}
+                    onChange={(e) => {
+                      const showAsia = e.target.checked;
+                      updateLayers((prev) => ({
+                        ...prev,
+                        sessions: { ...prev.sessions, showAsia },
+                      }));
+                    }}
+                  />
+                  <input
+                    type="color"
+                    className="tv-color-swatch"
+                    value={layers.sessions.asiaColor}
+                    onChange={(e) => {
+                      const asiaColor = e.target.value;
+                      updateLayers((prev) => ({
+                        ...prev,
+                        sessions: { ...prev.sessions, asiaColor },
+                      }));
+                    }}
+                  />
+                </div>
+              </label>
+
+              <label className="tv-setting-field">
+                <span>London (07–16 UTC)</span>
+                <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                  <input
+                    type="checkbox"
+                    checked={layers.sessions.showLondon}
+                    onChange={(e) => {
+                      const showLondon = e.target.checked;
+                      updateLayers((prev) => ({
+                        ...prev,
+                        sessions: { ...prev.sessions, showLondon },
+                      }));
+                    }}
+                  />
+                  <input
+                    type="color"
+                    className="tv-color-swatch"
+                    value={layers.sessions.londonColor}
+                    onChange={(e) => {
+                      const londonColor = e.target.value;
+                      updateLayers((prev) => ({
+                        ...prev,
+                        sessions: { ...prev.sessions, londonColor },
+                      }));
+                    }}
+                  />
+                </div>
+              </label>
+
+              <label className="tv-setting-field">
+                <span>New York (12–21 UTC)</span>
+                <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                  <input
+                    type="checkbox"
+                    checked={layers.sessions.showNewYork}
+                    onChange={(e) => {
+                      const showNewYork = e.target.checked;
+                      updateLayers((prev) => ({
+                        ...prev,
+                        sessions: { ...prev.sessions, showNewYork },
+                      }));
+                    }}
+                  />
+                  <input
+                    type="color"
+                    className="tv-color-swatch"
+                    value={layers.sessions.newYorkColor}
+                    onChange={(e) => {
+                      const newYorkColor = e.target.value;
+                      updateLayers((prev) => ({
+                        ...prev,
+                        sessions: { ...prev.sessions, newYorkColor },
+                      }));
+                    }}
+                  />
+                </div>
+              </label>
+
+              <label className="tv-setting-field">
+                <span>London KZ (02–05 NY)</span>
+                <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                  <input
+                    type="checkbox"
+                    checked={layers.sessions.showLondonKz}
+                    onChange={(e) => {
+                      const showLondonKz = e.target.checked;
+                      updateLayers((prev) => ({
+                        ...prev,
+                        sessions: { ...prev.sessions, showLondonKz },
+                      }));
+                    }}
+                  />
+                  <input
+                    type="color"
+                    className="tv-color-swatch"
+                    value={layers.sessions.londonKzColor}
+                    onChange={(e) => {
+                      const londonKzColor = e.target.value;
+                      updateLayers((prev) => ({
+                        ...prev,
+                        sessions: { ...prev.sessions, londonKzColor },
+                      }));
+                    }}
+                  />
+                </div>
+              </label>
+
+              <label className="tv-setting-field">
+                <span>NY AM KZ (07–10 NY)</span>
+                <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                  <input
+                    type="checkbox"
+                    checked={layers.sessions.showNyAmKz}
+                    onChange={(e) => {
+                      const showNyAmKz = e.target.checked;
+                      updateLayers((prev) => ({
+                        ...prev,
+                        sessions: { ...prev.sessions, showNyAmKz },
+                      }));
+                    }}
+                  />
+                  <input
+                    type="color"
+                    className="tv-color-swatch"
+                    value={layers.sessions.nyAmKzColor}
+                    onChange={(e) => {
+                      const nyAmKzColor = e.target.value;
+                      updateLayers((prev) => ({
+                        ...prev,
+                        sessions: { ...prev.sessions, nyAmKzColor },
+                      }));
+                    }}
+                  />
+                </div>
+              </label>
+
+              <label className="tv-setting-field">
+                <span>London Close (10–12 NY)</span>
+                <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                  <input
+                    type="checkbox"
+                    checked={layers.sessions.showLondonCloseKz}
+                    onChange={(e) => {
+                      const showLondonCloseKz = e.target.checked;
+                      updateLayers((prev) => ({
+                        ...prev,
+                        sessions: { ...prev.sessions, showLondonCloseKz },
+                      }));
+                    }}
+                  />
+                  <input
+                    type="color"
+                    className="tv-color-swatch"
+                    value={layers.sessions.londonCloseKzColor}
+                    onChange={(e) => {
+                      const londonCloseKzColor = e.target.value;
+                      updateLayers((prev) => ({
+                        ...prev,
+                        sessions: { ...prev.sessions, londonCloseKzColor },
+                      }));
+                    }}
+                  />
+                </div>
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Session High/Low</span>
+                <input
+                  type="checkbox"
+                  checked={layers.sessions.showHighLow}
+                  onChange={(e) => {
+                    const showHighLow = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      sessions: { ...prev.sessions, showHighLow },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Show sweeps</span>
+                <input
+                  type="checkbox"
+                  checked={layers.sessions.showSweeps}
+                  onChange={(e) => {
+                    const showSweeps = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      sessions: { ...prev.sessions, showSweeps },
                     }));
                   }}
                 />

@@ -114,6 +114,23 @@ describe("useChartStore persistence and presets", () => {
         showIfvg: true,
         showBreakers: false,
       },
+      sessions: {
+        enabled: false,
+        showAsia: false,
+        asiaColor: "#121212",
+        showLondon: true,
+        londonColor: "#232323",
+        showNewYork: false,
+        newYorkColor: "#343434",
+        showLondonKz: false,
+        londonKzColor: "#454545",
+        showNyAmKz: true,
+        nyAmKzColor: "#565656",
+        showLondonCloseKz: false,
+        londonCloseKzColor: "#676767",
+        showHighLow: false,
+        showSweeps: false,
+      },
     };
 
     savePersistedSettings(
@@ -178,6 +195,7 @@ describe("useChartStore persistence and presets", () => {
         full.premiumDiscount,
         full.sr,
         full.htf,
+        full.sessions,
       ].every((layer) => layer.enabled)
     ).toBe(true);
     expect(full.liquidity.showPdhPdl).toBe(false);

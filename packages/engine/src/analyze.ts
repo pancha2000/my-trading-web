@@ -6,6 +6,11 @@ import { detectIfvgs } from "./ifvg.js";
 import { detectLiquidity } from "./liquidity.js";
 import { detectOrderBlocks } from "./ob.js";
 import { detectPremiumDiscount } from "./premiumDiscount.js";
+import {
+  createIntlNyTimeResolver,
+  detectSessions,
+  type NyTimeResolver,
+} from "./sessions.js";
 import { detectSrZones } from "./sr.js";
 import { detectMarketStructure } from "./structure.js";
 import { detectSwings } from "./swings.js";
@@ -21,7 +26,8 @@ import {
  */
 export function analyze(
   candles: readonly Candle[],
-  config: EngineConfig = DEFAULT_ENGINE_CONFIG
+  config: EngineConfig = DEFAULT_ENGINE_CONFIG,
+  nyTimeResolver: NyTimeResolver = createIntlNyTimeResolver()
 ): AnalysisResult {
   const atr = computeAtr(candles, 14);
   const internalSwings = detectSwings(
@@ -57,6 +63,7 @@ export function analyze(
     config.liquidityScope === "internal" ? internalSwings : majorSwings;
   const liquidity = detectLiquidity(candles, liqSwings, atr, config);
   const premiumDiscount = detectPremiumDiscount(majorSwings);
+  const sessions = detectSessions(candles, nyTimeResolver);
   const lastCandle = candles[candles.length - 1];
 
   return {
@@ -90,6 +97,7 @@ export function analyze(
     },
     liquidity,
     premiumDiscount,
+    sessions,
     lastClosedTime: lastCandle ? lastCandle.time : null,
   };
 }

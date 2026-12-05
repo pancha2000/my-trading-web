@@ -283,6 +283,81 @@ describe("no look-ahead property", () => {
         );
       expect(prefix.premiumDiscount).toEqual(expectedPd);
 
+      // Sessions & kill zones invariance
+      expect(prefix.sessions.sweeps).toEqual(
+        full.sessions.sweeps.filter((s) => s.formedAt <= cutoff)
+      );
+      expect(
+        prefix.sessions.levels.map((l) => ({
+          id: l.id,
+          sessionKind: l.sessionKind,
+          side: l.side,
+          price: l.price,
+          startTime: l.startTime,
+          formedAt: l.formedAt,
+          status: l.status,
+        }))
+      ).toEqual(
+        full.sessions.levels
+          .filter((l) => l.formedAt <= cutoff)
+          .map((l) => ({
+            id: l.id,
+            sessionKind: l.sessionKind,
+            side: l.side,
+            price: l.price,
+            startTime: l.startTime,
+            formedAt: l.formedAt,
+            status:
+              l.consumedAt !== undefined && l.consumedAt <= cutoff
+                ? ("consumed" as const)
+                : l.sweptAt !== undefined && l.sweptAt <= cutoff
+                  ? ("swept" as const)
+                  : ("active" as const),
+          }))
+      );
+      expect(
+        prefix.sessions.bands.map((b) => ({
+          id: b.id,
+          kind: b.kind,
+          dayKey: b.dayKey,
+          startTime: b.startTime,
+          formedAt: b.formedAt,
+          closed: b.closed,
+        }))
+      ).toEqual(
+        full.sessions.bands
+          .filter((b) => b.formedAt <= cutoff)
+          .map((b) => ({
+            id: b.id,
+            kind: b.kind,
+            dayKey: b.dayKey,
+            startTime: b.startTime,
+            formedAt: b.formedAt,
+            closed: b.closedAt !== undefined && b.closedAt <= cutoff,
+          }))
+      );
+      expect(
+        prefix.sessions.killZones.map((kz) => ({
+          id: kz.id,
+          kind: kz.kind,
+          dayKey: kz.dayKey,
+          startTime: kz.startTime,
+          formedAt: kz.formedAt,
+          closed: kz.closed,
+        }))
+      ).toEqual(
+        full.sessions.killZones
+          .filter((kz) => kz.formedAt <= cutoff)
+          .map((kz) => ({
+            id: kz.id,
+            kind: kz.kind,
+            dayKey: kz.dayKey,
+            startTime: kz.startTime,
+            formedAt: kz.formedAt,
+            closed: kz.closedAt !== undefined && kz.closedAt <= cutoff,
+          }))
+      );
+
       // S/R zones invariance (immutable bounds + causal status as of cutoff)
       const expectedZones = full.srZones
         .filter((z) => z.formedAt <= cutoff)

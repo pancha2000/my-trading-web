@@ -52,6 +52,18 @@ export {
   detectPremiumDiscount,
   getActivePremiumDiscount,
 } from "./premiumDiscount.js";
+export {
+  KILL_ZONE_DEFS,
+  KILL_ZONE_LABELS,
+  SESSION_DEFS,
+  SESSION_LABELS,
+  createIntlNyTimeResolver,
+  detectSessions,
+  selectSessionLevels,
+  selectSessionSweeps,
+  type NyLocalTime,
+  type NyTimeResolver,
+} from "./sessions.js";
 export { detectSrZones, selectTopSrZones } from "./sr.js";
 export { analyze } from "./analyze.js";
 export { IncrementalEngineSession } from "./session.js";

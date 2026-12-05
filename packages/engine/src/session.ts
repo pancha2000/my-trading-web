@@ -6,6 +6,11 @@ import { detectIfvgs } from "./ifvg.js";
 import { detectLiquidity } from "./liquidity.js";
 import { detectOrderBlocks } from "./ob.js";
 import { detectPremiumDiscount } from "./premiumDiscount.js";
+import {
+  createIntlNyTimeResolver,
+  detectSessions,
+  type NyTimeResolver,
+} from "./sessions.js";
 import { detectSrZones } from "./sr.js";
 import { detectMarketStructure } from "./structure.js";
 import { detectSwingAt, detectSwings } from "./swings.js";
@@ -22,6 +27,7 @@ import {
   type LiquiditySweepRecord,
   type OrderBlock,
   type PremiumDiscountRange,
+  type SessionsResult,
   type SrZone,
   type StructureBreak,
   type StructureLabel,
@@ -48,6 +54,7 @@ function candleTrueRange(curr: Candle, prev: Candle | undefined): number {
  */
 export class IncrementalEngineSession {
   private readonly maxCandles: number;
+  private readonly nyTimeResolver: NyTimeResolver;
   private candles: Candle[] = [];
   private config: EngineConfig = DEFAULT_ENGINE_CONFIG;
   private hasState = false;
@@ -83,9 +90,19 @@ export class IncrementalEngineSession {
     readonly sweeps: readonly LiquidityLevelSweep[];
   } = { levels: [], sweeps: [] };
   private premiumDiscount: PremiumDiscountRange[] = [];
+  private sessions: SessionsResult = {
+    bands: [],
+    killZones: [],
+    levels: [],
+    sweeps: [],
+  };
 
-  constructor(maxCandles = DEFAULT_MAX_CANDLES) {
+  constructor(
+    maxCandles = DEFAULT_MAX_CANDLES,
+    nyTimeResolver: NyTimeResolver = createIntlNyTimeResolver()
+  ) {
     this.maxCandles = Math.max(1, Math.floor(maxCandles));
+    this.nyTimeResolver = nyTimeResolver;
   }
 
   /**
@@ -164,6 +181,7 @@ export class IncrementalEngineSession {
         : this.majorSwings;
     this.liquidity = detectLiquidity(this.candles, liqSwings, this.atr, config);
     this.premiumDiscount = detectPremiumDiscount(this.majorSwings);
+    this.sessions = detectSessions(this.candles, this.nyTimeResolver);
     this.hasState = true;
 
     return this.buildResult();
@@ -410,6 +428,7 @@ export class IncrementalEngineSession {
       this.atr,
       this.config
     );
+    this.sessions = detectSessions(this.candles, this.nyTimeResolver);
 
     return this.buildResult();
   }
@@ -451,6 +470,7 @@ export class IncrementalEngineSession {
       },
       liquidity: this.liquidity,
       premiumDiscount: this.premiumDiscount,
+      sessions: this.sessions,
       lastClosedTime: lastCandle ? lastCandle.time : null,
     };
   }

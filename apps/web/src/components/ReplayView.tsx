@@ -15,6 +15,8 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import {
+  KILL_ZONE_LABELS,
+  SESSION_LABELS,
   TIMEFRAMES,
   analyze,
   filterClosedHtfCandles,
@@ -47,6 +49,10 @@ import { LiquidityPrimitive } from "../chart/liquidityPrimitive.js";
 import { buildChartMarkers } from "../chart/markers.js";
 import { OrderBlocksPrimitive } from "../chart/orderBlocksPrimitive.js";
 import { PremiumDiscountPrimitive } from "../chart/premiumDiscountPrimitive.js";
+import {
+  SessionsPrimitive,
+  buildSessionsRenderConfig,
+} from "../chart/sessionsPrimitive.js";
 import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
 import { StructureBreaksPrimitive } from "../chart/structureBreaksPrimitive.js";
 import { fetchKlines } from "../lib/api.js";
@@ -118,7 +124,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const [scopeFilter, setScopeFilter] =
     useState<StructureBreakScopeSetting>("both");
   const [debugTab, setDebugTab] = useState<
-    "breaks" | "fvg" | "ifvg" | "ob" | "brk" | "liq" | "pd" | "htf"
+    "breaks" | "fvg" | "ifvg" | "ob" | "brk" | "liq" | "pd" | "sess" | "htf"
   >("breaks");
   const htfRawCacheRef = useRef<Map<string, AnalysisResult>>(new Map());
 
@@ -134,6 +140,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const breakersPrimitiveRef = useRef<BreakersPrimitive | null>(null);
   const liqPrimitiveRef = useRef<LiquidityPrimitive | null>(null);
   const pdPrimitiveRef = useRef<PremiumDiscountPrimitive | null>(null);
+  const sessionsPrimitiveRef = useRef<SessionsPrimitive | null>(null);
   const bosPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
 
   useEffect(() => {
@@ -201,7 +208,9 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     const breakersPrimitive = new BreakersPrimitive();
     const liqPrimitive = new LiquidityPrimitive();
     const pdPrimitive = new PremiumDiscountPrimitive();
+    const sessionsPrimitive = new SessionsPrimitive();
     const bosPrimitive = new StructureBreaksPrimitive();
+    candleSeries.attachPrimitive(sessionsPrimitive);
     candleSeries.attachPrimitive(pdPrimitive);
     candleSeries.attachPrimitive(srPrimitive);
     candleSeries.attachPrimitive(fvgPrimitive);
@@ -222,6 +231,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     breakersPrimitiveRef.current = breakersPrimitive;
     liqPrimitiveRef.current = liqPrimitive;
     pdPrimitiveRef.current = pdPrimitive;
+    sessionsPrimitiveRef.current = sessionsPrimitive;
     bosPrimitiveRef.current = bosPrimitive;
     markersPluginRef.current = markersPlugin;
 
@@ -238,6 +248,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     return () => {
       ro.disconnect();
       markersPlugin.detach();
+      candleSeries.detachPrimitive(sessionsPrimitive);
       candleSeries.detachPrimitive(pdPrimitive);
       candleSeries.detachPrimitive(srPrimitive);
       candleSeries.detachPrimitive(fvgPrimitive);
@@ -538,7 +549,10 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       premiumColor: layers.premiumDiscount.premiumColor,
       discountColor: layers.premiumDiscount.discountColor,
     });
-  }, [visibleCandles, analysis, htfOverlays, layers, scopeFilter]);
+    sessionsPrimitiveRef.current?.setSessions(
+      buildSessionsRenderConfig(analysis, timeframe, layers.sessions, currentPrice)
+    );
+  }, [visibleCandles, analysis, htfOverlays, layers, scopeFilter, timeframe]);
 
   const debugEvents = useMemo(() => {
     if (!analysis) return [];
@@ -591,6 +605,61 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     if (!analysis) return [];
     return [...analysis.premiumDiscount].reverse();
   }, [analysis]);
+
+  const debugSessionEvents = useMemo(() => {
+    if (!analysis) return [];
+    interface SessionDebugRow {
+      readonly id: string;
+      readonly event: string;
+      readonly category: "sweep" | "level" | "session" | "killzone";
+      readonly detail: string;
+      readonly status: string;
+      readonly time: number;
+    }
+    const rows: SessionDebugRow[] = [];
+    for (const sw of analysis.sessions.sweeps) {
+      rows.push({
+        id: sw.id,
+        event: `${SESSION_LABELS[sw.sessionKind]} ${sw.side} swept`,
+        category: "sweep",
+        detail: formatPrice(sw.price, precision),
+        status: "swept",
+        time: sw.formedAt,
+      });
+    }
+    for (const lvl of analysis.sessions.levels) {
+      rows.push({
+        id: lvl.id,
+        event: `${SESSION_LABELS[lvl.sessionKind]} ${lvl.side === "high" ? "High" : "Low"}`,
+        category: "level",
+        detail: formatPrice(lvl.price, precision),
+        status: lvl.status,
+        time: lvl.formedAt,
+      });
+    }
+    for (const band of analysis.sessions.bands) {
+      rows.push({
+        id: band.id,
+        event: `${SESSION_LABELS[band.kind]} Session`,
+        category: "session",
+        detail: `${formatPrice(band.low, precision)} – ${formatPrice(band.high, precision)}`,
+        status: band.closed ? "closed" : "open",
+        time: band.formedAt,
+      });
+    }
+    for (const kz of analysis.sessions.killZones) {
+      rows.push({
+        id: kz.id,
+        event: KILL_ZONE_LABELS[kz.kind],
+        category: "killzone",
+        detail: formatUtcShort(kz.endTime),
+        status: kz.closed ? "closed" : "open",
+        time: kz.formedAt,
+      });
+    }
+    rows.sort((a, b) => b.time - a.time);
+    return rows;
+  }, [analysis, precision]);
 
   const debugHtfItems = useMemo(() => {
     interface HtfDebugRow {
@@ -878,6 +947,15 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
               </button>
               <button
                 type="button"
+                className={`tv-scale-btn ${debugTab === "sess" ? "is-active" : ""}`}
+                onClick={() => {
+                  setDebugTab("sess");
+                }}
+              >
+                Sess ({debugSessionEvents.length})
+              </button>
+              <button
+                type="button"
                 className={`tv-scale-btn ${debugTab === "htf" ? "is-active" : ""}`}
                 onClick={() => {
                   setDebugTab("htf");
@@ -1127,6 +1205,29 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
                       </td>
                       <td>{pd.legDirection}</td>
                       <td>{formatUtcShort(pd.formedAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : debugTab === "sess" ? (
+              <table className="tv-replay-table">
+                <thead>
+                  <tr>
+                    <th>Event</th>
+                    <th>Kind</th>
+                    <th>Price / Range</th>
+                    <th>Status</th>
+                    <th>Formed</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {debugSessionEvents.map((ev) => (
+                    <tr key={ev.id}>
+                      <td>{ev.event}</td>
+                      <td>{ev.category}</td>
+                      <td>{ev.detail}</td>
+                      <td>{ev.status}</td>
+                      <td>{formatUtcShort(ev.time)}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -255,6 +255,71 @@ export interface LiquiditySweepRecord {
   readonly formedAt: number;
 }
 
+export type SessionKind = "asia" | "london" | "newYork";
+export type KillZoneKind = "londonKz" | "nyAmKz" | "londonCloseKz";
+
+export interface SessionBand {
+  readonly id: string;
+  readonly kind: SessionKind;
+  /** UTC calendar date YYYYMMDD */
+  readonly dayKey: number;
+  readonly startTime: number;
+  readonly endTime: number;
+  readonly windowStartUtc: number;
+  readonly windowEndUtc: number;
+  readonly high: number;
+  readonly low: number;
+  readonly formedAt: number;
+  readonly closed: boolean;
+  readonly closedAt?: number;
+}
+
+export interface KillZoneBand {
+  readonly id: string;
+  readonly kind: KillZoneKind;
+  /** America/New_York calendar date YYYYMMDD */
+  readonly dayKey: number;
+  readonly startTime: number;
+  readonly endTime: number;
+  readonly formedAt: number;
+  readonly closed: boolean;
+  readonly closedAt?: number;
+}
+
+export type SessionLevelStatus = "active" | "swept" | "consumed";
+
+export interface SessionLevel {
+  readonly id: string;
+  readonly sessionKind: SessionKind;
+  readonly dayKey: number;
+  readonly side: "high" | "low";
+  readonly price: number;
+  readonly startTime: number;
+  readonly formedAt: number;
+  readonly status: SessionLevelStatus;
+  readonly sweptAt?: number;
+  readonly consumedAt?: number;
+}
+
+export interface SessionSweep {
+  readonly id: string;
+  readonly levelId: string;
+  readonly sessionKind: SessionKind;
+  readonly side: "high" | "low";
+  readonly price: number;
+  readonly levelStartTime: number;
+  readonly levelFormedAt: number;
+  readonly time: number;
+  readonly formedAt: number;
+}
+
+export interface SessionsResult {
+  readonly bands: readonly SessionBand[];
+  readonly killZones: readonly KillZoneBand[];
+  readonly levels: readonly SessionLevel[];
+  readonly sweeps: readonly SessionSweep[];
+}
+
 export interface AnalysisResult {
   readonly atr: readonly number[];
   readonly swings: {
@@ -289,5 +354,6 @@ export interface AnalysisResult {
     readonly sweeps: readonly LiquidityLevelSweep[];
   };
   readonly premiumDiscount: readonly PremiumDiscountRange[];
+  readonly sessions: SessionsResult;
   readonly lastClosedTime: number | null;
 }

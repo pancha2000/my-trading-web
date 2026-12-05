@@ -49,6 +49,10 @@ import {
 } from "../chart/navigation.js";
 import { OrderBlocksPrimitive } from "../chart/orderBlocksPrimitive.js";
 import { PremiumDiscountPrimitive } from "../chart/premiumDiscountPrimitive.js";
+import {
+  SessionsPrimitive,
+  buildSessionsRenderConfig,
+} from "../chart/sessionsPrimitive.js";
 import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
 import { StructureBreaksPrimitive } from "../chart/structureBreaksPrimitive.js";
 import { AnalysisWorkerClient } from "../lib/analysisClient.js";
@@ -158,6 +162,7 @@ export function ChartCanvas() {
   const breakersPrimitiveRef = useRef<BreakersPrimitive | null>(null);
   const liqPrimitiveRef = useRef<LiquidityPrimitive | null>(null);
   const pdPrimitiveRef = useRef<PremiumDiscountPrimitive | null>(null);
+  const sessionsPrimitiveRef = useRef<SessionsPrimitive | null>(null);
   const bosChochPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
   const workerClientRef = useRef<AnalysisWorkerClient | null>(null);
 
@@ -435,7 +440,9 @@ export function ChartCanvas() {
     const breakersPrimitive = new BreakersPrimitive();
     const liqPrimitive = new LiquidityPrimitive();
     const pdPrimitive = new PremiumDiscountPrimitive();
+    const sessionsPrimitive = new SessionsPrimitive();
     const bosChochPrimitive = new StructureBreaksPrimitive();
+    candleSeries.attachPrimitive(sessionsPrimitive);
     candleSeries.attachPrimitive(pdPrimitive);
     candleSeries.attachPrimitive(srPrimitive);
     candleSeries.attachPrimitive(fvgPrimitive);
@@ -456,6 +463,7 @@ export function ChartCanvas() {
     breakersPrimitiveRef.current = breakersPrimitive;
     liqPrimitiveRef.current = liqPrimitive;
     pdPrimitiveRef.current = pdPrimitive;
+    sessionsPrimitiveRef.current = sessionsPrimitive;
     bosChochPrimitiveRef.current = bosChochPrimitive;
     markersPluginRef.current = markersPlugin;
 
@@ -639,6 +647,7 @@ export function ChartCanvas() {
       socketRef.current?.dispose();
       socketRef.current = null;
       markersPlugin.detach();
+      candleSeries.detachPrimitive(sessionsPrimitive);
       candleSeries.detachPrimitive(pdPrimitive);
       candleSeries.detachPrimitive(srPrimitive);
       candleSeries.detachPrimitive(fvgPrimitive);
@@ -658,6 +667,7 @@ export function ChartCanvas() {
       breakersPrimitiveRef.current = null;
       liqPrimitiveRef.current = null;
       pdPrimitiveRef.current = null;
+      sessionsPrimitiveRef.current = null;
       bosChochPrimitiveRef.current = null;
       markersPluginRef.current = null;
     };
@@ -946,7 +956,16 @@ export function ChartCanvas() {
       premiumColor: layers.premiumDiscount.premiumColor,
       discountColor: layers.premiumDiscount.discountColor,
     });
-  }, [analysisResult, htfOverlays, layers]);
+
+    sessionsPrimitiveRef.current?.setSessions(
+      buildSessionsRenderConfig(
+        analysisResult,
+        timeframe,
+        layers.sessions,
+        currentPrice
+      )
+    );
+  }, [analysisResult, htfOverlays, layers, timeframe]);
 
   useEffect(() => {
     generationRef.current += 1;
