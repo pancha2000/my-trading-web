@@ -725,6 +725,8 @@ export function ChartCanvas() {
     engineConfig.displacementOnlyWithFvg,
     engineConfig.setupEntryMode,
     engineConfig.setupMinRr,
+    engineConfig.setupSlAtrBuffer,
+    engineConfig.setupDcaEnabled,
     htfOverlayOptions.hideFilledFvgs,
     htfOverlayOptions.hideWeakObs,
     htfOverlayOptions.showPdhPdl,

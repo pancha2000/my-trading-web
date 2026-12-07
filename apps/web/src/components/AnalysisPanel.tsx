@@ -2236,6 +2236,42 @@ export function AnalysisPanel() {
               </label>
 
               <label className="tv-setting-field">
+                <span>SL buffer (ATR)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={0.1}
+                  value={layers.tradeSetup.slAtrBuffer}
+                  onChange={(e) => {
+                    const val = Math.max(
+                      0,
+                      Math.min(1, Number(e.target.value) || 0)
+                    );
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, slAtrBuffer: val },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>DCA (max 2 × 0.5x)</span>
+                <input
+                  type="checkbox"
+                  checked={layers.tradeSetup.dcaEnabled}
+                  onChange={(e) => {
+                    const dcaEnabled = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, dcaEnabled },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
                 <span>Max setups</span>
                 <input
                   type="number"

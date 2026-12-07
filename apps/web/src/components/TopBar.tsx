@@ -8,9 +8,10 @@ function formatTimeframeLabel(tf: Timeframe): string {
 
 export interface TopBarProps {
   readonly onOpenReplay?: () => void;
+  readonly onOpenBacktest?: () => void;
 }
 
-export function TopBar({ onOpenReplay }: TopBarProps) {
+export function TopBar({ onOpenReplay, onOpenBacktest }: TopBarProps) {
   const symbol = useChartStore((s) => s.symbol);
   const timeframe = useChartStore((s) => s.timeframe);
   const logScale = useChartStore((s) => s.logScale);
@@ -184,6 +185,19 @@ export function TopBar({ onOpenReplay }: TopBarProps) {
       <div className="tv-topbar-spacer" />
 
       <div className="tv-scale-controls">
+        {onOpenBacktest && (
+          <a
+            href="/dev/backtest"
+            className="tv-scale-btn tv-replay-link"
+            onClick={(e) => {
+              e.preventDefault();
+              onOpenBacktest();
+            }}
+            title="Open strategy backtest & parameter sweep"
+          >
+            Backtest
+          </a>
+        )}
         {onOpenReplay && (
           <a
             href="/dev/replay"

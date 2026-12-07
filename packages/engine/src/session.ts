@@ -349,7 +349,10 @@ export class IncrementalEngineSession {
 
     const setupFlagsChanged =
       config.setupEntryMode !== prev.setupEntryMode ||
-      config.setupMinRr !== prev.setupMinRr;
+      config.setupMinRr !== prev.setupMinRr ||
+      config.setupSlAtrBuffer !== prev.setupSlAtrBuffer ||
+      config.setupRequireKillZone !== prev.setupRequireKillZone ||
+      config.setupDcaEnabled !== prev.setupDcaEnabled;
     if (
       internalSwingChanged ||
       majorSwingChanged ||
@@ -590,6 +593,10 @@ function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
     a.liquidityAtrTolerance === b.liquidityAtrTolerance &&
     a.displacementOnlyWithFvg === b.displacementOnlyWithFvg &&
     a.setupEntryMode === b.setupEntryMode &&
-    a.setupMinRr === b.setupMinRr
+    a.setupMinRr === b.setupMinRr &&
+    a.setupSlAtrBuffer === b.setupSlAtrBuffer &&
+    a.setupRequireHtf === b.setupRequireHtf &&
+    a.setupRequireKillZone === b.setupRequireKillZone &&
+    a.setupDcaEnabled === b.setupDcaEnabled
   );
 }

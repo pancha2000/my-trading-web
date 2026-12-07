@@ -2,7 +2,16 @@ import express, { type Request, type Response, type NextFunction } from "express
 import helmet from "helmet";
 import compression from "compression";
 import rateLimit from "express-rate-limit";
-import { isTimeframe, type Candle } from "@trading-app/engine";
+import {
+  DEFAULT_HTF_MAPPING,
+  TIMEFRAME_SECONDS,
+  isTimeframe,
+  runBacktestSuite,
+  type BacktestSuiteOptions,
+  type Candle,
+  type Timeframe,
+  type TradeEntryMode,
+} from "@trading-app/engine";
 import {
   BINANCE_FAPI_BASE,
   EXCHANGE_INFO_TTL_MS,
@@ -73,6 +82,7 @@ export function createApp(options: ServerOptions = {}) {
   app.disable("x-powered-by");
   app.use(helmet());
   app.use(compression());
+  app.use(express.json({ limit: "256kb" }));
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
@@ -86,7 +96,7 @@ export function createApp(options: ServerOptions = {}) {
     }
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
-    res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type");
     if (req.method === "OPTIONS") {
       res.status(204).end();
@@ -258,6 +268,231 @@ export function createApp(options: ServerOptions = {}) {
           : 502;
       res.status(statusCode).json({
         error: err instanceof Error ? err.message : "Failed to load klines",
+      });
+    }
+  });
+
+  async function fetchCachedKlinesBatch(
+    symbol: string,
+    interval: Timeframe,
+    limit: number,
+    endTimeMs?: number
+  ): Promise<Candle[]> {
+    const cacheKey = `${symbol}:${interval}:${String(limit)}:${endTimeMs !== undefined ? String(endTimeMs) : "latest"}`;
+    const cached = klinesCache.get(cacheKey);
+    if (cached) return cached;
+
+    let pending = inFlightKlines.get(cacheKey);
+    if (!pending) {
+      pending = (async () => {
+        const params = new URLSearchParams({
+          symbol,
+          interval,
+          limit: String(limit),
+        });
+        if (endTimeMs !== undefined) {
+          params.set("endTime", String(endTimeMs));
+        }
+        const resp = await fetcher(
+          `${BINANCE_FAPI_BASE}/fapi/v1/klines?${params.toString()}`
+        );
+        if (!resp.ok) {
+          const err = new Error(
+            `Upstream klines failed: ${String(resp.status)}`
+          );
+          (err as Error & { statusCode?: number }).statusCode =
+            resp.status === 429 || resp.status === 418 ? 429 : 502;
+          throw err;
+        }
+        const raw = await resp.json();
+        const candles = parseKlines(raw);
+        const ttlMs = computeKlineCacheTtlMs(interval, endTimeMs, now());
+        klinesCache.set(cacheKey, candles, ttlMs);
+        return candles;
+      })().finally(() => {
+        inFlightKlines.delete(cacheKey);
+      });
+      inFlightKlines.set(cacheKey, pending);
+    }
+    return pending;
+  }
+
+  async function fetchPaginatedKlines(
+    symbol: string,
+    interval: Timeframe,
+    targetCount: number,
+    startTimeMs?: number,
+    endTimeMs?: number
+  ): Promise<Candle[]> {
+    const maxPages = 20;
+    const byTime = new Map<number, Candle>();
+    let cursorEndMs = endTimeMs;
+
+    for (let page = 0; page < maxPages; page++) {
+      const batch = await fetchCachedKlinesBatch(
+        symbol,
+        interval,
+        1500,
+        cursorEndMs
+      );
+      if (batch.length === 0) break;
+
+      for (const c of batch) {
+        const ms = c.time * 1000;
+        if (startTimeMs !== undefined && ms < startTimeMs) continue;
+        if (endTimeMs !== undefined && ms > endTimeMs) continue;
+        byTime.set(c.time, c);
+      }
+
+      const earliest = batch[0];
+      if (!earliest) break;
+      const earliestMs = earliest.time * 1000;
+      if (startTimeMs !== undefined && earliestMs <= startTimeMs) break;
+      if (startTimeMs === undefined && byTime.size >= targetCount) break;
+      if (batch.length < 1500) break;
+
+      cursorEndMs = earliestMs - 1;
+    }
+
+    const sorted = [...byTime.values()].sort((a, b) => a.time - b.time);
+    // Exclude still-forming candle at the latest open
+    const nowSec = Math.floor(now() / 1000);
+    const stepSec = TIMEFRAME_SECONDS[interval];
+    const closedOnly = sorted.filter((c) => c.time + stepSec <= nowSec);
+    if (startTimeMs === undefined && closedOnly.length > targetCount) {
+      return closedOnly.slice(closedOnly.length - targetCount);
+    }
+    return closedOnly;
+  }
+
+  app.post("/api/backtest", async (req, res) => {
+    const body = (typeof req.body === "object" && req.body !== null
+      ? req.body
+      : {}) as Record<string, unknown>;
+
+    const rawSymbol =
+      typeof body["symbol"] === "string"
+        ? body["symbol"].trim().toUpperCase()
+        : "BTCUSDT";
+    const rawInterval =
+      typeof body["interval"] === "string" ? body["interval"].trim() : "15m";
+
+    if (!SYMBOL_RE.test(rawSymbol)) {
+      res.status(400).json({ error: "Invalid symbol" });
+      return;
+    }
+    if (!isTimeframe(rawInterval)) {
+      res.status(400).json({ error: "Invalid interval" });
+      return;
+    }
+
+    const parseOptionalMs = (val: unknown): number | undefined => {
+      if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+        return Math.floor(val);
+      }
+      if (typeof val === "string" && val.trim().length > 0) {
+        const parsed = Date.parse(val);
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
+      }
+      return undefined;
+    };
+
+    const startTimeMs = parseOptionalMs(body["startDate"]);
+    const endTimeMs = parseOptionalMs(body["endDate"]);
+    if (
+      startTimeMs !== undefined &&
+      endTimeMs !== undefined &&
+      startTimeMs >= endTimeMs
+    ) {
+      res.status(400).json({ error: "startDate must be earlier than endDate" });
+      return;
+    }
+
+    const rawLimit =
+      typeof body["candleLimit"] === "number" &&
+      Number.isFinite(body["candleLimit"])
+        ? Math.floor(body["candleLimit"])
+        : 10_000;
+    const candleLimit = Math.max(200, Math.min(25_000, rawLimit));
+
+    const parseNumberList = (val: unknown): number[] | undefined => {
+      if (!Array.isArray(val)) return undefined;
+      const out = val.filter(
+        (n): n is number => typeof n === "number" && Number.isFinite(n)
+      );
+      return out.length > 0 ? out : undefined;
+    };
+    const parseBoolList = (val: unknown): boolean[] | undefined => {
+      if (!Array.isArray(val)) return undefined;
+      const out = val.filter((b): b is boolean => typeof b === "boolean");
+      return out.length > 0 ? out : undefined;
+    };
+    const parseEntryModes = (val: unknown): TradeEntryMode[] | undefined => {
+      if (!Array.isArray(val)) return undefined;
+      const out = val.filter(
+        (m): m is TradeEntryMode => m === "midpoint" || m === "nearEdge"
+      );
+      return out.length > 0 ? out : undefined;
+    };
+
+    try {
+      const candles = await fetchPaginatedKlines(
+        rawSymbol,
+        rawInterval,
+        candleLimit,
+        startTimeMs,
+        endTimeMs
+      );
+
+      if (candles.length < 50) {
+        res.status(400).json({
+          error: `Insufficient historical candles returned (${String(candles.length)})`,
+        });
+        return;
+      }
+
+      const htfList = DEFAULT_HTF_MAPPING[rawInterval];
+      const htfSeries = [];
+      const firstCandleMs = (candles[0]?.time ?? 0) * 1000;
+      const lastCandleMs = (candles[candles.length - 1]?.time ?? 0) * 1000;
+      for (const htf of htfList) {
+        const warmupMs = TIMEFRAME_SECONDS[htf] * 100 * 1000;
+        const htfCandles = await fetchPaginatedKlines(
+          rawSymbol,
+          htf,
+          3000,
+          Math.max(0, firstCandleMs - warmupMs),
+          lastCandleMs + TIMEFRAME_SECONDS[rawInterval] * 1000
+        );
+        htfSeries.push({ htf, candles: htfCandles });
+      }
+
+      const suiteOpts: BacktestSuiteOptions = {
+        htfSeries,
+        minRrValues: parseNumberList(body["minRrValues"]),
+        entryModes: parseEntryModes(body["entryModes"]),
+        slAtrBuffers: parseNumberList(body["slAtrBuffers"]),
+        requireHtfOptions: parseBoolList(body["requireHtfOptions"]),
+        requireKillZoneOptions: parseBoolList(body["requireKillZoneOptions"]),
+        dcaOptions: parseBoolList(body["dcaOptions"]),
+        runWalkForward: body["runWalkForward"] !== false,
+      };
+
+      const result = runBacktestSuite(candles, suiteOpts);
+      res.json({
+        symbol: rawSymbol,
+        interval: rawInterval,
+        ...result,
+      });
+    } catch (err) {
+      const statusCode =
+        err instanceof Error &&
+        "statusCode" in err &&
+        typeof err.statusCode === "number"
+          ? err.statusCode
+          : 502;
+      res.status(statusCode).json({
+        error: err instanceof Error ? err.message : "Backtest execution failed",
       });
     }
   });

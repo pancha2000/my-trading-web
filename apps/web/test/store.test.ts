@@ -148,6 +148,8 @@ describe("useChartStore persistence and presets", () => {
         enabled: false,
         entryMode: "nearEdge",
         minRr: 2.5,
+        slAtrBuffer: 0.2,
+        dcaEnabled: true,
         maxItems: 8,
         entryColor: "#555555",
         slColor: "#666666",

@@ -21,16 +21,24 @@ async function invokeApp(
   app: ReturnType<typeof createApp>,
   method: string,
   url: string,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
+  jsonBody?: unknown
 ): Promise<TestResponse> {
   return new Promise((resolve) => {
     const socket = new Socket();
     const req = new IncomingMessage(socket);
     req.method = method;
     req.url = url;
-    req.headers = Object.fromEntries(
+    const normalizedHeaders = Object.fromEntries(
       Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])
     );
+    let bodyBuf: Buffer | null = null;
+    if (jsonBody !== undefined) {
+      bodyBuf = Buffer.from(JSON.stringify(jsonBody), "utf8");
+      normalizedHeaders["content-type"] = "application/json";
+      normalizedHeaders["content-length"] = String(bodyBuf.byteLength);
+    }
+    req.headers = normalizedHeaders;
 
     const res = new ServerResponse(req);
     const chunks: Buffer[] = [];
@@ -82,7 +90,10 @@ async function invokeApp(
     }) as typeof res.end;
 
     app(req, res);
-    req.emit("end");
+    if (bodyBuf) {
+      req.push(bodyBuf);
+    }
+    req.push(null);
   });
 }
 
@@ -185,5 +196,84 @@ describe("server routes", () => {
     expect(allowed.headers["access-control-allow-origin"]).toBe(
       "http://127.0.0.1:5173"
     );
+  });
+
+  it("runs POST /api/backtest over paginated klines and returns sweep + walk-forward", async () => {
+    const makeBatch = (startMs: number, stepSec: number, count: number) =>
+      Array.from({ length: count }, (_, i) => {
+        const openTime = startMs + i * stepSec * 1000;
+        const base = 30000 + Math.sin(i / 6) * 200;
+        return [
+          openTime,
+          String(base),
+          String(base + 50),
+          String(base - 50),
+          String(base + 10),
+          "100",
+          openTime + stepSec * 1000 - 1,
+        ];
+      });
+
+    const latestSec = 1_705_000_000;
+    const fetcher = vi.fn<FetchLike>((url) => {
+      if (url.includes("interval=15m")) {
+        const endMatch = /endTime=(\d+)/.exec(url);
+        const endMs = endMatch ? Number(endMatch[1]) : latestSec * 1000;
+        const startMs = endMs - 300 * 900 * 1000;
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(makeBatch(startMs, 900, 300)),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve(
+            makeBatch((latestSec - 100 * 14400) * 1000, 14400, 100)
+          ),
+      });
+    });
+
+    const app = createApp({
+      fetcher,
+      now: () => (latestSec + 20_000) * 1000,
+      disableRateLimit: true,
+    });
+
+    const bt = await invokeApp(
+      app,
+      "POST",
+      "/api/backtest",
+      {},
+      {
+        symbol: "BTCUSDT",
+        interval: "15m",
+        candleLimit: 250,
+        minRrValues: [1.5, 2],
+        entryModes: ["midpoint"],
+        slAtrBuffers: [0.1],
+        requireHtfOptions: [false],
+        requireKillZoneOptions: [false],
+        dcaOptions: [false, true],
+        runWalkForward: true,
+      }
+    );
+
+    expect(bt.status).toBe(200);
+    const parsed = bt.json() as {
+      symbol: string;
+      interval: string;
+      candleCount: number;
+      sweep: unknown[];
+      walkForward: { trainCandleCount: number; testCandleCount: number } | null;
+    };
+    expect(parsed.symbol).toBe("BTCUSDT");
+    expect(parsed.interval).toBe("15m");
+    expect(parsed.candleCount).toBe(250);
+    expect(parsed.sweep).toHaveLength(4);
+    expect(parsed.walkForward?.trainCandleCount).toBe(175);
+    expect(parsed.walkForward?.testCandleCount).toBe(75);
   });
 });

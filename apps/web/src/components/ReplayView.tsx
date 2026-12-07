@@ -1446,7 +1446,14 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
                           {formatPrice(s.stopLoss, precision)} /{" "}
                           {formatPrice(s.tp2 ?? s.tp1, precision)}
                         </td>
-                        <td>{s.rewardRisk.toFixed(1)}R</td>
+                        <td>
+                          {s.status === "stopped"
+                            ? "-1R"
+                            : (s.status === "tp1" || s.status === "tp2") &&
+                                s.realizedR !== null
+                              ? `${s.realizedR >= 0 ? "+" : ""}${s.realizedR.toFixed(1)}R`
+                              : `${s.rewardRisk.toFixed(1)}R`}
+                        </td>
                         <td>{s.status}</td>
                         <td>
                           {formatUtcShort(s.formedAt)} →{" "}

@@ -13,8 +13,9 @@ import {
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v14";
+const STORAGE_KEY = "trading-app:settings:v15";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v14",
   "trading-app:settings:v13",
   "trading-app:settings:v12",
   "trading-app:settings:v11",
@@ -155,6 +156,8 @@ export interface LayerSettings {
     enabled: boolean;
     entryMode: TradeEntryMode;
     minRr: number;
+    slAtrBuffer: number;
+    dcaEnabled: boolean;
     maxItems: number;
     entryColor: string;
     slColor: string;
@@ -288,6 +291,8 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     enabled: true,
     entryMode: DEFAULT_ENGINE_CONFIG.setupEntryMode,
     minRr: DEFAULT_ENGINE_CONFIG.setupMinRr,
+    slAtrBuffer: DEFAULT_ENGINE_CONFIG.setupSlAtrBuffer,
+    dcaEnabled: DEFAULT_ENGINE_CONFIG.setupDcaEnabled,
     maxItems: 5,
     entryColor: "#2962ff",
     slColor: "#ef5350",
@@ -802,6 +807,16 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         10.0,
         DEFAULT_LAYER_SETTINGS.tradeSetup.minRr
       ),
+      slAtrBuffer: clampFloat(
+        setup?.slAtrBuffer,
+        0.0,
+        1.0,
+        DEFAULT_LAYER_SETTINGS.tradeSetup.slAtrBuffer
+      ),
+      dcaEnabled:
+        typeof setup?.dcaEnabled === "boolean"
+          ? setup.dcaEnabled
+          : DEFAULT_LAYER_SETTINGS.tradeSetup.dcaEnabled,
       maxItems: clampInt(
         setup?.maxItems,
         1,
@@ -1000,6 +1015,10 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     displacementOnlyWithFvg: layers.displacement.onlyWithFvg,
     setupEntryMode: layers.tradeSetup.entryMode,
     setupMinRr: layers.tradeSetup.minRr,
+    setupSlAtrBuffer: layers.tradeSetup.slAtrBuffer,
+    setupRequireHtf: DEFAULT_ENGINE_CONFIG.setupRequireHtf,
+    setupRequireKillZone: DEFAULT_ENGINE_CONFIG.setupRequireKillZone,
+    setupDcaEnabled: layers.tradeSetup.dcaEnabled,
   };
 }
 

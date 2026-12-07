@@ -68,6 +68,23 @@ export {
   type TradeSetupHtfInput,
 } from "./tradeSetup.js";
 export {
+  evaluateBacktestParams,
+  evaluateSetupsMetrics,
+  prepareBacktestContext,
+  runBacktest,
+  runBacktestSuite,
+  type BacktestMetrics,
+  type BacktestParams,
+  type BacktestRunResult,
+  type BacktestSuiteOptions,
+  type BacktestSuiteResult,
+  type BacktestSweepRow,
+  type EquityPoint,
+  type HtfCandleSeriesInput,
+  type PreparedBacktestContext,
+  type WalkForwardResult,
+} from "./backtest.js";
+export {
   KILL_ZONE_DEFS,
   KILL_ZONE_LABELS,
   SESSION_DEFS,

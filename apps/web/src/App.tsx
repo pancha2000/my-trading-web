@@ -7,6 +7,7 @@ import { ChartCanvas } from "./components/ChartCanvas.js";
 import { AnalysisPanel } from "./components/AnalysisPanel.js";
 import { StatusBar } from "./components/StatusBar.js";
 import { ReplayView } from "./components/ReplayView.js";
+import { BacktestView } from "./components/BacktestView.js";
 
 const SYMBOLS_REFRESH_MS = 60 * 60 * 1000;
 const TIME_SYNC_MS = 60 * 1000;
@@ -102,11 +103,24 @@ export function App() {
     );
   }
 
+  if (pathname === "/dev/backtest") {
+    return (
+      <BacktestView
+        onExitBacktest={() => {
+          navigate("/");
+        }}
+      />
+    );
+  }
+
   return (
     <div className="tv-shell">
       <TopBar
         onOpenReplay={() => {
           navigate("/dev/replay");
+        }}
+        onOpenBacktest={() => {
+          navigate("/dev/backtest");
         }}
       />
       <main className="tv-workspace">

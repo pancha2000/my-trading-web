@@ -213,6 +213,10 @@ export interface EngineConfig {
   readonly displacementOnlyWithFvg: boolean;
   readonly setupEntryMode: TradeEntryMode;
   readonly setupMinRr: number;
+  readonly setupSlAtrBuffer: number;
+  readonly setupRequireHtf: boolean;
+  readonly setupRequireKillZone: boolean;
+  readonly setupDcaEnabled: boolean;
 }
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
@@ -230,6 +234,10 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   displacementOnlyWithFvg: true,
   setupEntryMode: "midpoint",
   setupMinRr: 2,
+  setupSlAtrBuffer: 0.1,
+  setupRequireHtf: false,
+  setupRequireKillZone: false,
+  setupDcaEnabled: false,
 };
 
 export type StructureBreakType = "BOS" | "CHoCH";
@@ -373,6 +381,14 @@ export type TradeSetupStatus =
   | "stopped"
   | "expired";
 
+export interface TradeDcaAdd {
+  readonly poiId: string;
+  readonly poiKind: TradePoiKind;
+  readonly price: number;
+  readonly sizeMultiplier: 0.5;
+  readonly filledAt: number;
+}
+
 export interface TradeSetup {
   readonly id: string;
   readonly direction: TradeDirection;
@@ -381,6 +397,7 @@ export interface TradeSetup {
   readonly poiLow: number;
   readonly poiHigh: number;
   readonly entry: number;
+  readonly effectiveEntry: number;
   readonly stopLoss: number;
   readonly tp1: number;
   readonly tp2: number | null;
@@ -397,6 +414,8 @@ export interface TradeSetup {
   readonly inPdZone: boolean;
   readonly inKillZone: boolean;
   readonly hasDisplacement: boolean;
+  readonly dcaEnabled: boolean;
+  readonly dcaAdds: readonly TradeDcaAdd[];
   readonly formedAt: number;
   readonly formIndex: number;
   readonly status: TradeSetupStatus;

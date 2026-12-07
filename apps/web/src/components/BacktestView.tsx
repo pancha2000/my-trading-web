@@ -1,0 +1,878 @@
+import { useMemo, useState } from "react";
+import {
+  TIMEFRAMES,
+  type BacktestMetrics,
+  type EquityPoint,
+  type Timeframe,
+  type TradeEntryMode,
+} from "@trading-app/engine";
+import {
+  runServerBacktest,
+  type BacktestApiResponse,
+} from "../lib/api.js";
+import { useChartStore } from "../store/useChartStore.js";
+
+export interface BacktestViewProps {
+  readonly onExitBacktest: () => void;
+}
+
+const RR_CHOICES = [1, 1.5, 2, 2.5] as const;
+const ENTRY_CHOICES: readonly TradeEntryMode[] = ["midpoint", "nearEdge"];
+const SL_BUF_CHOICES = [0.1, 0.2, 0.3] as const;
+const BOOL_CHOICES = [false, true] as const;
+
+function formatUtcDate(sec: number | null): string {
+  if (sec === null) return "—";
+  return new Date(sec * 1000).toISOString().slice(0, 16).replace("T", " ");
+}
+
+function buildPolylinePoints(
+  curve: readonly EquityPoint[],
+  width: number,
+  height: number,
+  minY: number,
+  maxY: number
+): string {
+  if (curve.length === 0) return "";
+  const padX = 16;
+  const padY = 14;
+  const plotW = Math.max(10, width - padX * 2);
+  const plotH = Math.max(10, height - padY * 2);
+  const spanY = Math.max(0.5, maxY - minY);
+
+  const pts: string[] = [];
+  const startY = padY + ((maxY - 0) / spanY) * plotH;
+  pts.push(`${padX.toFixed(1)},${startY.toFixed(1)}`);
+
+  for (let i = 0; i < curve.length; i++) {
+    const pt = curve[i];
+    if (!pt) continue;
+    const x = padX + ((i + 1) / curve.length) * plotW;
+    const y = padY + ((maxY - pt.cumulativeR) / spanY) * plotH;
+    pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+  }
+  return pts.join(" ");
+}
+
+function MetricsCard({
+  title,
+  metrics,
+  accentColor,
+}: {
+  readonly title: string;
+  readonly metrics: BacktestMetrics;
+  readonly accentColor: string;
+}) {
+  return (
+    <div
+      style={{
+        background: "#1e222d",
+        border: `1px solid ${accentColor}`,
+        borderRadius: "6px",
+        padding: "10px 12px",
+        fontSize: "12px",
+      }}
+    >
+      <div
+        style={{
+          fontWeight: 600,
+          color: "#f0f3fa",
+          marginBottom: "6px",
+          display: "flex",
+          justifyContent: "space-between",
+        }}
+      >
+        <span>{title}</span>
+        <span style={{ color: accentColor }}>
+          PF {metrics.profitFactor.toFixed(2)}
+        </span>
+      </div>
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(4, minmax(90px, 1fr))",
+          gap: "6px 10px",
+          color: "#d1d4dc",
+        }}
+      >
+        <div>
+          Trades: <strong>{String(metrics.totalTrades)}</strong>
+        </div>
+        <div>
+          Win Rate:{" "}
+          <strong>{(metrics.winRate * 100).toFixed(1)}%</strong>
+        </div>
+        <div>
+          Loss Rate:{" "}
+          <strong>{(metrics.lossRate * 100).toFixed(1)}%</strong>
+        </div>
+        <div>
+          Avg R:{" "}
+          <strong>
+            {metrics.avgR >= 0 ? "+" : ""}
+            {metrics.avgR.toFixed(2)}R
+          </strong>
+        </div>
+        <div>
+          Expectancy:{" "}
+          <strong>
+            {metrics.expectancy >= 0 ? "+" : ""}
+            {metrics.expectancy.toFixed(2)}R
+          </strong>
+        </div>
+        <div>
+          Max DD: <strong>-{metrics.maxDrawdown.toFixed(2)}R</strong>
+        </div>
+        <div>
+          Total R:{" "}
+          <strong>
+            {metrics.totalR >= 0 ? "+" : ""}
+            {metrics.totalR.toFixed(2)}R
+          </strong>
+        </div>
+        <div>
+          W/L: <strong>{String(metrics.wins)}/{String(metrics.losses)}</strong>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function BacktestView({ onExitBacktest }: BacktestViewProps) {
+  const storeSymbol = useChartStore((s) => s.symbol);
+  const storeTimeframe = useChartStore((s) => s.timeframe);
+  const symbols = useChartStore((s) => s.symbols);
+
+  const [symbol, setSymbol] = useState(storeSymbol || "BTCUSDT");
+  const [interval, setInterval] = useState<Timeframe>(storeTimeframe);
+  const [candleLimit, setCandleLimit] = useState(10_000);
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+
+  const [minRrValues, setMinRrValues] = useState<number[]>([1, 1.5, 2, 2.5]);
+  const [entryModes, setEntryModes] = useState<TradeEntryMode[]>([
+    "midpoint",
+    "nearEdge",
+  ]);
+  const [slAtrBuffers, setSlAtrBuffers] = useState<number[]>([0.1, 0.2, 0.3]);
+  const [requireHtfOptions, setRequireHtfOptions] = useState<boolean[]>([
+    false,
+    true,
+  ]);
+  const [requireKillZoneOptions, setRequireKillZoneOptions] = useState<
+    boolean[]
+  >([false, true]);
+  const [dcaOptions, setDcaOptions] = useState<boolean[]>([false, true]);
+  const [runWalkForward, setRunWalkForward] = useState(true);
+
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [result, setResult] = useState<BacktestApiResponse | null>(null);
+
+  const toggleItem = <T,>(
+    current: readonly T[],
+    item: T,
+    setter: (next: T[]) => void
+  ) => {
+    if (current.includes(item)) {
+      if (current.length > 1) {
+        setter(current.filter((v) => v !== item));
+      }
+    } else {
+      setter([...current, item]);
+    }
+  };
+
+  const handleRun = async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const data = await runServerBacktest({
+        symbol,
+        interval,
+        candleLimit,
+        ...(startDate ? { startDate } : {}),
+        ...(endDate ? { endDate } : {}),
+        minRrValues,
+        entryModes,
+        slAtrBuffers,
+        requireHtfOptions,
+        requireKillZoneOptions,
+        dcaOptions,
+        runWalkForward,
+      });
+      setResult(data);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to run backtest"
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const equityBounds = useMemo(() => {
+    if (!result) return { minY: -2, maxY: 5 };
+    let minY = 0;
+    let maxY = 0;
+    for (const pt of result.dcaOff.equityCurve) {
+      if (pt.cumulativeR < minY) minY = pt.cumulativeR;
+      if (pt.cumulativeR > maxY) maxY = pt.cumulativeR;
+    }
+    for (const pt of result.dcaOn.equityCurve) {
+      if (pt.cumulativeR < minY) minY = pt.cumulativeR;
+      if (pt.cumulativeR > maxY) maxY = pt.cumulativeR;
+    }
+    return {
+      minY: Math.min(-1, minY - 0.5),
+      maxY: Math.max(1, maxY + 0.5),
+    };
+  }, [result]);
+
+  const symbolList = useMemo(() => {
+    if (symbols.length > 0) return symbols.map((s) => s.symbol);
+    return ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"];
+  }, [symbols]);
+
+  const width = 760;
+  const height = 220;
+
+  return (
+    <div
+      className="tv-shell"
+      style={{ overflowY: "auto", height: "100vh", display: "flex", flexDirection: "column" }}
+    >
+      <header className="tv-topbar">
+        <button
+          type="button"
+          className="tv-scale-btn"
+          onClick={onExitBacktest}
+        >
+          ← Live Chart
+        </button>
+        <div className="tv-divider" />
+        <span className="tv-symbol-name">
+          Backtest &amp; Parameter Sweep
+        </span>
+        <div className="tv-topbar-spacer" />
+        <span style={{ fontSize: "11px", color: "#9598a1" }}>
+          Analysis, not financial advice
+        </span>
+      </header>
+
+      <div
+        style={{
+          padding: "14px 18px",
+          display: "flex",
+          flexDirection: "column",
+          gap: "14px",
+          flex: 1,
+          overflowY: "auto",
+          color: "#d1d4dc",
+        }}
+      >
+        {/* Controls & Parameter Sweep Selection */}
+        <section
+          style={{
+            background: "#1e222d",
+            border: "1px solid #2a2e39",
+            borderRadius: "6px",
+            padding: "12px 14px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "12px",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: "12px",
+              alignItems: "flex-end",
+            }}
+          >
+            <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px" }}>
+              <span>Symbol</span>
+              <select
+                value={symbol}
+                onChange={(e) => {
+                  setSymbol(e.target.value);
+                }}
+                style={{
+                  background: "#131722",
+                  color: "#f0f3fa",
+                  border: "1px solid #363a45",
+                  borderRadius: "4px",
+                  padding: "5px 8px",
+                }}
+              >
+                {symbolList.map((sym) => (
+                  <option key={sym} value={sym}>
+                    {sym}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px" }}>
+              <span>Timeframe</span>
+              <select
+                value={interval}
+                onChange={(e) => {
+                  setInterval(e.target.value as Timeframe);
+                }}
+                style={{
+                  background: "#131722",
+                  color: "#f0f3fa",
+                  border: "1px solid #363a45",
+                  borderRadius: "4px",
+                  padding: "5px 8px",
+                }}
+              >
+                {TIMEFRAMES.map((tf) => (
+                  <option key={tf} value={tf}>
+                    {tf === "1d" ? "1D" : tf}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px" }}>
+              <span>From (optional UTC)</span>
+              <input
+                type="date"
+                value={startDate}
+                onChange={(e) => {
+                  setStartDate(e.target.value);
+                }}
+                style={{
+                  background: "#131722",
+                  color: "#f0f3fa",
+                  border: "1px solid #363a45",
+                  borderRadius: "4px",
+                  padding: "4px 8px",
+                }}
+              />
+            </label>
+
+            <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px" }}>
+              <span>To (optional UTC)</span>
+              <input
+                type="date"
+                value={endDate}
+                onChange={(e) => {
+                  setEndDate(e.target.value);
+                }}
+                style={{
+                  background: "#131722",
+                  color: "#f0f3fa",
+                  border: "1px solid #363a45",
+                  borderRadius: "4px",
+                  padding: "4px 8px",
+                }}
+              />
+            </label>
+
+            <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px" }}>
+              <span>Target Candles</span>
+              <input
+                type="number"
+                min={500}
+                max={25000}
+                step={500}
+                value={candleLimit}
+                onChange={(e) => {
+                  setCandleLimit(
+                    Math.max(500, Math.min(25000, Number(e.target.value) || 10000))
+                  );
+                }}
+                style={{
+                  background: "#131722",
+                  color: "#f0f3fa",
+                  border: "1px solid #363a45",
+                  borderRadius: "4px",
+                  padding: "5px 8px",
+                  width: "96px",
+                }}
+              />
+            </label>
+
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => {
+                void handleRun();
+              }}
+              style={{
+                background: "#2962ff",
+                color: "#ffffff",
+                border: "none",
+                borderRadius: "4px",
+                padding: "7px 16px",
+                fontWeight: 600,
+                cursor: loading ? "wait" : "pointer",
+              }}
+            >
+              {loading ? "Running…" : "Run Backtest"}
+            </button>
+          </div>
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+              gap: "10px",
+              fontSize: "12px",
+              borderTop: "1px solid #2a2e39",
+              paddingTop: "10px",
+            }}
+          >
+            <div>
+              <div style={{ color: "#9598a1", marginBottom: "4px" }}>Min R:R</div>
+              <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                {RR_CHOICES.map((val) => (
+                  <label key={val} style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+                    <input
+                      type="checkbox"
+                      checked={minRrValues.includes(val)}
+                      onChange={() => {
+                        toggleItem(minRrValues, val, setMinRrValues);
+                      }}
+                    />
+                    <span>{String(val)}R</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div style={{ color: "#9598a1", marginBottom: "4px" }}>Entry mode</div>
+              <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                {ENTRY_CHOICES.map((mode) => (
+                  <label key={mode} style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+                    <input
+                      type="checkbox"
+                      checked={entryModes.includes(mode)}
+                      onChange={() => {
+                        toggleItem(entryModes, mode, setEntryModes);
+                      }}
+                    />
+                    <span>{mode === "midpoint" ? "Midpoint" : "Near Edge"}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div style={{ color: "#9598a1", marginBottom: "4px" }}>SL buffer (ATR)</div>
+              <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                {SL_BUF_CHOICES.map((buf) => (
+                  <label key={buf} style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+                    <input
+                      type="checkbox"
+                      checked={slAtrBuffers.includes(buf)}
+                      onChange={() => {
+                        toggleItem(slAtrBuffers, buf, setSlAtrBuffers);
+                      }}
+                    />
+                    <span>{String(buf)}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div style={{ color: "#9598a1", marginBottom: "4px" }}>Require HTF alignment</div>
+              <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                {BOOL_CHOICES.map((flag) => (
+                  <label key={String(flag)} style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+                    <input
+                      type="checkbox"
+                      checked={requireHtfOptions.includes(flag)}
+                      onChange={() => {
+                        toggleItem(requireHtfOptions, flag, setRequireHtfOptions);
+                      }}
+                    />
+                    <span>{flag ? "True" : "False"}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div style={{ color: "#9598a1", marginBottom: "4px" }}>Require Kill Zone</div>
+              <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                {BOOL_CHOICES.map((flag) => (
+                  <label key={String(flag)} style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+                    <input
+                      type="checkbox"
+                      checked={requireKillZoneOptions.includes(flag)}
+                      onChange={() => {
+                        toggleItem(
+                          requireKillZoneOptions,
+                          flag,
+                          setRequireKillZoneOptions
+                        );
+                      }}
+                    />
+                    <span>{flag ? "True" : "False"}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div style={{ color: "#9598a1", marginBottom: "4px" }}>Safe DCA &amp; Walk-Forward</div>
+              <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                {BOOL_CHOICES.map((flag) => (
+                  <label key={String(flag)} style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+                    <input
+                      type="checkbox"
+                      checked={dcaOptions.includes(flag)}
+                      onChange={() => {
+                        toggleItem(dcaOptions, flag, setDcaOptions);
+                      }}
+                    />
+                    <span>{flag ? "DCA On" : "DCA Off"}</span>
+                  </label>
+                ))}
+                <label style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+                  <input
+                    type="checkbox"
+                    checked={runWalkForward}
+                    onChange={(e) => {
+                      setRunWalkForward(e.target.checked);
+                    }}
+                  />
+                  <span>70/30 Walk-Forward</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {errorMsg && (
+          <div
+            style={{
+              background: "rgba(239, 83, 80, 0.14)",
+              border: "1px solid #ef5350",
+              borderRadius: "6px",
+              padding: "10px 14px",
+              color: "#ef5350",
+              fontSize: "12px",
+            }}
+          >
+            {errorMsg}
+          </div>
+        )}
+
+        {result && (
+          <>
+            <div style={{ fontSize: "12px", color: "#9598a1" }}>
+              {result.symbol} · {result.interval} ·{" "}
+              <strong>{String(result.candleCount)}</strong> candles (
+              {formatUtcDate(result.startTime)} → {formatUtcDate(result.endTime)} UTC)
+              {" · "}Sweep combinations tested: <strong>{String(result.sweep.length)}</strong>
+            </div>
+
+            {/* DCA Off vs DCA On Comparison Cards */}
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))",
+                gap: "12px",
+              }}
+            >
+              <MetricsCard
+                title="Baseline (DCA Off)"
+                metrics={result.dcaOff.metrics}
+                accentColor="#2962ff"
+              />
+              <MetricsCard
+                title="Safe DCA On (max 2 × 0.5x)"
+                metrics={result.dcaOn.metrics}
+                accentColor="#26a69a"
+              />
+            </div>
+
+            {/* Equity Curve Chart */}
+            <section
+              style={{
+                background: "#1e222d",
+                border: "1px solid #2a2e39",
+                borderRadius: "6px",
+                padding: "12px 14px",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontSize: "12px",
+                  marginBottom: "8px",
+                }}
+              >
+                <strong>Cumulative Equity Curve (R Multiple)</strong>
+                <span style={{ display: "flex", gap: "12px" }}>
+                  <span style={{ color: "#2962ff" }}>━ DCA Off</span>
+                  <span style={{ color: "#26a69a" }}>━ Safe DCA On</span>
+                </span>
+              </div>
+              <svg
+                viewBox={`0 0 ${String(width)} ${String(height)}`}
+                style={{
+                  width: "100%",
+                  height: "220px",
+                  background: "#131722",
+                  borderRadius: "4px",
+                }}
+              >
+                {(() => {
+                  const padY = 14;
+                  const plotH = height - padY * 2;
+                  const spanY = Math.max(
+                    0.5,
+                    equityBounds.maxY - equityBounds.minY
+                  );
+                  const zeroY =
+                    padY + ((equityBounds.maxY - 0) / spanY) * plotH;
+                  return (
+                    <line
+                      x1={16}
+                      x2={width - 16}
+                      y1={zeroY}
+                      y2={zeroY}
+                      stroke="#363a45"
+                      strokeDasharray="4 4"
+                      strokeWidth={1}
+                    />
+                  );
+                })()}
+                {result.dcaOff.equityCurve.length > 0 && (
+                  <polyline
+                    fill="none"
+                    stroke="#2962ff"
+                    strokeWidth={2}
+                    points={buildPolylinePoints(
+                      result.dcaOff.equityCurve,
+                      width,
+                      height,
+                      equityBounds.minY,
+                      equityBounds.maxY
+                    )}
+                  />
+                )}
+                {result.dcaOn.equityCurve.length > 0 && (
+                  <polyline
+                    fill="none"
+                    stroke="#26a69a"
+                    strokeWidth={1.75}
+                    strokeDasharray="5 3"
+                    points={buildPolylinePoints(
+                      result.dcaOn.equityCurve,
+                      width,
+                      height,
+                      equityBounds.minY,
+                      equityBounds.maxY
+                    )}
+                  />
+                )}
+              </svg>
+            </section>
+
+            {/* Walk-Forward 70% Train / 30% Test */}
+            {result.walkForward && (
+              <section
+                style={{
+                  background: "#1e222d",
+                  border: "1px solid #2a2e39",
+                  borderRadius: "6px",
+                  padding: "12px 14px",
+                  fontSize: "12px",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    marginBottom: "8px",
+                    flexWrap: "wrap",
+                    gap: "8px",
+                  }}
+                >
+                  <strong>
+                    Walk-Forward Validation (70% Train / 30% Out-of-Sample Test)
+                  </strong>
+                  <span
+                    style={{
+                      padding: "2px 8px",
+                      borderRadius: "4px",
+                      fontWeight: 600,
+                      background: result.walkForward.remainsProfitable
+                        ? "rgba(38, 166, 154, 0.16)"
+                        : "rgba(239, 83, 80, 0.16)",
+                      color: result.walkForward.remainsProfitable
+                        ? "#26a69a"
+                        : "#ef5350",
+                    }}
+                  >
+                    {result.walkForward.remainsProfitable
+                      ? "Remains Profitable Out-of-Sample"
+                      : "Not Profitable Out-of-Sample (Overfit Risk)"}
+                  </span>
+                </div>
+                <div style={{ color: "#9598a1", marginBottom: "8px" }}>
+                  Best Train Params: Min R:R{" "}
+                  <strong>{String(result.walkForward.bestParams.minRr)}R</strong> ·{" "}
+                  <strong>{result.walkForward.bestParams.entryMode}</strong> · SL{" "}
+                  <strong>{String(result.walkForward.bestParams.slAtrBuffer)} ATR</strong> · Req HTF{" "}
+                  <strong>{String(result.walkForward.bestParams.requireHtf)}</strong> · Req KZ{" "}
+                  <strong>{String(result.walkForward.bestParams.requireKillZone)}</strong> · DCA{" "}
+                  <strong>{result.walkForward.bestParams.dcaEnabled ? "On" : "Off"}</strong>
+                </div>
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+                    gap: "12px",
+                  }}
+                >
+                  <MetricsCard
+                    title={`Train (70% · ${String(result.walkForward.trainCandleCount)} bars)`}
+                    metrics={result.walkForward.trainMetrics}
+                    accentColor="#f7a600"
+                  />
+                  <MetricsCard
+                    title={`Test Out-of-Sample (30% · ${String(result.walkForward.testCandleCount)} bars)`}
+                    metrics={result.walkForward.testMetrics}
+                    accentColor={
+                      result.walkForward.remainsProfitable ? "#26a69a" : "#ef5350"
+                    }
+                  />
+                </div>
+              </section>
+            )}
+
+            {/* Parameter Sweep Leaderboard */}
+            <section
+              style={{
+                background: "#1e222d",
+                border: "1px solid #2a2e39",
+                borderRadius: "6px",
+                padding: "12px 14px",
+              }}
+            >
+              <strong style={{ fontSize: "12px", display: "block", marginBottom: "8px" }}>
+                Parameter Sweep Results (sorted by Profit Factor)
+              </strong>
+              <div style={{ maxHeight: "280px", overflowY: "auto" }}>
+                <table className="tv-replay-table">
+                  <thead>
+                    <tr>
+                      <th>Min R:R</th>
+                      <th>Entry</th>
+                      <th>SL ATR</th>
+                      <th>Req HTF</th>
+                      <th>Req KZ</th>
+                      <th>DCA</th>
+                      <th>Trades</th>
+                      <th>Win %</th>
+                      <th>Loss %</th>
+                      <th>Avg R</th>
+                      <th>Expectancy</th>
+                      <th>Profit Factor</th>
+                      <th>Max DD</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {result.sweep.slice(0, 50).map((row, idx) => (
+                      <tr key={idx}>
+                        <td>{String(row.params.minRr)}R</td>
+                        <td>{row.params.entryMode}</td>
+                        <td>{String(row.params.slAtrBuffer)}</td>
+                        <td>{row.params.requireHtf ? "yes" : "no"}</td>
+                        <td>{row.params.requireKillZone ? "yes" : "no"}</td>
+                        <td>{row.params.dcaEnabled ? "on" : "off"}</td>
+                        <td>{String(row.metrics.totalTrades)}</td>
+                        <td>{(row.metrics.winRate * 100).toFixed(1)}%</td>
+                        <td>{(row.metrics.lossRate * 100).toFixed(1)}%</td>
+                        <td>
+                          {row.metrics.avgR >= 0 ? "+" : ""}
+                          {row.metrics.avgR.toFixed(2)}R
+                        </td>
+                        <td>
+                          {row.metrics.expectancy >= 0 ? "+" : ""}
+                          {row.metrics.expectancy.toFixed(2)}R
+                        </td>
+                        <td>
+                          <strong>{row.metrics.profitFactor.toFixed(2)}</strong>
+                        </td>
+                        <td>-{row.metrics.maxDrawdown.toFixed(2)}R</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            {/* Baseline Trades Table */}
+            <section
+              style={{
+                background: "#1e222d",
+                border: "1px solid #2a2e39",
+                borderRadius: "6px",
+                padding: "12px 14px",
+              }}
+            >
+              <strong style={{ fontSize: "12px", display: "block", marginBottom: "8px" }}>
+                Baseline Trade History ({String(result.dcaOff.setups.length)} setups)
+              </strong>
+              <div style={{ maxHeight: "260px", overflowY: "auto" }}>
+                <table className="tv-replay-table">
+                  <thead>
+                    <tr>
+                      <th>Side</th>
+                      <th>POI</th>
+                      <th>Entry</th>
+                      <th>SL</th>
+                      <th>TP</th>
+                      <th>Status</th>
+                      <th>R Outcome</th>
+                      <th>Score</th>
+                      <th>Formed</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...result.dcaOff.setups].reverse().map((s) => (
+                      <tr key={s.id}>
+                        <td className={`is-${s.direction === "long" ? "bullish" : "bearish"}`}>
+                          {s.direction}
+                        </td>
+                        <td>{s.poiKind}</td>
+                        <td>{s.entry.toFixed(2)}</td>
+                        <td>{s.stopLoss.toFixed(2)}</td>
+                        <td>{(s.tp2 ?? s.tp1).toFixed(2)}</td>
+                        <td>{s.status}</td>
+                        <td>
+                          {s.status === "stopped"
+                            ? "-1R"
+                            : (s.status === "tp1" || s.status === "tp2") &&
+                                s.realizedR !== null
+                              ? `${s.realizedR >= 0 ? "+" : ""}${s.realizedR.toFixed(2)}R`
+                              : `${s.rewardRisk.toFixed(2)}R`}
+                        </td>
+                        <td>{String(s.score)}</td>
+                        <td>{formatUtcDate(s.formedAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -52,6 +52,17 @@ function boxesOverlap(a: LabelBox, b: LabelBox): boolean {
   );
 }
 
+export function formatSetupRBadge(setup: TradeSetup): string {
+  if (setup.status === "stopped") return "-1R";
+  if (
+    (setup.status === "tp1" || setup.status === "tp2") &&
+    setup.realizedR !== null
+  ) {
+    return `${setup.realizedR >= 0 ? "+" : ""}${setup.realizedR.toFixed(1)}R`;
+  }
+  return `${setup.rewardRisk.toFixed(1)}R`;
+}
+
 class TradeSetupRenderer implements IPrimitivePaneRenderer {
   private readonly items: readonly SetupGeometry[];
 
@@ -151,7 +162,10 @@ class TradeSetupRenderer implements IPrimitivePaneRenderer {
         }
 
         // Info badge box showing Score, R:R, status, and reasons
-        const headline = `${setup.direction.toUpperCase()} · ${String(setup.score)} · ${setup.rewardRisk.toFixed(1)}R · ${setup.status}`;
+        const rText = formatSetupRBadge(setup);
+        const dcaText =
+          setup.dcaAdds.length > 0 ? ` · DCAx${String(setup.dcaAdds.length)}` : "";
+        const headline = `${setup.direction.toUpperCase()} · ${String(setup.score)} · ${rText} · ${setup.status}${dcaText}`;
         const subline = setup.reasonsLine || setup.poiKind.toUpperCase();
         context.textAlign = "left";
         const boxW =
