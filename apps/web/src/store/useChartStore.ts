@@ -12,8 +12,9 @@ import {
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v12";
+const STORAGE_KEY = "trading-app:settings:v13";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v12",
   "trading-app:settings:v11",
   "trading-app:settings:v10",
   "trading-app:settings:v9",
@@ -135,6 +136,19 @@ export interface LayerSettings {
     showHighLow: boolean;
     showSweeps: boolean;
   };
+  displacement: {
+    enabled: boolean;
+    onlyWithFvg: boolean;
+    bullishColor: string;
+    bearishColor: string;
+    maxItems: number;
+  };
+  inducement: {
+    enabled: boolean;
+    activeColor: string;
+    takenColor: string;
+    maxItems: number;
+  };
 }
 
 export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
@@ -246,6 +260,19 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     showHighLow: true,
     showSweeps: true,
   },
+  displacement: {
+    enabled: true,
+    onlyWithFvg: DEFAULT_ENGINE_CONFIG.displacementOnlyWithFvg,
+    bullishColor: "#26a69a",
+    bearishColor: "#ef5350",
+    maxItems: 25,
+  },
+  inducement: {
+    enabled: true,
+    activeColor: "#f7a600",
+    takenColor: "#9598a1",
+    maxItems: 10,
+  },
 };
 
 interface PersistedSettings {
@@ -311,6 +338,8 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
   const sr = r.sr;
   const htf = r.htf;
   const sess = r.sessions;
+  const disp = r.displacement;
+  const idm = r.inducement;
   return {
     swings: {
       enabled:
@@ -693,6 +722,50 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
           ? sess.showSweeps
           : DEFAULT_LAYER_SETTINGS.sessions.showSweeps,
     },
+    displacement: {
+      enabled:
+        typeof disp?.enabled === "boolean"
+          ? disp.enabled
+          : DEFAULT_LAYER_SETTINGS.displacement.enabled,
+      onlyWithFvg:
+        typeof disp?.onlyWithFvg === "boolean"
+          ? disp.onlyWithFvg
+          : DEFAULT_LAYER_SETTINGS.displacement.onlyWithFvg,
+      bullishColor: pickColor(
+        disp?.bullishColor,
+        DEFAULT_LAYER_SETTINGS.displacement.bullishColor
+      ),
+      bearishColor: pickColor(
+        disp?.bearishColor,
+        DEFAULT_LAYER_SETTINGS.displacement.bearishColor
+      ),
+      maxItems: clampInt(
+        disp?.maxItems,
+        1,
+        200,
+        DEFAULT_LAYER_SETTINGS.displacement.maxItems
+      ),
+    },
+    inducement: {
+      enabled:
+        typeof idm?.enabled === "boolean"
+          ? idm.enabled
+          : DEFAULT_LAYER_SETTINGS.inducement.enabled,
+      activeColor: pickColor(
+        idm?.activeColor,
+        DEFAULT_LAYER_SETTINGS.inducement.activeColor
+      ),
+      takenColor: pickColor(
+        idm?.takenColor,
+        DEFAULT_LAYER_SETTINGS.inducement.takenColor
+      ),
+      maxItems: clampInt(
+        idm?.maxItems,
+        1,
+        50,
+        DEFAULT_LAYER_SETTINGS.inducement.maxItems
+      ),
+    },
   };
 }
 
@@ -763,6 +836,8 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     sr: false,
     htf: false,
     sessions: false,
+    displacement: false,
+    inducement: false,
   },
   full: {
     swings: true,
@@ -777,6 +852,8 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     sr: true,
     htf: true,
     sessions: true,
+    displacement: true,
+    inducement: true,
   },
   minimal: {
     swings: false,
@@ -791,6 +868,8 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     sr: false,
     htf: false,
     sessions: false,
+    displacement: false,
+    inducement: false,
   },
 };
 
@@ -815,6 +894,8 @@ export function applyLayerPreset(
     sr: { ...prev.sr, enabled: flags.sr },
     htf: { ...prev.htf, enabled: flags.htf },
     sessions: { ...prev.sessions, enabled: flags.sessions },
+    displacement: { ...prev.displacement, enabled: flags.displacement },
+    inducement: { ...prev.inducement, enabled: flags.inducement },
   };
 }
 
@@ -833,7 +914,9 @@ export function detectLayerPreset(layers: LayerSettings): LayerPreset | null {
       layers.premiumDiscount.enabled === flags.premiumDiscount &&
       layers.sr.enabled === flags.sr &&
       layers.htf.enabled === flags.htf &&
-      layers.sessions.enabled === flags.sessions
+      layers.sessions.enabled === flags.sessions &&
+      layers.displacement.enabled === flags.displacement &&
+      layers.inducement.enabled === flags.inducement
     ) {
       return preset;
     }
@@ -854,6 +937,7 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     obRequireFvg: layers.ob.requireFvg,
     liquidityScope: layers.liquidity.scope,
     liquidityAtrTolerance: layers.liquidity.atrTolerance,
+    displacementOnlyWithFvg: layers.displacement.onlyWithFvg,
   };
 }
 

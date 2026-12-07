@@ -131,6 +131,19 @@ describe("useChartStore persistence and presets", () => {
         showHighLow: false,
         showSweeps: false,
       },
+      displacement: {
+        enabled: false,
+        onlyWithFvg: false,
+        bullishColor: "#111111",
+        bearishColor: "#222222",
+        maxItems: 40,
+      },
+      inducement: {
+        enabled: false,
+        activeColor: "#333333",
+        takenColor: "#444444",
+        maxItems: 15,
+      },
     };
 
     savePersistedSettings(
@@ -196,6 +209,8 @@ describe("useChartStore persistence and presets", () => {
         full.sr,
         full.htf,
         full.sessions,
+        full.displacement,
+        full.inducement,
       ].every((layer) => layer.enabled)
     ).toBe(true);
     expect(full.liquidity.showPdhPdl).toBe(false);

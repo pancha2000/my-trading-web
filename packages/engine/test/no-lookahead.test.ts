@@ -358,6 +358,33 @@ describe("no look-ahead property", () => {
           }))
       );
 
+      // Displacement & Inducement invariance
+      expect(prefix.displacements).toEqual(
+        full.displacements.filter((d) => d.formedAt <= cutoff)
+      );
+
+      const expectedIdms = full.inducements
+        .filter((idm) => idm.formedAt <= cutoff)
+        .map((idm) =>
+          idm.takenAt !== undefined && idm.takenAt <= cutoff
+            ? idm
+            : {
+                id: idm.id,
+                direction: idm.direction,
+                side: idm.side,
+                breakId: idm.breakId,
+                breakType: idm.breakType,
+                breakTime: idm.breakTime,
+                swingId: idm.swingId,
+                price: idm.price,
+                pivotTime: idm.pivotTime,
+                pivotIndex: idm.pivotIndex,
+                formedAt: idm.formedAt,
+                status: "active" as const,
+              }
+        );
+      expect(prefix.inducements).toEqual(expectedIdms);
+
       // S/R zones invariance (immutable bounds + causal status as of cutoff)
       const expectedZones = full.srZones
         .filter((z) => z.formedAt <= cutoff)
@@ -396,6 +423,22 @@ describe("no look-ahead property", () => {
         const curr = activePrefix[i];
         expect((prev?.high ?? 0) < (curr?.low ?? 0)).toBe(true);
       }
+    }
+  });
+
+  it("displacement also satisfies no-look-ahead when displacementOnlyWithFvg is false", () => {
+    const candles = generateSyntheticSeries(180);
+    const config = {
+      ...DEFAULT_ENGINE_CONFIG,
+      displacementOnlyWithFvg: false,
+    };
+    const full = analyze(candles, config);
+    for (const k of [25, 50, 85, 120, 155]) {
+      const cutoff = candles[k]?.time ?? 0;
+      const prefix = analyze(candles.slice(0, k + 1), config);
+      expect(prefix.displacements).toEqual(
+        full.displacements.filter((d) => d.formedAt <= cutoff)
+      );
     }
   });
 });

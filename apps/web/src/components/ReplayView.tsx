@@ -26,6 +26,7 @@ import {
   selectBreakers,
   selectFvgs,
   selectIfvgs,
+  selectInducements,
   selectLiquidityLevels,
   selectLiquiditySweeps,
   selectOrderBlocks,
@@ -45,6 +46,7 @@ import {
 import { BreakersPrimitive } from "../chart/breakersPrimitive.js";
 import { FvgPrimitive } from "../chart/fvgPrimitive.js";
 import { IfvgPrimitive } from "../chart/ifvgPrimitive.js";
+import { InducementPrimitive } from "../chart/inducementPrimitive.js";
 import { LiquidityPrimitive } from "../chart/liquidityPrimitive.js";
 import { buildChartMarkers } from "../chart/markers.js";
 import { OrderBlocksPrimitive } from "../chart/orderBlocksPrimitive.js";
@@ -124,7 +126,17 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const [scopeFilter, setScopeFilter] =
     useState<StructureBreakScopeSetting>("both");
   const [debugTab, setDebugTab] = useState<
-    "breaks" | "fvg" | "ifvg" | "ob" | "brk" | "liq" | "pd" | "sess" | "htf"
+    | "breaks"
+    | "fvg"
+    | "ifvg"
+    | "ob"
+    | "brk"
+    | "liq"
+    | "pd"
+    | "disp"
+    | "idm"
+    | "sess"
+    | "htf"
   >("breaks");
   const htfRawCacheRef = useRef<Map<string, AnalysisResult>>(new Map());
 
@@ -139,6 +151,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const obPrimitiveRef = useRef<OrderBlocksPrimitive | null>(null);
   const breakersPrimitiveRef = useRef<BreakersPrimitive | null>(null);
   const liqPrimitiveRef = useRef<LiquidityPrimitive | null>(null);
+  const inducementPrimitiveRef = useRef<InducementPrimitive | null>(null);
   const pdPrimitiveRef = useRef<PremiumDiscountPrimitive | null>(null);
   const sessionsPrimitiveRef = useRef<SessionsPrimitive | null>(null);
   const bosPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
@@ -207,6 +220,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     const obPrimitive = new OrderBlocksPrimitive();
     const breakersPrimitive = new BreakersPrimitive();
     const liqPrimitive = new LiquidityPrimitive();
+    const inducementPrimitive = new InducementPrimitive();
     const pdPrimitive = new PremiumDiscountPrimitive();
     const sessionsPrimitive = new SessionsPrimitive();
     const bosPrimitive = new StructureBreaksPrimitive();
@@ -218,6 +232,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     candleSeries.attachPrimitive(obPrimitive);
     candleSeries.attachPrimitive(breakersPrimitive);
     candleSeries.attachPrimitive(liqPrimitive);
+    candleSeries.attachPrimitive(inducementPrimitive);
     candleSeries.attachPrimitive(bosPrimitive);
     const markersPlugin = createSeriesMarkers(candleSeries, []);
 
@@ -230,6 +245,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     obPrimitiveRef.current = obPrimitive;
     breakersPrimitiveRef.current = breakersPrimitive;
     liqPrimitiveRef.current = liqPrimitive;
+    inducementPrimitiveRef.current = inducementPrimitive;
     pdPrimitiveRef.current = pdPrimitive;
     sessionsPrimitiveRef.current = sessionsPrimitive;
     bosPrimitiveRef.current = bosPrimitive;
@@ -256,6 +272,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       candleSeries.detachPrimitive(obPrimitive);
       candleSeries.detachPrimitive(breakersPrimitive);
       candleSeries.detachPrimitive(liqPrimitive);
+      candleSeries.detachPrimitive(inducementPrimitive);
       candleSeries.detachPrimitive(bosPrimitive);
       chart.remove();
     };
@@ -539,6 +556,16 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       sweepColor: layers.liquidity.sweepColor,
     });
 
+    const inducements =
+      layers.inducement.enabled && analysis
+        ? selectInducements(analysis.inducements, layers.inducement.maxItems)
+        : [];
+    inducementPrimitiveRef.current?.setInducements({
+      inducements,
+      activeColor: layers.inducement.activeColor,
+      takenColor: layers.inducement.takenColor,
+    });
+
     const activePd =
       layers.premiumDiscount.enabled && analysis
         ? getActivePremiumDiscount(analysis.premiumDiscount)
@@ -604,6 +631,16 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const debugPdRanges = useMemo(() => {
     if (!analysis) return [];
     return [...analysis.premiumDiscount].reverse();
+  }, [analysis]);
+
+  const debugDisplacements = useMemo(() => {
+    if (!analysis) return [];
+    return [...analysis.displacements].reverse();
+  }, [analysis]);
+
+  const debugInducements = useMemo(() => {
+    if (!analysis) return [];
+    return [...analysis.inducements].reverse();
   }, [analysis]);
 
   const debugSessionEvents = useMemo(() => {
@@ -947,6 +984,24 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
               </button>
               <button
                 type="button"
+                className={`tv-scale-btn ${debugTab === "disp" ? "is-active" : ""}`}
+                onClick={() => {
+                  setDebugTab("disp");
+                }}
+              >
+                Disp ({debugDisplacements.length})
+              </button>
+              <button
+                type="button"
+                className={`tv-scale-btn ${debugTab === "idm" ? "is-active" : ""}`}
+                onClick={() => {
+                  setDebugTab("idm");
+                }}
+              >
+                IDM ({debugInducements.length})
+              </button>
+              <button
+                type="button"
                 className={`tv-scale-btn ${debugTab === "sess" ? "is-active" : ""}`}
                 onClick={() => {
                   setDebugTab("sess");
@@ -1228,6 +1283,62 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
                       <td>{ev.detail}</td>
                       <td>{ev.status}</td>
                       <td>{formatUtcShort(ev.time)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : debugTab === "disp" ? (
+              <table className="tv-replay-table">
+                <thead>
+                  <tr>
+                    <th>Dir</th>
+                    <th>Body / ATR</th>
+                    <th>Body %</th>
+                    <th>FVG</th>
+                    <th>Candle</th>
+                    <th>Formed</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {debugDisplacements.map((d) => (
+                    <tr key={d.id}>
+                      <td className={`is-${d.direction}`}>
+                        {d.direction === "bullish" ? "bull" : "bear"}
+                      </td>
+                      <td>{d.atrMultiple.toFixed(2)}x</td>
+                      <td>{String(Math.round(d.bodyRatio * 100))}%</td>
+                      <td>{d.fvgId ? "yes" : "no"}</td>
+                      <td>{formatUtcShort(d.candleTime)}</td>
+                      <td>{formatUtcShort(d.formedAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : debugTab === "idm" ? (
+              <table className="tv-replay-table">
+                <thead>
+                  <tr>
+                    <th>Side</th>
+                    <th>Break</th>
+                    <th>Price</th>
+                    <th>Status</th>
+                    <th>Formed</th>
+                    <th>Taken</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {debugInducements.map((idm) => (
+                    <tr key={idm.id}>
+                      <td className={`is-${idm.direction}`}>{idm.side}</td>
+                      <td>{idm.breakType}</td>
+                      <td>{formatPrice(idm.price, precision)}</td>
+                      <td>{idm.status}</td>
+                      <td>{formatUtcShort(idm.formedAt)}</td>
+                      <td>
+                        {idm.takenAt !== undefined
+                          ? formatUtcShort(idm.takenAt)
+                          : "—"}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

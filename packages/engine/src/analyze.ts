@@ -1,8 +1,10 @@
 import { computeAtr } from "./atr.js";
 import { detectStructureBreaks } from "./bosChoch.js";
 import { detectBreakers } from "./breaker.js";
+import { detectDisplacements } from "./displacement.js";
 import { detectFvgs } from "./fvg.js";
 import { detectIfvgs } from "./ifvg.js";
+import { detectInducements } from "./inducement.js";
 import { detectLiquidity } from "./liquidity.js";
 import { detectOrderBlocks } from "./ob.js";
 import { detectPremiumDiscount } from "./premiumDiscount.js";
@@ -64,6 +66,12 @@ export function analyze(
   const liquidity = detectLiquidity(candles, liqSwings, atr, config);
   const premiumDiscount = detectPremiumDiscount(majorSwings);
   const sessions = detectSessions(candles, nyTimeResolver);
+  const displacements = detectDisplacements(candles, atr, fvgs, config);
+  const inducements = detectInducements(
+    candles,
+    majorBreaks.breaks,
+    internalSwings
+  );
   const lastCandle = candles[candles.length - 1];
 
   return {
@@ -98,6 +106,8 @@ export function analyze(
     liquidity,
     premiumDiscount,
     sessions,
+    displacements,
+    inducements,
     lastClosedTime: lastCandle ? lastCandle.time : null,
   };
 }

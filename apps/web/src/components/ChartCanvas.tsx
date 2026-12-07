@@ -22,6 +22,7 @@ import {
   selectBreakers,
   selectFvgs,
   selectIfvgs,
+  selectInducements,
   selectLiquidityLevels,
   selectLiquiditySweeps,
   selectOrderBlocks,
@@ -40,6 +41,7 @@ import {
 import { BreakersPrimitive } from "../chart/breakersPrimitive.js";
 import { FvgPrimitive } from "../chart/fvgPrimitive.js";
 import { IfvgPrimitive } from "../chart/ifvgPrimitive.js";
+import { InducementPrimitive } from "../chart/inducementPrimitive.js";
 import { LiquidityPrimitive } from "../chart/liquidityPrimitive.js";
 import { buildChartMarkers } from "../chart/markers.js";
 import {
@@ -161,6 +163,7 @@ export function ChartCanvas() {
   const obPrimitiveRef = useRef<OrderBlocksPrimitive | null>(null);
   const breakersPrimitiveRef = useRef<BreakersPrimitive | null>(null);
   const liqPrimitiveRef = useRef<LiquidityPrimitive | null>(null);
+  const inducementPrimitiveRef = useRef<InducementPrimitive | null>(null);
   const pdPrimitiveRef = useRef<PremiumDiscountPrimitive | null>(null);
   const sessionsPrimitiveRef = useRef<SessionsPrimitive | null>(null);
   const bosChochPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
@@ -439,6 +442,7 @@ export function ChartCanvas() {
     const obPrimitive = new OrderBlocksPrimitive();
     const breakersPrimitive = new BreakersPrimitive();
     const liqPrimitive = new LiquidityPrimitive();
+    const inducementPrimitive = new InducementPrimitive();
     const pdPrimitive = new PremiumDiscountPrimitive();
     const sessionsPrimitive = new SessionsPrimitive();
     const bosChochPrimitive = new StructureBreaksPrimitive();
@@ -450,6 +454,7 @@ export function ChartCanvas() {
     candleSeries.attachPrimitive(obPrimitive);
     candleSeries.attachPrimitive(breakersPrimitive);
     candleSeries.attachPrimitive(liqPrimitive);
+    candleSeries.attachPrimitive(inducementPrimitive);
     candleSeries.attachPrimitive(bosChochPrimitive);
     const markersPlugin = createSeriesMarkers(candleSeries, []);
 
@@ -462,6 +467,7 @@ export function ChartCanvas() {
     obPrimitiveRef.current = obPrimitive;
     breakersPrimitiveRef.current = breakersPrimitive;
     liqPrimitiveRef.current = liqPrimitive;
+    inducementPrimitiveRef.current = inducementPrimitive;
     pdPrimitiveRef.current = pdPrimitive;
     sessionsPrimitiveRef.current = sessionsPrimitive;
     bosChochPrimitiveRef.current = bosChochPrimitive;
@@ -655,6 +661,7 @@ export function ChartCanvas() {
       candleSeries.detachPrimitive(obPrimitive);
       candleSeries.detachPrimitive(breakersPrimitive);
       candleSeries.detachPrimitive(liqPrimitive);
+      candleSeries.detachPrimitive(inducementPrimitive);
       candleSeries.detachPrimitive(bosChochPrimitive);
       chart.remove();
       chartRef.current = null;
@@ -666,6 +673,7 @@ export function ChartCanvas() {
       obPrimitiveRef.current = null;
       breakersPrimitiveRef.current = null;
       liqPrimitiveRef.current = null;
+      inducementPrimitiveRef.current = null;
       pdPrimitiveRef.current = null;
       sessionsPrimitiveRef.current = null;
       bosChochPrimitiveRef.current = null;
@@ -705,6 +713,7 @@ export function ChartCanvas() {
     engineConfig.obRequireFvg,
     engineConfig.liquidityScope,
     engineConfig.liquidityAtrTolerance,
+    engineConfig.displacementOnlyWithFvg,
     htfOverlayOptions.hideFilledFvgs,
     htfOverlayOptions.hideWeakObs,
     htfOverlayOptions.showPdhPdl,
@@ -943,6 +952,19 @@ export function ChartCanvas() {
       eqlColor: layers.liquidity.eqlColor,
       pdColor: layers.liquidity.pdColor,
       sweepColor: layers.liquidity.sweepColor,
+    });
+
+    const inducements =
+      layers.inducement.enabled && analysisResult
+        ? selectInducements(
+            analysisResult.inducements,
+            layers.inducement.maxItems
+          )
+        : [];
+    inducementPrimitiveRef.current?.setInducements({
+      inducements,
+      activeColor: layers.inducement.activeColor,
+      takenColor: layers.inducement.takenColor,
     });
 
     const activePd =

@@ -210,6 +210,7 @@ export interface EngineConfig {
   readonly obRequireFvg: boolean;
   readonly liquidityScope: SwingScope;
   readonly liquidityAtrTolerance: number;
+  readonly displacementOnlyWithFvg: boolean;
 }
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
@@ -224,6 +225,7 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   obRequireFvg: true,
   liquidityScope: "major",
   liquidityAtrTolerance: 0.1,
+  displacementOnlyWithFvg: true,
 };
 
 export type StructureBreakType = "BOS" | "CHoCH";
@@ -320,6 +322,42 @@ export interface SessionsResult {
   readonly sweeps: readonly SessionSweep[];
 }
 
+export interface DisplacementCandle {
+  readonly id: string;
+  readonly direction: "bullish" | "bearish";
+  readonly candleTime: number;
+  readonly candleIndex: number;
+  readonly open: number;
+  readonly high: number;
+  readonly low: number;
+  readonly close: number;
+  readonly body: number;
+  readonly range: number;
+  readonly atr: number;
+  readonly atrMultiple: number;
+  readonly bodyRatio: number;
+  readonly formedAt: number;
+  readonly fvgId?: string;
+}
+
+export type InducementStatus = "active" | "taken";
+
+export interface InducementPoint {
+  readonly id: string;
+  readonly direction: "bullish" | "bearish";
+  readonly side: "high" | "low";
+  readonly breakId: string;
+  readonly breakType: StructureBreakType;
+  readonly breakTime: number;
+  readonly swingId: string;
+  readonly price: number;
+  readonly pivotTime: number;
+  readonly pivotIndex: number;
+  readonly formedAt: number;
+  readonly status: InducementStatus;
+  readonly takenAt?: number;
+}
+
 export interface AnalysisResult {
   readonly atr: readonly number[];
   readonly swings: {
@@ -355,5 +393,7 @@ export interface AnalysisResult {
   };
   readonly premiumDiscount: readonly PremiumDiscountRange[];
   readonly sessions: SessionsResult;
+  readonly displacements: readonly DisplacementCandle[];
+  readonly inducements: readonly InducementPoint[];
   readonly lastClosedTime: number | null;
 }

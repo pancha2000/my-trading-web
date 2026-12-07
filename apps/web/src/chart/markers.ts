@@ -1,5 +1,8 @@
 import type { SeriesMarker, Time, UTCTimestamp } from "lightweight-charts";
-import type { AnalysisResult } from "@trading-app/engine";
+import {
+  selectDisplacements,
+  type AnalysisResult,
+} from "@trading-app/engine";
 import type { LayerSettings } from "../store/useChartStore.js";
 
 function toTime(sec: number): UTCTimestamp {
@@ -8,7 +11,7 @@ function toTime(sec: number): UTCTimestamp {
 
 /**
  * Builds lightweight-charts SeriesMarker[] sorted ascending by time for the
- * currently enabled Swings and Market Structure layers.
+ * currently enabled Swings, Market Structure, and Displacement layers.
  */
 export function buildChartMarkers(
   result: AnalysisResult | null,
@@ -56,6 +59,25 @@ export function buildChartMarkers(
         color: layers.swings.majorColor,
         shape: "circle",
         size: 0.9,
+      });
+    }
+  }
+
+  if (layers.displacement.enabled) {
+    const selected = selectDisplacements(
+      result.displacements,
+      layers.displacement.maxItems
+    );
+    for (const disp of selected) {
+      markers.push({
+        time: toTime(disp.candleTime),
+        position: disp.direction === "bullish" ? "belowBar" : "aboveBar",
+        color:
+          disp.direction === "bullish"
+            ? layers.displacement.bullishColor
+            : layers.displacement.bearishColor,
+        shape: "square",
+        size: 0.6,
       });
     }
   }

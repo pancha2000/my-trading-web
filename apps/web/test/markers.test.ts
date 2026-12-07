@@ -32,6 +32,7 @@ describe("buildChartMarkers", () => {
       ...DEFAULT_LAYER_SETTINGS,
       swings: { ...DEFAULT_LAYER_SETTINGS.swings, enabled: false },
       structure: { ...DEFAULT_LAYER_SETTINGS.structure, enabled: false },
+      displacement: { ...DEFAULT_LAYER_SETTINGS.displacement, enabled: false },
     });
     expect(disabled).toEqual([]);
   });

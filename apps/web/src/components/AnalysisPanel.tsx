@@ -23,6 +23,8 @@ type LayerId =
   | "ob"
   | "breakers"
   | "liquidity"
+  | "inducement"
+  | "displacement"
   | "premiumDiscount"
   | "sr"
   | "sessions"
@@ -51,6 +53,8 @@ export function AnalysisPanel() {
     ob: false,
     breakers: false,
     liquidity: false,
+    inducement: false,
+    displacement: false,
     premiumDiscount: false,
     sr: false,
     sessions: false,
@@ -134,6 +138,10 @@ export function AnalysisPanel() {
   const activeSessionLevelCount =
     analysisResult?.sessions.levels.filter((l) => l.status !== "consumed")
       .length ?? 0;
+  const displacementCount = analysisResult?.displacements.length ?? 0;
+  const activeIdmCount =
+    analysisResult?.inducements.filter((i) => i.status === "active").length ??
+    0;
 
   return (
     <aside className="tv-analysis-panel" aria-label="Analysis">
@@ -1714,6 +1722,203 @@ export function AnalysisPanel() {
                     updateLayers((prev) => ({
                       ...prev,
                       sessions: { ...prev.sessions, showSweeps },
+                    }));
+                  }}
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {/* Displacement Layer */}
+        <div className="tv-layer-item">
+          <div className="tv-layer-row">
+            <label className="tv-layer-toggle">
+              <input
+                type="checkbox"
+                checked={layers.displacement.enabled}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  updateLayers((prev) => ({
+                    ...prev,
+                    displacement: { ...prev.displacement, enabled: checked },
+                  }));
+                }}
+              />
+              <span>Displacement</span>
+            </label>
+            <span className="tv-layer-count">
+              {layers.displacement.enabled ? displacementCount : "off"}
+            </span>
+            <button
+              type="button"
+              className="tv-expander-btn"
+              aria-label="Displacement settings"
+              aria-expanded={expanded.displacement}
+              onClick={() => {
+                toggleExpand("displacement");
+              }}
+            >
+              {expanded.displacement ? "▴" : "▾"}
+            </button>
+          </div>
+
+          {expanded.displacement && (
+            <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>Only when it leaves an FVG</span>
+                <input
+                  type="checkbox"
+                  checked={layers.displacement.onlyWithFvg}
+                  onChange={(e) => {
+                    const onlyWithFvg = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      displacement: { ...prev.displacement, onlyWithFvg },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Bullish Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.displacement.bullishColor}
+                  onChange={(e) => {
+                    const bullishColor = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      displacement: { ...prev.displacement, bullishColor },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Bearish Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.displacement.bearishColor}
+                  onChange={(e) => {
+                    const bearishColor = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      displacement: { ...prev.displacement, bearishColor },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Max items</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  step={1}
+                  value={layers.displacement.maxItems}
+                  onChange={(e) => {
+                    const val = Math.max(
+                      1,
+                      Math.min(200, Number(e.target.value) || 25)
+                    );
+                    updateLayers((prev) => ({
+                      ...prev,
+                      displacement: { ...prev.displacement, maxItems: val },
+                    }));
+                  }}
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {/* Inducement Layer */}
+        <div className="tv-layer-item">
+          <div className="tv-layer-row">
+            <label className="tv-layer-toggle">
+              <input
+                type="checkbox"
+                checked={layers.inducement.enabled}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  updateLayers((prev) => ({
+                    ...prev,
+                    inducement: { ...prev.inducement, enabled: checked },
+                  }));
+                }}
+              />
+              <span>Inducement</span>
+            </label>
+            <span className="tv-layer-count">
+              {layers.inducement.enabled ? activeIdmCount : "off"}
+            </span>
+            <button
+              type="button"
+              className="tv-expander-btn"
+              aria-label="Inducement settings"
+              aria-expanded={expanded.inducement}
+              onClick={() => {
+                toggleExpand("inducement");
+              }}
+            >
+              {expanded.inducement ? "▴" : "▾"}
+            </button>
+          </div>
+
+          {expanded.inducement && (
+            <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>Active IDM Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.inducement.activeColor}
+                  onChange={(e) => {
+                    const activeColor = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      inducement: { ...prev.inducement, activeColor },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Taken IDM Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.inducement.takenColor}
+                  onChange={(e) => {
+                    const takenColor = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      inducement: { ...prev.inducement, takenColor },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Max items</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  step={1}
+                  value={layers.inducement.maxItems}
+                  onChange={(e) => {
+                    const val = Math.max(
+                      1,
+                      Math.min(50, Number(e.target.value) || 10)
+                    );
+                    updateLayers((prev) => ({
+                      ...prev,
+                      inducement: { ...prev.inducement, maxItems: val },
                     }));
                   }}
                 />

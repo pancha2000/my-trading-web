@@ -1,8 +1,10 @@
 import { computeAtr } from "./atr.js";
 import { detectStructureBreaks } from "./bosChoch.js";
 import { detectBreakers } from "./breaker.js";
+import { detectDisplacements } from "./displacement.js";
 import { detectFvgs } from "./fvg.js";
 import { detectIfvgs } from "./ifvg.js";
+import { detectInducements } from "./inducement.js";
 import { detectLiquidity } from "./liquidity.js";
 import { detectOrderBlocks } from "./ob.js";
 import { detectPremiumDiscount } from "./premiumDiscount.js";
@@ -19,9 +21,11 @@ import {
   type AnalysisResult,
   type BreakerBlock,
   type Candle,
+  type DisplacementCandle,
   type EngineConfig,
   type FvgZone,
   type IfvgZone,
+  type InducementPoint,
   type LiquidityLevel,
   type LiquidityLevelSweep,
   type LiquiditySweepRecord,
@@ -96,6 +100,8 @@ export class IncrementalEngineSession {
     levels: [],
     sweeps: [],
   };
+  private displacements: DisplacementCandle[] = [];
+  private inducements: InducementPoint[] = [];
 
   constructor(
     maxCandles = DEFAULT_MAX_CANDLES,
@@ -182,6 +188,17 @@ export class IncrementalEngineSession {
     this.liquidity = detectLiquidity(this.candles, liqSwings, this.atr, config);
     this.premiumDiscount = detectPremiumDiscount(this.majorSwings);
     this.sessions = detectSessions(this.candles, this.nyTimeResolver);
+    this.displacements = detectDisplacements(
+      this.candles,
+      this.atr,
+      this.fvgs,
+      config
+    );
+    this.inducements = detectInducements(
+      this.candles,
+      this.majorBreaks.breaks,
+      this.internalSwings
+    );
     this.hasState = true;
 
     return this.buildResult();
@@ -249,6 +266,26 @@ export class IncrementalEngineSession {
     if (fvgChanged) {
       this.fvgs = detectFvgs(this.candles, this.atr, config);
       this.ifvgs = detectIfvgs(this.candles, this.fvgs);
+    }
+
+    const displacementChanged =
+      config.displacementOnlyWithFvg !== prev.displacementOnlyWithFvg ||
+      (fvgChanged && config.displacementOnlyWithFvg);
+    if (displacementChanged) {
+      this.displacements = detectDisplacements(
+        this.candles,
+        this.atr,
+        this.fvgs,
+        config
+      );
+    }
+
+    if (internalSwingChanged || majorSwingChanged) {
+      this.inducements = detectInducements(
+        this.candles,
+        this.majorBreaks.breaks,
+        this.internalSwings
+      );
     }
 
     const obFlagsChanged =
@@ -429,6 +466,17 @@ export class IncrementalEngineSession {
       this.config
     );
     this.sessions = detectSessions(this.candles, this.nyTimeResolver);
+    this.displacements = detectDisplacements(
+      this.candles,
+      this.atr,
+      this.fvgs,
+      this.config
+    );
+    this.inducements = detectInducements(
+      this.candles,
+      this.majorBreaks.breaks,
+      this.internalSwings
+    );
 
     return this.buildResult();
   }
@@ -471,6 +519,8 @@ export class IncrementalEngineSession {
       liquidity: this.liquidity,
       premiumDiscount: this.premiumDiscount,
       sessions: this.sessions,
+      displacements: this.displacements,
+      inducements: this.inducements,
       lastClosedTime: lastCandle ? lastCandle.time : null,
     };
   }
@@ -488,6 +538,7 @@ function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
     a.obUseWick === b.obUseWick &&
     a.obRequireFvg === b.obRequireFvg &&
     a.liquidityScope === b.liquidityScope &&
-    a.liquidityAtrTolerance === b.liquidityAtrTolerance
+    a.liquidityAtrTolerance === b.liquidityAtrTolerance &&
+    a.displacementOnlyWithFvg === b.displacementOnlyWithFvg
   );
 }
