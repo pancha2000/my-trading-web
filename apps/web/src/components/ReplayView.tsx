@@ -19,6 +19,8 @@ import {
   SESSION_LABELS,
   TIMEFRAMES,
   analyze,
+  applyHtfAlignmentToTradeSetups,
+  computeTradeSetupStats,
   filterClosedHtfCandles,
   getActivePremiumDiscount,
   projectHtfAnalysis,
@@ -32,6 +34,7 @@ import {
   selectOrderBlocks,
   selectStructureBreaks,
   selectTopSrZones,
+  selectTradeSetups,
   type AnalysisResult,
   type Candle,
   type HtfBreakerItem,
@@ -57,6 +60,7 @@ import {
 } from "../chart/sessionsPrimitive.js";
 import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
 import { StructureBreaksPrimitive } from "../chart/structureBreaksPrimitive.js";
+import { TradeSetupPrimitive } from "../chart/tradeSetupPrimitive.js";
 import { fetchKlines } from "../lib/api.js";
 import { formatPrice } from "../lib/candles.js";
 import { layersToEngineConfig, useChartStore } from "../store/useChartStore.js";
@@ -136,6 +140,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     | "disp"
     | "idm"
     | "sess"
+    | "setups"
     | "htf"
   >("breaks");
   const htfRawCacheRef = useRef<Map<string, AnalysisResult>>(new Map());
@@ -155,6 +160,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
   const pdPrimitiveRef = useRef<PremiumDiscountPrimitive | null>(null);
   const sessionsPrimitiveRef = useRef<SessionsPrimitive | null>(null);
   const bosPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
+  const tradeSetupPrimitiveRef = useRef<TradeSetupPrimitive | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -224,6 +230,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     const pdPrimitive = new PremiumDiscountPrimitive();
     const sessionsPrimitive = new SessionsPrimitive();
     const bosPrimitive = new StructureBreaksPrimitive();
+    const tradeSetupPrimitive = new TradeSetupPrimitive();
     candleSeries.attachPrimitive(sessionsPrimitive);
     candleSeries.attachPrimitive(pdPrimitive);
     candleSeries.attachPrimitive(srPrimitive);
@@ -234,6 +241,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     candleSeries.attachPrimitive(liqPrimitive);
     candleSeries.attachPrimitive(inducementPrimitive);
     candleSeries.attachPrimitive(bosPrimitive);
+    candleSeries.attachPrimitive(tradeSetupPrimitive);
     const markersPlugin = createSeriesMarkers(candleSeries, []);
 
     chartRef.current = chart;
@@ -249,6 +257,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     pdPrimitiveRef.current = pdPrimitive;
     sessionsPrimitiveRef.current = sessionsPrimitive;
     bosPrimitiveRef.current = bosPrimitive;
+    tradeSetupPrimitiveRef.current = tradeSetupPrimitive;
     markersPluginRef.current = markersPlugin;
 
     const ro = new ResizeObserver((entries) => {
@@ -274,6 +283,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       candleSeries.detachPrimitive(liqPrimitive);
       candleSeries.detachPrimitive(inducementPrimitive);
       candleSeries.detachPrimitive(bosPrimitive);
+      candleSeries.detachPrimitive(tradeSetupPrimitive);
       chart.remove();
     };
   }, []);
@@ -579,6 +589,23 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     sessionsPrimitiveRef.current?.setSessions(
       buildSessionsRenderConfig(analysis, timeframe, layers.sessions, currentPrice)
     );
+    const alignedSetups = analysis
+      ? applyHtfAlignmentToTradeSetups(
+          analysis.tradeSetups,
+          htfOverlays,
+          layers.htf.enabled
+        )
+      : [];
+    const visibleSetups =
+      layers.tradeSetup.enabled && analysis
+        ? selectTradeSetups(alignedSetups, layers.tradeSetup.maxItems)
+        : [];
+    tradeSetupPrimitiveRef.current?.setSetups({
+      setups: visibleSetups,
+      entryColor: layers.tradeSetup.entryColor,
+      slColor: layers.tradeSetup.slColor,
+      tpColor: layers.tradeSetup.tpColor,
+    });
   }, [visibleCandles, analysis, htfOverlays, layers, scopeFilter, timeframe]);
 
   const debugEvents = useMemo(() => {
@@ -642,6 +669,21 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     if (!analysis) return [];
     return [...analysis.inducements].reverse();
   }, [analysis]);
+
+  const debugSetups = useMemo(() => {
+    if (!analysis) return [];
+    const aligned = applyHtfAlignmentToTradeSetups(
+      analysis.tradeSetups,
+      htfOverlays,
+      layers.htf.enabled
+    );
+    return [...aligned].reverse();
+  }, [analysis, htfOverlays, layers.htf.enabled]);
+
+  const setupStats = useMemo(
+    () => computeTradeSetupStats(debugSetups),
+    [debugSetups]
+  );
 
   const debugSessionEvents = useMemo(() => {
     if (!analysis) return [];
@@ -1011,6 +1053,15 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
               </button>
               <button
                 type="button"
+                className={`tv-scale-btn ${debugTab === "setups" ? "is-active" : ""}`}
+                onClick={() => {
+                  setDebugTab("setups");
+                }}
+              >
+                Setups ({debugSetups.length})
+              </button>
+              <button
+                type="button"
                 className={`tv-scale-btn ${debugTab === "htf" ? "is-active" : ""}`}
                 onClick={() => {
                   setDebugTab("htf");
@@ -1343,6 +1394,73 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
                   ))}
                 </tbody>
               </table>
+            ) : debugTab === "setups" ? (
+              <div>
+                <div
+                  style={{
+                    fontSize: "11px",
+                    padding: "6px 8px",
+                    borderBottom: "1px solid #2a2e39",
+                    color: "#9598a1",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    gap: "8px",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span>Analysis, not financial advice</span>
+                  <span>
+                    Win:{" "}
+                    {setupStats.resolved > 0
+                      ? `${(setupStats.winRate * 100).toFixed(1)}% (${String(setupStats.wins)}/${String(setupStats.resolved)})`
+                      : "—"}
+                    {" · "}
+                    Avg R:{" "}
+                    {setupStats.resolved > 0
+                      ? `${setupStats.averageR >= 0 ? "+" : ""}${setupStats.averageR.toFixed(2)}R`
+                      : "—"}
+                  </span>
+                </div>
+                <table className="tv-replay-table">
+                  <thead>
+                    <tr>
+                      <th>Side</th>
+                      <th>Score / Reasons</th>
+                      <th>Entry / SL / TP</th>
+                      <th>R:R</th>
+                      <th>Status</th>
+                      <th>Formed → End</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {debugSetups.map((s) => (
+                      <tr key={s.id}>
+                        <td className={`is-${s.direction === "long" ? "bullish" : "bearish"}`}>
+                          {s.direction} ({s.poiKind})
+                        </td>
+                        <td title={s.reasonsLine}>
+                          <strong>{String(s.score)}</strong> · {s.reasonsLine}
+                        </td>
+                        <td>
+                          {formatPrice(s.entry, precision)} /{" "}
+                          {formatPrice(s.stopLoss, precision)} /{" "}
+                          {formatPrice(s.tp2 ?? s.tp1, precision)}
+                        </td>
+                        <td>{s.rewardRisk.toFixed(1)}R</td>
+                        <td>{s.status}</td>
+                        <td>
+                          {formatUtcShort(s.formedAt)} →{" "}
+                          {s.resolvedAt !== undefined
+                            ? formatUtcShort(s.resolvedAt)
+                            : s.filledAt !== undefined
+                              ? `fill ${formatUtcShort(s.filledAt)}`
+                              : "open"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             ) : (
               <table className="tv-replay-table">
                 <thead>

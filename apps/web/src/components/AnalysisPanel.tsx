@@ -2,11 +2,14 @@ import { useState } from "react";
 import {
   TIMEFRAMES,
   TIMEFRAME_SECONDS,
+  applyHtfAlignmentToTradeSetups,
+  computeTradeSetupStats,
   resolveHtfTimeframes,
   type HtfMode,
   type StructureBreakScopeSetting,
   type SwingScope,
   type Timeframe,
+  type TradeEntryMode,
 } from "@trading-app/engine";
 import {
   detectLayerPreset,
@@ -28,7 +31,8 @@ type LayerId =
   | "premiumDiscount"
   | "sr"
   | "sessions"
-  | "htf";
+  | "htf"
+  | "tradeSetup";
 
 const TREND_LABELS = {
   bullish: "Bullish",
@@ -59,6 +63,7 @@ export function AnalysisPanel() {
     sr: false,
     sessions: false,
     htf: false,
+    tradeSetup: false,
   });
 
   const resolvedHtfs = resolveHtfTimeframes(timeframe, layers.htf);
@@ -142,6 +147,14 @@ export function AnalysisPanel() {
   const activeIdmCount =
     analysisResult?.inducements.filter((i) => i.status === "active").length ??
     0;
+  const alignedTradeSetups = analysisResult
+    ? applyHtfAlignmentToTradeSetups(
+        analysisResult.tradeSetups,
+        htfOverlays,
+        layers.htf.enabled
+      )
+    : [];
+  const tradeSetupStats = computeTradeSetupStats(alignedTradeSetups);
 
   return (
     <aside className="tv-analysis-panel" aria-label="Analysis">
@@ -2119,6 +2132,192 @@ export function AnalysisPanel() {
                   }}
                 />
               </label>
+            </div>
+          )}
+        </div>
+
+        {/* Trade Setup Layer */}
+        <div className="tv-layer-item">
+          <div className="tv-layer-row">
+            <label className="tv-layer-toggle">
+              <input
+                type="checkbox"
+                checked={layers.tradeSetup.enabled}
+                onChange={(e) => {
+                  const enabled = e.target.checked;
+                  updateLayers((prev) => ({
+                    ...prev,
+                    tradeSetup: { ...prev.tradeSetup, enabled },
+                  }));
+                }}
+              />
+              <span>Trade setup</span>
+            </label>
+            <span className="tv-layer-count">
+              {layers.tradeSetup.enabled ? tradeSetupStats.total : "off"}
+            </span>
+            <button
+              type="button"
+              className="tv-expander-btn"
+              aria-label="Trade setup settings"
+              aria-expanded={expanded.tradeSetup}
+              onClick={() => {
+                toggleExpand("tradeSetup");
+              }}
+            >
+              {expanded.tradeSetup ? "▴" : "▾"}
+            </button>
+          </div>
+
+          <div
+            style={{
+              padding: "2px 10px 6px",
+              fontSize: "10px",
+              color: "#9598a1",
+              lineHeight: 1.35,
+            }}
+          >
+            <div>Analysis, not financial advice</div>
+            <div>
+              Win rate:{" "}
+              <strong>
+                {tradeSetupStats.resolved > 0
+                  ? `${(tradeSetupStats.winRate * 100).toFixed(1)}% (${String(tradeSetupStats.wins)}/${String(tradeSetupStats.resolved)})`
+                  : "—"}
+              </strong>
+              {" · "}
+              Avg R:{" "}
+              <strong>
+                {tradeSetupStats.resolved > 0
+                  ? `${tradeSetupStats.averageR >= 0 ? "+" : ""}${tradeSetupStats.averageR.toFixed(2)}R`
+                  : "—"}
+              </strong>
+            </div>
+          </div>
+
+          {expanded.tradeSetup && (
+            <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>Entry mode</span>
+                <select
+                  value={layers.tradeSetup.entryMode}
+                  onChange={(e) => {
+                    const entryMode = e.target.value as TradeEntryMode;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, entryMode },
+                    }));
+                  }}
+                >
+                  <option value="midpoint">Midpoint (50%)</option>
+                  <option value="nearEdge">Near edge</option>
+                </select>
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Min R:R</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  step={0.5}
+                  value={layers.tradeSetup.minRr}
+                  onChange={(e) => {
+                    const val = Math.max(
+                      1,
+                      Math.min(10, Number(e.target.value) || 2)
+                    );
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, minRr: val },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Max setups</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  step={1}
+                  value={layers.tradeSetup.maxItems}
+                  onChange={(e) => {
+                    const val = Math.max(
+                      1,
+                      Math.min(30, Number(e.target.value) || 5)
+                    );
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, maxItems: val },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Entry Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.tradeSetup.entryColor}
+                  onChange={(e) => {
+                    const entryColor = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, entryColor },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>SL Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.tradeSetup.slColor}
+                  onChange={(e) => {
+                    const slColor = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, slColor },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>TP Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.tradeSetup.tpColor}
+                  onChange={(e) => {
+                    const tpColor = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, tpColor },
+                    }));
+                  }}
+                />
+              </label>
+
+              <div
+                style={{
+                  fontSize: "10px",
+                  color: "#9598a1",
+                  paddingTop: "2px",
+                }}
+              >
+                Pending {String(tradeSetupStats.pending)} · Active{" "}
+                {String(tradeSetupStats.active)} · TP1{" "}
+                {String(tradeSetupStats.tp1)} · TP2{" "}
+                {String(tradeSetupStats.tp2)} · SL{" "}
+                {String(tradeSetupStats.stopped)} · Exp{" "}
+                {String(tradeSetupStats.expired)}
+              </div>
             </div>
           )}
         </div>

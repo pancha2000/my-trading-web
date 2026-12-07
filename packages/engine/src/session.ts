@@ -16,6 +16,7 @@ import {
 import { detectSrZones } from "./sr.js";
 import { detectMarketStructure } from "./structure.js";
 import { detectSwingAt, detectSwings } from "./swings.js";
+import { detectTradeSetups } from "./tradeSetup.js";
 import {
   DEFAULT_ENGINE_CONFIG,
   type AnalysisResult,
@@ -36,6 +37,7 @@ import {
   type StructureBreak,
   type StructureLabel,
   type SwingPoint,
+  type TradeSetup,
   type TrendDirection,
 } from "./types.js";
 
@@ -102,6 +104,7 @@ export class IncrementalEngineSession {
   };
   private displacements: DisplacementCandle[] = [];
   private inducements: InducementPoint[] = [];
+  private tradeSetups: TradeSetup[] = [];
 
   constructor(
     maxCandles = DEFAULT_MAX_CANDLES,
@@ -199,6 +202,7 @@ export class IncrementalEngineSession {
       this.majorBreaks.breaks,
       this.internalSwings
     );
+    this.tradeSetups = this.computeTradeSetups();
     this.hasState = true;
 
     return this.buildResult();
@@ -343,6 +347,21 @@ export class IncrementalEngineSession {
       );
     }
 
+    const setupFlagsChanged =
+      config.setupEntryMode !== prev.setupEntryMode ||
+      config.setupMinRr !== prev.setupMinRr;
+    if (
+      internalSwingChanged ||
+      majorSwingChanged ||
+      fvgChanged ||
+      displacementChanged ||
+      obFlagsChanged ||
+      liqChanged ||
+      setupFlagsChanged
+    ) {
+      this.tradeSetups = this.computeTradeSetups();
+    }
+
     return this.buildResult();
   }
 
@@ -477,8 +496,37 @@ export class IncrementalEngineSession {
       this.majorBreaks.breaks,
       this.internalSwings
     );
+    this.tradeSetups = this.computeTradeSetups();
 
     return this.buildResult();
+  }
+
+  private computeTradeSetups(): TradeSetup[] {
+    return detectTradeSetups(
+      {
+        candles: this.candles,
+        atr: this.atr,
+        majorSwings: this.majorSwings,
+        internalSwings: this.internalSwings,
+        structureLabels: this.structure.labels,
+        majorBreaks: this.majorBreaks.breaks,
+        internalBreaks: this.internalBreaks.breaks,
+        majorSweeps: this.majorBreaks.sweeps,
+        internalSweeps: this.internalBreaks.sweeps,
+        fvgs: this.fvgs,
+        orderBlocks: [...this.internalObs, ...this.majorObs],
+        breakers: [...this.internalBreakers, ...this.majorBreakers],
+        liquidityLevels: this.liquidity.levels,
+        liquiditySweeps: this.liquidity.sweeps,
+        sessionLevels: this.sessions.levels,
+        sessionSweeps: this.sessions.sweeps,
+        killZones: this.sessions.killZones,
+        inducements: this.inducements,
+        premiumDiscount: this.premiumDiscount,
+        displacements: this.displacements,
+      },
+      this.config
+    );
   }
 
   getCandleCount(): number {
@@ -521,6 +569,7 @@ export class IncrementalEngineSession {
       sessions: this.sessions,
       displacements: this.displacements,
       inducements: this.inducements,
+      tradeSetups: this.tradeSetups,
       lastClosedTime: lastCandle ? lastCandle.time : null,
     };
   }
@@ -539,6 +588,8 @@ function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
     a.obRequireFvg === b.obRequireFvg &&
     a.liquidityScope === b.liquidityScope &&
     a.liquidityAtrTolerance === b.liquidityAtrTolerance &&
-    a.displacementOnlyWithFvg === b.displacementOnlyWithFvg
+    a.displacementOnlyWithFvg === b.displacementOnlyWithFvg &&
+    a.setupEntryMode === b.setupEntryMode &&
+    a.setupMinRr === b.setupMinRr
   );
 }

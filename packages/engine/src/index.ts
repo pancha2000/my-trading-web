@@ -59,6 +59,15 @@ export {
   getActivePremiumDiscount,
 } from "./premiumDiscount.js";
 export {
+  applyHtfAlignmentToTradeSetups,
+  computeTradeSetupStats,
+  detectTradeSetups,
+  selectTradeSetups,
+  type TradeSetupConfig,
+  type TradeSetupEngineInputs,
+  type TradeSetupHtfInput,
+} from "./tradeSetup.js";
+export {
   KILL_ZONE_DEFS,
   KILL_ZONE_LABELS,
   SESSION_DEFS,

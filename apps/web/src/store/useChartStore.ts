@@ -9,11 +9,13 @@ import {
   type StructureBreakScopeSetting,
   type SwingScope,
   type Timeframe,
+  type TradeEntryMode,
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v13";
+const STORAGE_KEY = "trading-app:settings:v14";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v13",
   "trading-app:settings:v12",
   "trading-app:settings:v11",
   "trading-app:settings:v10",
@@ -149,6 +151,15 @@ export interface LayerSettings {
     takenColor: string;
     maxItems: number;
   };
+  tradeSetup: {
+    enabled: boolean;
+    entryMode: TradeEntryMode;
+    minRr: number;
+    maxItems: number;
+    entryColor: string;
+    slColor: string;
+    tpColor: string;
+  };
 }
 
 export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
@@ -273,6 +284,15 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     takenColor: "#9598a1",
     maxItems: 10,
   },
+  tradeSetup: {
+    enabled: true,
+    entryMode: DEFAULT_ENGINE_CONFIG.setupEntryMode,
+    minRr: DEFAULT_ENGINE_CONFIG.setupMinRr,
+    maxItems: 5,
+    entryColor: "#2962ff",
+    slColor: "#ef5350",
+    tpColor: "#26a69a",
+  },
 };
 
 interface PersistedSettings {
@@ -340,6 +360,7 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
   const sess = r.sessions;
   const disp = r.displacement;
   const idm = r.inducement;
+  const setup = r.tradeSetup;
   return {
     swings: {
       enabled:
@@ -766,6 +787,40 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         DEFAULT_LAYER_SETTINGS.inducement.maxItems
       ),
     },
+    tradeSetup: {
+      enabled:
+        typeof setup?.enabled === "boolean"
+          ? setup.enabled
+          : DEFAULT_LAYER_SETTINGS.tradeSetup.enabled,
+      entryMode:
+        setup?.entryMode === "midpoint" || setup?.entryMode === "nearEdge"
+          ? setup.entryMode
+          : DEFAULT_LAYER_SETTINGS.tradeSetup.entryMode,
+      minRr: clampFloat(
+        setup?.minRr,
+        1.0,
+        10.0,
+        DEFAULT_LAYER_SETTINGS.tradeSetup.minRr
+      ),
+      maxItems: clampInt(
+        setup?.maxItems,
+        1,
+        30,
+        DEFAULT_LAYER_SETTINGS.tradeSetup.maxItems
+      ),
+      entryColor: pickColor(
+        setup?.entryColor,
+        DEFAULT_LAYER_SETTINGS.tradeSetup.entryColor
+      ),
+      slColor: pickColor(
+        setup?.slColor,
+        DEFAULT_LAYER_SETTINGS.tradeSetup.slColor
+      ),
+      tpColor: pickColor(
+        setup?.tpColor,
+        DEFAULT_LAYER_SETTINGS.tradeSetup.tpColor
+      ),
+    },
   };
 }
 
@@ -838,6 +893,7 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     sessions: false,
     displacement: false,
     inducement: false,
+    tradeSetup: false,
   },
   full: {
     swings: true,
@@ -854,6 +910,7 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     sessions: true,
     displacement: true,
     inducement: true,
+    tradeSetup: true,
   },
   minimal: {
     swings: false,
@@ -870,6 +927,7 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     sessions: false,
     displacement: false,
     inducement: false,
+    tradeSetup: false,
   },
 };
 
@@ -896,6 +954,7 @@ export function applyLayerPreset(
     sessions: { ...prev.sessions, enabled: flags.sessions },
     displacement: { ...prev.displacement, enabled: flags.displacement },
     inducement: { ...prev.inducement, enabled: flags.inducement },
+    tradeSetup: { ...prev.tradeSetup, enabled: flags.tradeSetup },
   };
 }
 
@@ -916,7 +975,8 @@ export function detectLayerPreset(layers: LayerSettings): LayerPreset | null {
       layers.htf.enabled === flags.htf &&
       layers.sessions.enabled === flags.sessions &&
       layers.displacement.enabled === flags.displacement &&
-      layers.inducement.enabled === flags.inducement
+      layers.inducement.enabled === flags.inducement &&
+      layers.tradeSetup.enabled === flags.tradeSetup
     ) {
       return preset;
     }
@@ -938,6 +998,8 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     liquidityScope: layers.liquidity.scope,
     liquidityAtrTolerance: layers.liquidity.atrTolerance,
     displacementOnlyWithFvg: layers.displacement.onlyWithFvg,
+    setupEntryMode: layers.tradeSetup.entryMode,
+    setupMinRr: layers.tradeSetup.minRr,
   };
 }
 

@@ -385,6 +385,50 @@ describe("no look-ahead property", () => {
         );
       expect(prefix.inducements).toEqual(expectedIdms);
 
+      // Trade setup invariance (immutable entry/SL/TP/score + causal lifecycle status as of cutoff)
+      const expectedSetups = full.tradeSetups
+        .filter((s) => s.formedAt <= cutoff)
+        .map((s) => {
+          const isExpired = s.expiredAt !== undefined && s.expiredAt <= cutoff;
+          const isStopped = s.stoppedAt !== undefined && s.stoppedAt <= cutoff;
+          const isTp2 = s.tp2At !== undefined && s.tp2At <= cutoff;
+          const isTp1 = s.tp1At !== undefined && s.tp1At <= cutoff;
+          const isFilled = s.filledAt !== undefined && s.filledAt <= cutoff;
+          return {
+            id: s.id,
+            direction: s.direction,
+            entry: s.entry,
+            stopLoss: s.stopLoss,
+            tp1: s.tp1,
+            tp2: s.tp2,
+            score: s.score,
+            formedAt: s.formedAt,
+            status: isExpired
+              ? ("expired" as const)
+              : isStopped
+                ? ("stopped" as const)
+                : isTp2
+                  ? ("tp2" as const)
+                  : isTp1
+                    ? ("tp1" as const)
+                    : isFilled
+                      ? ("active" as const)
+                      : ("pending" as const),
+          };
+        });
+      const actualSetups = prefix.tradeSetups.map((s) => ({
+        id: s.id,
+        direction: s.direction,
+        entry: s.entry,
+        stopLoss: s.stopLoss,
+        tp1: s.tp1,
+        tp2: s.tp2,
+        score: s.score,
+        formedAt: s.formedAt,
+        status: s.status,
+      }));
+      expect(actualSetups).toEqual(expectedSetups);
+
       // S/R zones invariance (immutable bounds + causal status as of cutoff)
       const expectedZones = full.srZones
         .filter((z) => z.formedAt <= cutoff)

@@ -211,6 +211,8 @@ export interface EngineConfig {
   readonly liquidityScope: SwingScope;
   readonly liquidityAtrTolerance: number;
   readonly displacementOnlyWithFvg: boolean;
+  readonly setupEntryMode: TradeEntryMode;
+  readonly setupMinRr: number;
 }
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
@@ -226,6 +228,8 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   liquidityScope: "major",
   liquidityAtrTolerance: 0.1,
   displacementOnlyWithFvg: true,
+  setupEntryMode: "midpoint",
+  setupMinRr: 2,
 };
 
 export type StructureBreakType = "BOS" | "CHoCH";
@@ -358,6 +362,68 @@ export interface InducementPoint {
   readonly takenAt?: number;
 }
 
+export type TradeDirection = "long" | "short";
+export type TradeEntryMode = "midpoint" | "nearEdge";
+export type TradePoiKind = "ob" | "fvg" | "breaker";
+export type TradeSetupStatus =
+  | "pending"
+  | "active"
+  | "tp1"
+  | "tp2"
+  | "stopped"
+  | "expired";
+
+export interface TradeSetup {
+  readonly id: string;
+  readonly direction: TradeDirection;
+  readonly poiKind: TradePoiKind;
+  readonly poiId: string;
+  readonly poiLow: number;
+  readonly poiHigh: number;
+  readonly entry: number;
+  readonly stopLoss: number;
+  readonly tp1: number;
+  readonly tp2: number | null;
+  readonly risk: number;
+  readonly tp1Rr: number;
+  readonly tp2Rr: number | null;
+  readonly rewardRisk: number;
+  readonly score: number;
+  readonly reasons: readonly string[];
+  readonly reasonsLine: string;
+  readonly htfAligned: boolean;
+  readonly hasSweep: boolean;
+  readonly hasValidPoiBonus: boolean;
+  readonly inPdZone: boolean;
+  readonly inKillZone: boolean;
+  readonly hasDisplacement: boolean;
+  readonly formedAt: number;
+  readonly formIndex: number;
+  readonly status: TradeSetupStatus;
+  readonly filledAt?: number;
+  readonly tp1At?: number;
+  readonly tp2At?: number;
+  readonly stoppedAt?: number;
+  readonly expiredAt?: number;
+  readonly resolvedAt?: number;
+  readonly realizedR: number | null;
+}
+
+export interface TradeSetupStats {
+  readonly total: number;
+  readonly resolved: number;
+  readonly wins: number;
+  readonly losses: number;
+  readonly pending: number;
+  readonly active: number;
+  readonly tp1: number;
+  readonly tp2: number;
+  readonly stopped: number;
+  readonly expired: number;
+  readonly winRate: number;
+  readonly averageR: number;
+}
+
 export interface AnalysisResult {
   readonly atr: readonly number[];
   readonly swings: {
@@ -395,5 +461,6 @@ export interface AnalysisResult {
   readonly sessions: SessionsResult;
   readonly displacements: readonly DisplacementCandle[];
   readonly inducements: readonly InducementPoint[];
+  readonly tradeSetups: readonly TradeSetup[];
   readonly lastClosedTime: number | null;
 }

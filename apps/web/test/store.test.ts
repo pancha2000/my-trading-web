@@ -144,6 +144,15 @@ describe("useChartStore persistence and presets", () => {
         takenColor: "#444444",
         maxItems: 15,
       },
+      tradeSetup: {
+        enabled: false,
+        entryMode: "nearEdge",
+        minRr: 2.5,
+        maxItems: 8,
+        entryColor: "#555555",
+        slColor: "#666666",
+        tpColor: "#777777",
+      },
     };
 
     savePersistedSettings(
@@ -211,6 +220,7 @@ describe("useChartStore persistence and presets", () => {
         full.sessions,
         full.displacement,
         full.inducement,
+        full.tradeSetup,
       ].every((layer) => layer.enabled)
     ).toBe(true);
     expect(full.liquidity.showPdhPdl).toBe(false);

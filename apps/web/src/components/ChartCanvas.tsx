@@ -17,6 +17,7 @@ import {
 } from "lightweight-charts";
 import {
   TIMEFRAME_SECONDS,
+  applyHtfAlignmentToTradeSetups,
   getActivePremiumDiscount,
   resolveHtfTimeframes,
   selectBreakers,
@@ -28,6 +29,7 @@ import {
   selectOrderBlocks,
   selectStructureBreaks,
   selectTopSrZones,
+  selectTradeSetups,
   type Candle,
   type EngineConfig,
   type HtfBreakerItem,
@@ -57,6 +59,7 @@ import {
 } from "../chart/sessionsPrimitive.js";
 import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
 import { StructureBreaksPrimitive } from "../chart/structureBreaksPrimitive.js";
+import { TradeSetupPrimitive } from "../chart/tradeSetupPrimitive.js";
 import { AnalysisWorkerClient } from "../lib/analysisClient.js";
 import type { HtfSeriesPayload } from "../workers/analysis.worker.js";
 import { fetchKlines } from "../lib/api.js";
@@ -167,6 +170,7 @@ export function ChartCanvas() {
   const pdPrimitiveRef = useRef<PremiumDiscountPrimitive | null>(null);
   const sessionsPrimitiveRef = useRef<SessionsPrimitive | null>(null);
   const bosChochPrimitiveRef = useRef<StructureBreaksPrimitive | null>(null);
+  const tradeSetupPrimitiveRef = useRef<TradeSetupPrimitive | null>(null);
   const workerClientRef = useRef<AnalysisWorkerClient | null>(null);
 
   const candlesRef = useRef<Candle[]>([]);
@@ -446,6 +450,7 @@ export function ChartCanvas() {
     const pdPrimitive = new PremiumDiscountPrimitive();
     const sessionsPrimitive = new SessionsPrimitive();
     const bosChochPrimitive = new StructureBreaksPrimitive();
+    const tradeSetupPrimitive = new TradeSetupPrimitive();
     candleSeries.attachPrimitive(sessionsPrimitive);
     candleSeries.attachPrimitive(pdPrimitive);
     candleSeries.attachPrimitive(srPrimitive);
@@ -456,6 +461,7 @@ export function ChartCanvas() {
     candleSeries.attachPrimitive(liqPrimitive);
     candleSeries.attachPrimitive(inducementPrimitive);
     candleSeries.attachPrimitive(bosChochPrimitive);
+    candleSeries.attachPrimitive(tradeSetupPrimitive);
     const markersPlugin = createSeriesMarkers(candleSeries, []);
 
     chartRef.current = chart;
@@ -471,6 +477,7 @@ export function ChartCanvas() {
     pdPrimitiveRef.current = pdPrimitive;
     sessionsPrimitiveRef.current = sessionsPrimitive;
     bosChochPrimitiveRef.current = bosChochPrimitive;
+    tradeSetupPrimitiveRef.current = tradeSetupPrimitive;
     markersPluginRef.current = markersPlugin;
 
     const resizeObserver = new ResizeObserver((entries) => {
@@ -663,6 +670,7 @@ export function ChartCanvas() {
       candleSeries.detachPrimitive(liqPrimitive);
       candleSeries.detachPrimitive(inducementPrimitive);
       candleSeries.detachPrimitive(bosChochPrimitive);
+      candleSeries.detachPrimitive(tradeSetupPrimitive);
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
@@ -677,6 +685,7 @@ export function ChartCanvas() {
       pdPrimitiveRef.current = null;
       sessionsPrimitiveRef.current = null;
       bosChochPrimitiveRef.current = null;
+      tradeSetupPrimitiveRef.current = null;
       markersPluginRef.current = null;
     };
   }, [applyAllCandlesToChart, triggerAnalysis, triggerHtfAnalysis]);
@@ -714,6 +723,8 @@ export function ChartCanvas() {
     engineConfig.liquidityScope,
     engineConfig.liquidityAtrTolerance,
     engineConfig.displacementOnlyWithFvg,
+    engineConfig.setupEntryMode,
+    engineConfig.setupMinRr,
     htfOverlayOptions.hideFilledFvgs,
     htfOverlayOptions.hideWeakObs,
     htfOverlayOptions.showPdhPdl,
@@ -987,6 +998,24 @@ export function ChartCanvas() {
         currentPrice
       )
     );
+
+    const alignedSetups = analysisResult
+      ? applyHtfAlignmentToTradeSetups(
+          analysisResult.tradeSetups,
+          htfOverlays,
+          layers.htf.enabled
+        )
+      : [];
+    const visibleSetups =
+      layers.tradeSetup.enabled && analysisResult
+        ? selectTradeSetups(alignedSetups, layers.tradeSetup.maxItems)
+        : [];
+    tradeSetupPrimitiveRef.current?.setSetups({
+      setups: visibleSetups,
+      entryColor: layers.tradeSetup.entryColor,
+      slColor: layers.tradeSetup.slColor,
+      tpColor: layers.tradeSetup.tpColor,
+    });
   }, [analysisResult, htfOverlays, layers, timeframe]);
 
   useEffect(() => {

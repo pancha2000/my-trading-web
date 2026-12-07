@@ -16,6 +16,7 @@ import {
 import { detectSrZones } from "./sr.js";
 import { detectMarketStructure } from "./structure.js";
 import { detectSwings } from "./swings.js";
+import { detectTradeSetups } from "./tradeSetup.js";
 import {
   DEFAULT_ENGINE_CONFIG,
   type AnalysisResult,
@@ -72,6 +73,31 @@ export function analyze(
     majorBreaks.breaks,
     internalSwings
   );
+  const tradeSetups = detectTradeSetups(
+    {
+      candles,
+      atr,
+      majorSwings,
+      internalSwings,
+      structureLabels: structure.labels,
+      majorBreaks: majorBreaks.breaks,
+      internalBreaks: internalBreaks.breaks,
+      majorSweeps: majorBreaks.sweeps,
+      internalSweeps: internalBreaks.sweeps,
+      fvgs,
+      orderBlocks: [...internalObs, ...majorObs],
+      breakers: [...internalBreakers, ...majorBreakers],
+      liquidityLevels: liquidity.levels,
+      liquiditySweeps: liquidity.sweeps,
+      sessionLevels: sessions.levels,
+      sessionSweeps: sessions.sweeps,
+      killZones: sessions.killZones,
+      inducements,
+      premiumDiscount,
+      displacements,
+    },
+    config
+  );
   const lastCandle = candles[candles.length - 1];
 
   return {
@@ -108,6 +134,7 @@ export function analyze(
     sessions,
     displacements,
     inducements,
+    tradeSetups,
     lastClosedTime: lastCandle ? lastCandle.time : null,
   };
 }
