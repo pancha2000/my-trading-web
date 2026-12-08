@@ -485,4 +485,67 @@ describe("no look-ahead property", () => {
       );
     }
   });
+
+  it("satisfies no-look-ahead for body-mode OB invalidation and Strict V2 trade setups", () => {
+    const candles = generateSyntheticSeries(220);
+    const config = {
+      ...DEFAULT_ENGINE_CONFIG,
+      obInvalidateMode: "body" as const,
+      setupStrictMode: true,
+      setupHtfMode: "score" as const,
+      setupMinRr: 1.5,
+      setupDcaEnabled: true,
+    };
+    const full = analyze(candles, config);
+    for (const k of [40, 80, 120, 160, 200]) {
+      const cutoff = candles[k]?.time ?? 0;
+      const prefix = analyze(candles.slice(0, k + 1), config);
+
+      for (const scope of ["internal", "major"] as const) {
+        const expectedObs = full.orderBlocks[scope]
+          .filter((ob) => ob.formedAt <= cutoff)
+          .map((ob) => ({
+            id: ob.id,
+            status:
+              ob.invalidatedAt !== undefined && ob.invalidatedAt <= cutoff
+                ? "invalidated"
+                : ob.testedAt !== undefined && ob.testedAt <= cutoff
+                  ? "tested"
+                  : "active",
+          }));
+        expect(
+          prefix.orderBlocks[scope].map((ob) => ({
+            id: ob.id,
+            status: ob.status,
+          }))
+        ).toEqual(expectedObs);
+      }
+
+      const expectedSetups = full.tradeSetups
+        .filter((s) => s.formedAt <= cutoff)
+        .map((s) => ({
+          id: s.id,
+          formedAt: s.formedAt,
+          status:
+            s.expiredAt !== undefined && s.expiredAt <= cutoff
+              ? "expired"
+              : s.stoppedAt !== undefined && s.stoppedAt <= cutoff
+                ? "stopped"
+                : s.tp2At !== undefined && s.tp2At <= cutoff
+                  ? "tp2"
+                  : s.tp1At !== undefined && s.tp1At <= cutoff
+                    ? "tp1"
+                    : s.filledAt !== undefined && s.filledAt <= cutoff
+                      ? "active"
+                      : "pending",
+        }));
+      expect(
+        prefix.tradeSetups.map((s) => ({
+          id: s.id,
+          formedAt: s.formedAt,
+          status: s.status,
+        }))
+      ).toEqual(expectedSetups);
+    }
+  });
 });

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_ENGINE_CONFIG,
+  evaluateSetupsMetrics,
   runBacktest,
   runBacktestSuite,
   type Candle,
+  type TradeSetup,
 } from "../src/index.js";
 
 function generateBacktestSeries(length: number, stepSec = 900): Candle[] {
@@ -130,6 +132,109 @@ describe("headless backtest runner, sweep & walk-forward (Phase 7)", () => {
       expect(actualResolved).toEqual(expectedResolved);
 
       // Every resolved equity curve point before cutoff matches
+      expect(
+        prefix.equityCurve.map((p) => ({
+          time: p.time,
+          tradeR: p.tradeR,
+          status: p.status,
+        }))
+      ).toEqual(
+        full.equityCurve
+          .filter((p) => p.time <= cutoff)
+          .map((p) => ({
+            time: p.time,
+            tradeR: p.tradeR,
+            status: p.status,
+          }))
+      );
+    }
+  });
+
+  it("deducts round-trip fees (0.04%/side) and slippage (0.01%/side) from every resolved trade", () => {
+    const baseSetup: TradeSetup = {
+      id: "bt:cost:1",
+      direction: "long",
+      poiKind: "ob",
+      poiId: "ob:cost:1",
+      poiLow: 9900,
+      poiHigh: 10000,
+      entry: 10000,
+      effectiveEntry: 10000,
+      stopLoss: 9900,
+      tp1: 10200,
+      tp2: 10400,
+      risk: 100, // 1% stop -> roundTripCost = 2 * (0.0004 + 0.0001) * 10000 / 100 = 0.10R
+      tp1Rr: 2,
+      tp2Rr: 4,
+      rewardRisk: 4,
+      score: 80,
+      reasons: ["Valid OB", "Discount"],
+      reasonsLine: "Valid OB · Discount",
+      htfAligned: true,
+      hasSweep: true,
+      hasValidPoiBonus: true,
+      inPdZone: true,
+      inKillZone: false,
+      hasDisplacement: false,
+      dcaEnabled: false,
+      dcaAdds: [],
+      strictMode: true,
+      inOteZone: false,
+      formedAt: 1_700_000_000,
+      formIndex: 10,
+      status: "stopped",
+      resolvedAt: 1_700_003_600,
+      realizedR: -1,
+    };
+    const tp1BeSetup: TradeSetup = {
+      ...baseSetup,
+      id: "bt:cost:2",
+      status: "tp1",
+      resolvedAt: 1_700_007_200,
+      realizedR: 0.5 * 2, // +1.0R gross -> +0.90R net
+    };
+
+    const res = evaluateSetupsMetrics([baseSetup, tp1BeSetup], {
+      feeRatePerSide: 0.0004,
+      slippageRatePerSide: 0.0001,
+    });
+
+    expect(res.equityCurve[0]?.tradeR).toBeCloseTo(-1.1);
+    expect(res.equityCurve[1]?.tradeR).toBeCloseTo(0.9);
+    expect(res.metrics.totalR).toBeCloseTo(-0.2);
+  });
+
+  it("satisfies no-look-ahead invariance in Strict V2 mode", () => {
+    const candles = generateBacktestSeries(260);
+    const htfCandles = generateBacktestSeries(80, 3600);
+    const params = {
+      strictMode: true,
+      triggerLookbackBars: 5,
+      htfMode: "score" as const,
+      minRr: 1.5,
+      entryMode: "midpoint" as const,
+      slAtrBuffer: 0.1,
+      maxRiskAtr: 3.0,
+      requireRejectionBody: true,
+      requireHtf: false,
+      requireKillZone: false,
+      dcaEnabled: true,
+    };
+
+    const full = runBacktest(candles, params, DEFAULT_ENGINE_CONFIG, undefined, [
+      { htf: "1h", candles: htfCandles },
+    ]);
+
+    for (const k of [80, 120, 170, 220]) {
+      const cutoff = candles[k]?.time ?? 0;
+      const prefix = runBacktest(
+        candles.slice(0, k + 1),
+        params,
+        DEFAULT_ENGINE_CONFIG,
+        undefined,
+        [{ htf: "1h", candles: htfCandles }]
+      );
+
       expect(
         prefix.equityCurve.map((p) => ({
           time: p.time,

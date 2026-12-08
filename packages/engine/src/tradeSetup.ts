@@ -20,6 +20,7 @@ import type {
   TradeDcaAdd,
   TradeDirection,
   TradeEntryMode,
+  TradeHtfMode,
   TradePoiKind,
   TradeSetup,
   TradeSetupStats,
@@ -28,9 +29,14 @@ import type {
 } from "./types.js";
 
 export interface TradeSetupConfig {
+  readonly setupStrictMode?: boolean;
+  readonly triggerLookbackBars?: number;
+  readonly setupHtfMode?: TradeHtfMode;
   readonly setupEntryMode?: TradeEntryMode;
   readonly setupMinRr?: number;
   readonly setupSlAtrBuffer?: number;
+  readonly setupMaxRiskAtr?: number;
+  readonly setupRequireRejectionBody?: boolean;
   readonly setupRequireKillZone?: boolean;
   readonly setupDcaEnabled?: boolean;
 }
@@ -40,12 +46,15 @@ export interface TradeSetupHtfInput {
   readonly rawAnalysis: AnalysisResult | null;
 }
 
-const TRIGGER_LOOKBACK_BARS = 50;
+const LEGACY_TRIGGER_LOOKBACK_BARS = 50;
 const EXPIRY_BARS = 100;
+const MAX_DCA_ADDS = 2;
+const MAX_DCA_WORST_CASE_R = 1.5;
 const SCORE_HTF = 20;
 const SCORE_SWEEP = 20;
 const SCORE_VALID_POI = 20;
 const SCORE_PD = 15;
+const SCORE_OTE = 10;
 const SCORE_KZ = 15;
 const SCORE_DISP = 10;
 
@@ -55,6 +64,8 @@ interface PoiCandidate {
   readonly direction: "bullish" | "bearish";
   readonly low: number;
   readonly high: number;
+  readonly legOriginLow: number;
+  readonly legOriginHigh: number;
   readonly formedAt: number;
   readonly goneAt?: number;
   readonly hasValidBonus: boolean;
@@ -76,31 +87,33 @@ interface MutableSetup {
   readonly poiId: string;
   readonly poiLow: number;
   readonly poiHigh: number;
-  readonly entry: number;
+  entry: number;
   effectiveEntry: number;
   readonly stopLoss: number;
   readonly tp1: number;
   readonly tp2: number | null;
-  readonly risk: number;
-  readonly tp1Rr: number;
-  readonly tp2Rr: number | null;
-  readonly rewardRisk: number;
+  risk: number;
+  tp1Rr: number;
+  tp2Rr: number | null;
+  rewardRisk: number;
   readonly score: number;
   readonly reasons: readonly string[];
   readonly reasonsLine: string;
+  readonly strictMode: boolean;
   readonly htfAligned: boolean;
   readonly hasSweep: boolean;
   readonly hasValidPoiBonus: boolean;
   readonly inPdZone: boolean;
+  readonly inOteZone: boolean;
   readonly inKillZone: boolean;
   readonly hasDisplacement: boolean;
   readonly dcaEnabled: boolean;
   readonly dcaAdds: TradeDcaAdd[];
-  readonly usedDcaPoiIds: Set<string>;
+  readonly usedDcaTriggerIds: Set<string>;
+  pendingDcaTriggerId: string | null;
   readonly formedAt: number;
   readonly formIndex: number;
   status: TradeSetupStatus;
-  tp1Locked: boolean;
   filledAt?: number;
   filledIndex?: number;
   tp1At?: number;
@@ -111,7 +124,7 @@ interface MutableSetup {
   realizedR: number | null;
 }
 
-function computeExitR(setup: MutableSetup, exitPrice: number): number {
+function computePositionR(setup: MutableSetup, exitPrice: number): number {
   const dirSign = setup.direction === "long" ? 1 : -1;
   if (setup.dcaAdds.length === 0) {
     if (exitPrice === setup.stopLoss) return -1;
@@ -119,7 +132,8 @@ function computeExitR(setup: MutableSetup, exitPrice: number): number {
   }
   let totalR = (dirSign * (exitPrice - setup.entry)) / setup.risk;
   for (const add of setup.dcaAdds) {
-    totalR += (add.sizeMultiplier * dirSign * (exitPrice - add.price)) / setup.risk;
+    totalR +=
+      (add.sizeMultiplier * dirSign * (exitPrice - add.price)) / setup.risk;
   }
   return totalR;
 }
@@ -144,10 +158,12 @@ function toImmutableSetup(s: MutableSetup): TradeSetup {
     score: s.score,
     reasons: s.reasons,
     reasonsLine: s.reasonsLine,
+    strictMode: s.strictMode,
     htfAligned: s.htfAligned,
     hasSweep: s.hasSweep,
     hasValidPoiBonus: s.hasValidPoiBonus,
     inPdZone: s.inPdZone,
+    inOteZone: s.inOteZone,
     inKillZone: s.inKillZone,
     hasDisplacement: s.hasDisplacement,
     dcaEnabled: s.dcaEnabled,
@@ -260,9 +276,14 @@ function buildScoreAndReasons(params: {
   readonly hasSweep: boolean;
   readonly hasValidPoiBonus: boolean;
   readonly inPdZone: boolean;
+  readonly inOteZone: boolean;
   readonly inKillZone: boolean;
   readonly hasDisplacement: boolean;
-}): { readonly score: number; readonly reasons: string[]; readonly reasonsLine: string } {
+}): {
+  readonly score: number;
+  readonly reasons: string[];
+  readonly reasonsLine: string;
+} {
   let score = 0;
   const reasons: string[] = [];
 
@@ -284,6 +305,10 @@ function buildScoreAndReasons(params: {
     score += SCORE_PD;
     reasons.push(params.direction === "long" ? "Discount" : "Premium");
   }
+  if (params.inOteZone) {
+    score += SCORE_OTE;
+    reasons.push("OTE 62-79%");
+  }
   if (params.inKillZone) {
     score += SCORE_KZ;
     reasons.push("Kill zone");
@@ -298,6 +323,133 @@ function buildScoreAndReasons(params: {
     reasons,
     reasonsLine: reasons.join(" · "),
   };
+}
+
+function isRejectionCandle(
+  candle: Candle,
+  direction: TradeDirection,
+  poi: PoiCandidate,
+  requireBodyRatio: boolean
+): boolean {
+  const range = candle.high - candle.low;
+  if (range <= 0) return false;
+
+  if (direction === "long") {
+    if (candle.close <= candle.open) return false;
+    if (candle.close < poi.low) return false;
+    if (requireBodyRatio && candle.close - candle.open < 0.5 * range) {
+      return false;
+    }
+    return true;
+  }
+
+  if (candle.close >= candle.open) return false;
+  if (candle.close > poi.high) return false;
+  if (requireBodyRatio && candle.open - candle.close < 0.5 * range) {
+    return false;
+  }
+  return true;
+}
+
+function computeWorstCaseLossR(
+  setup: MutableSetup,
+  candidateAddPrice: number
+): number {
+  const dirSign = setup.direction === "long" ? 1 : -1;
+  let worstR = 1.0;
+  for (const add of setup.dcaAdds) {
+    worstR +=
+      (add.sizeMultiplier * dirSign * (add.price - setup.stopLoss)) /
+      setup.risk;
+  }
+  worstR +=
+    (0.5 * dirSign * (candidateAddPrice - setup.stopLoss)) / setup.risk;
+  return worstR;
+}
+
+function updateEffectiveEntry(setup: MutableSetup): void {
+  const totalWeight = 1 + 0.5 * setup.dcaAdds.length;
+  let weightedSum = setup.entry;
+  for (const add of setup.dcaAdds) {
+    weightedSum += add.sizeMultiplier * add.price;
+  }
+  setup.effectiveEntry = weightedSum / totalWeight;
+}
+
+function evaluateStopAndTargets(
+  setup: MutableSetup,
+  candle: Candle
+): boolean {
+  const dir = setup.direction;
+  const hitOriginalSl =
+    dir === "long"
+      ? candle.low <= setup.stopLoss
+      : candle.high >= setup.stopLoss;
+  const hitBeSl =
+    dir === "long" ? candle.low <= setup.entry : candle.high >= setup.entry;
+  const hitTp1 =
+    dir === "long" ? candle.high >= setup.tp1 : candle.low <= setup.tp1;
+  const tp2Price = setup.tp2;
+  const hitTp2Price =
+    tp2Price !== null &&
+    (dir === "long" ? candle.high >= tp2Price : candle.low <= tp2Price)
+      ? tp2Price
+      : null;
+
+  if (setup.status === "active") {
+    if (hitOriginalSl) {
+      setup.status = "stopped";
+      setup.stoppedAt = candle.time;
+      setup.resolvedAt = candle.time;
+      setup.realizedR = computePositionR(setup, setup.stopLoss);
+      return true;
+    }
+
+    if (hitTp2Price !== null) {
+      setup.tp1At ??= candle.time;
+      setup.tp2At = candle.time;
+      setup.status = "tp2";
+      setup.resolvedAt = candle.time;
+      const r1 = computePositionR(setup, setup.tp1);
+      const r2 = computePositionR(setup, hitTp2Price);
+      setup.realizedR = 0.5 * r1 + 0.5 * r2;
+      return true;
+    }
+
+    if (hitTp1) {
+      setup.status = "tp1";
+      setup.tp1At = candle.time;
+      const r1 = computePositionR(setup, setup.tp1);
+      if (setup.tp2 === null) {
+        setup.realizedR = r1;
+        setup.resolvedAt = candle.time;
+        return true;
+      }
+      setup.realizedR = 0.5 * r1;
+      return false;
+    }
+    return false;
+  }
+
+  if (setup.status === "tp1") {
+    // Remaining 50% stop is at Breakeven (setup.entry); check BE stop BEFORE TP2
+    if (hitBeSl) {
+      setup.realizedR = 0.5 * computePositionR(setup, setup.tp1);
+      setup.resolvedAt = candle.time;
+      return true;
+    }
+    if (hitTp2Price !== null) {
+      setup.status = "tp2";
+      setup.tp2At = candle.time;
+      setup.resolvedAt = candle.time;
+      const r1 = computePositionR(setup, setup.tp1);
+      const r2 = computePositionR(setup, hitTp2Price);
+      setup.realizedR = 0.5 * r1 + 0.5 * r2;
+      return true;
+    }
+  }
+
+  return false;
 }
 
 export interface TradeSetupEngineInputs {
@@ -325,9 +477,9 @@ export interface TradeSetupEngineInputs {
 
 /**
  * Detects causal Trade Setups from closed candles & upstream SMC/ICT stages,
- * simulating lifecycle status transitions (pending -> active -> tp1 -> tp2,
- * stopped, expired after 100 bars) conservatively (stop checked first when a
- * single candle touches both stop and target).
+ * supporting Strict V2 confirmation (trigger window, OTE confluence, origin SL,
+ * rejection candle + next-open fill, partial TP1->BE / TP2 accounting, Smart DCA)
+ * as well as relaxed legacy mode for backtest A/B comparison.
  */
 export function detectTradeSetups(
   inputs: TradeSetupEngineInputs,
@@ -336,9 +488,18 @@ export function detectTradeSetups(
   const { candles, atr } = inputs;
   if (candles.length === 0) return [];
 
+  const strictMode = config.setupStrictMode ?? true;
+  const triggerLookbackBars = strictMode
+    ? Math.max(1, Math.floor(config.triggerLookbackBars ?? 5))
+    : Math.max(
+        1,
+        Math.floor(config.triggerLookbackBars ?? LEGACY_TRIGGER_LOOKBACK_BARS)
+      );
   const entryMode: TradeEntryMode = config.setupEntryMode ?? "midpoint";
   const minRr = Math.max(1, config.setupMinRr ?? 2);
   const slAtrBuffer = Math.max(0, config.setupSlAtrBuffer ?? 0.1);
+  const maxRiskAtr = Math.max(0.5, config.setupMaxRiskAtr ?? 3.0);
+  const requireRejectionBody = config.setupRequireRejectionBody ?? true;
   const requireKillZone = config.setupRequireKillZone ?? false;
   const dcaEnabled = config.setupDcaEnabled ?? false;
 
@@ -359,31 +520,66 @@ export function detectTradeSetups(
     if (d.fvgId) fvgDisplacementSet.add(d.fvgId);
   }
 
+  const computeLegExtremes = (
+    fromTime: number,
+    toTime: number,
+    fallbackLow: number,
+    fallbackHigh: number
+  ): { readonly low: number; readonly high: number } => {
+    const startIdx = timeToIndex.get(fromTime);
+    const endIdx = timeToIndex.get(toTime);
+    if (startIdx === undefined || endIdx === undefined) {
+      return { low: fallbackLow, high: fallbackHigh };
+    }
+    const loIdx = Math.max(0, Math.min(startIdx, endIdx));
+    const hiIdx = Math.min(candles.length - 1, Math.max(startIdx, endIdx));
+    let legLow = fallbackLow;
+    let legHigh = fallbackHigh;
+    for (let idx = loIdx; idx <= hiIdx; idx++) {
+      const barItem = candles[idx];
+      if (!barItem) continue;
+      if (barItem.low < legLow) legLow = barItem.low;
+      if (barItem.high > legHigh) legHigh = barItem.high;
+    }
+    return { low: legLow, high: legHigh };
+  };
+
   // Build sorted POI candidates using strictly immutable formation bounds
   const pois: PoiCandidate[] = [];
   for (const ob of inputs.orderBlocks) {
     if (ob.quality !== "valid") continue;
+    const legExt = computeLegExtremes(ob.originTime, ob.obTime, ob.low, ob.high);
     pois.push({
       kind: "ob",
       id: ob.id,
       direction: ob.direction,
       low: ob.low,
       high: ob.high,
+      legOriginLow: legExt.low,
+      legOriginHigh: legExt.high,
       formedAt: ob.formedAt,
       ...(ob.invalidatedAt !== undefined ? { goneAt: ob.invalidatedAt } : {}),
       hasValidBonus: true,
-      hasDisplacementOrigin: false, // evaluated causally at setup formation
+      hasDisplacementOrigin: false,
       originTime: ob.obTime,
     });
   }
   for (const brk of inputs.breakers) {
     if (brk.quality !== "confirmed") continue;
+    const legExt = computeLegExtremes(
+      brk.originTime,
+      brk.obTime,
+      brk.low,
+      brk.high
+    );
     pois.push({
       kind: "breaker",
       id: brk.id,
       direction: brk.direction,
       low: brk.low,
       high: brk.high,
+      legOriginLow: legExt.low,
+      legOriginHigh: legExt.high,
       formedAt: brk.formedAt,
       ...(brk.invalidatedAt !== undefined
         ? { goneAt: brk.invalidatedAt }
@@ -398,12 +594,22 @@ export function detectTradeSetups(
       fvg.filledAt !== undefined && fvg.expiredAt !== undefined
         ? Math.min(fvg.filledAt, fvg.expiredAt)
         : (fvg.filledAt ?? fvg.expiredAt);
+    const originStartTime =
+      candles[Math.max(0, fvg.formIndex - 2)]?.time ?? fvg.startTime;
+    const legExt = computeLegExtremes(
+      originStartTime,
+      fvg.formedAt,
+      fvg.initialLow,
+      fvg.initialHigh
+    );
     pois.push({
       kind: "fvg",
       id: fvg.id,
       direction: fvg.direction,
       low: fvg.initialLow,
       high: fvg.initialHigh,
+      legOriginLow: legExt.low,
+      legOriginHigh: legExt.high,
       formedAt: fvg.formedAt,
       ...(goneAt !== undefined ? { goneAt } : {}),
       hasValidBonus: false,
@@ -463,6 +669,17 @@ export function detectTradeSetups(
     }
   }
   triggers.sort((a, b) => a.index - b.index || a.time - b.time);
+
+  // Index internal CHoCHs per candle index for Strict Smart DCA
+  const internalChochByIdx = new Map<number, StructureBreak[]>();
+  for (const b of inputs.internalBreaks) {
+    if (b.type !== "CHoCH") continue;
+    const idx = timeToIndex.get(b.formedAt);
+    if (idx === undefined) continue;
+    const list = internalChochByIdx.get(idx);
+    if (list) list.push(b);
+    else internalChochByIdx.set(idx, [b]);
+  }
 
   // Build causal opposing targets list
   const targets: TargetCandidate[] = [];
@@ -530,6 +747,52 @@ export function detectTradeSetups(
       if (!setup) continue;
 
       if (setup.status === "pending") {
+        if (setup.strictMode) {
+          // Strict Mode: fills at NEXT candle's open (i === setup.formIndex + 1)
+          const openPrice = candle.open;
+          const gappedPastBoundary =
+            setup.direction === "long"
+              ? openPrice <= setup.stopLoss || openPrice >= setup.tp1
+              : openPrice >= setup.stopLoss || openPrice <= setup.tp1;
+          const newRisk =
+            setup.direction === "long"
+              ? openPrice - setup.stopLoss
+              : setup.stopLoss - openPrice;
+          if (
+            gappedPastBoundary ||
+            newRisk <= 0 ||
+            !Number.isFinite(newRisk) ||
+            newRisk < 0.002 * openPrice
+          ) {
+            setup.status = "expired";
+            setup.expiredAt = candle.time;
+            setup.resolvedAt = candle.time;
+            openSetups.splice(sIdx, 1);
+            continue;
+          }
+
+          setup.entry = openPrice;
+          setup.effectiveEntry = openPrice;
+          setup.risk = newRisk;
+          setup.tp1Rr = Math.abs(setup.tp1 - openPrice) / newRisk;
+          setup.tp2Rr =
+            setup.tp2 !== null
+              ? Math.abs(setup.tp2 - openPrice) / newRisk
+              : null;
+          setup.rewardRisk = setup.tp2Rr ?? setup.tp1Rr;
+          setup.status = "active";
+          setup.filledAt = candle.time;
+          setup.filledIndex = i;
+
+          // Evaluate stop loss BEFORE TP on the fill candle itself
+          const done = evaluateStopAndTargets(setup, candle);
+          if (done) {
+            openSetups.splice(sIdx, 1);
+          }
+          continue;
+        }
+
+        // Legacy mode: limit order fills within 100 bars
         if (i - setup.formIndex > EXPIRY_BARS) {
           setup.status = "expired";
           setup.expiredAt = candle.time;
@@ -546,7 +809,6 @@ export function detectTradeSetups(
         setup.filledAt = candle.time;
         setup.filledIndex = i;
 
-        // Conservative: if the fill candle also trades through SL, stop first
         const hitSlOnFill =
           setup.direction === "long"
             ? candle.low <= setup.stopLoss
@@ -555,66 +817,46 @@ export function detectTradeSetups(
           setup.status = "stopped";
           setup.stoppedAt = candle.time;
           setup.resolvedAt = candle.time;
-          setup.realizedR = -1;
+          setup.realizedR = computePositionR(setup, setup.stopLoss);
           openSetups.splice(sIdx, 1);
         }
         continue;
       }
 
-      // Already filled ("active" or "tp1"): evaluate stop FIRST, then TP
-      const hitSl =
-        setup.direction === "long"
-          ? candle.low <= setup.stopLoss
-          : candle.high >= setup.stopLoss;
-      const hitTp1 =
-        setup.direction === "long"
-          ? candle.high >= setup.tp1
-          : candle.low <= setup.tp1;
-      const hitTp2 =
-        setup.tp2 !== null &&
-        (setup.direction === "long"
-          ? candle.high >= setup.tp2
-          : candle.low <= setup.tp2);
+      // Apply queued Strict Smart DCA fill at candle open BEFORE checking SL/TP
+      if (
+        setup.strictMode &&
+        setup.dcaEnabled &&
+        setup.status === "active" &&
+        setup.pendingDcaTriggerId !== null &&
+        setup.dcaAdds.length < MAX_DCA_ADDS
+      ) {
+        const triggerId = setup.pendingDcaTriggerId;
+        setup.pendingDcaTriggerId = null;
+        const addPrice = candle.open;
+        const validOpen =
+          setup.direction === "long"
+            ? setup.stopLoss < addPrice && addPrice < setup.tp1
+            : setup.tp1 < addPrice && addPrice < setup.stopLoss;
+        if (
+          validOpen &&
+          computeWorstCaseLossR(setup, addPrice) <= MAX_DCA_WORST_CASE_R + 1e-9
+        ) {
+          setup.usedDcaTriggerIds.add(triggerId);
+          setup.dcaAdds.push({
+            poiId: triggerId,
+            poiKind: setup.poiKind,
+            price: addPrice,
+            sizeMultiplier: 0.5,
+            filledAt: candle.time,
+          });
+          updateEffectiveEntry(setup);
+        }
+      }
 
-      if (setup.status === "active") {
-        if (hitSl) {
-          setup.status = "stopped";
-          setup.stoppedAt = candle.time;
-          setup.resolvedAt = candle.time;
-          setup.realizedR = computeExitR(setup, setup.stopLoss);
-          openSetups.splice(sIdx, 1);
-          continue;
-        }
-        if (hitTp2) {
-          setup.tp1At ??= candle.time;
-          setup.tp2At = candle.time;
-          setup.status = "tp2";
-          setup.resolvedAt = candle.time;
-          setup.realizedR = computeExitR(setup, setup.tp2);
-          openSetups.splice(sIdx, 1);
-        } else if (hitTp1) {
-          setup.status = "tp1";
-          setup.tp1At = candle.time;
-          setup.realizedR = computeExitR(setup, setup.tp1);
-          if (setup.tp2 === null) {
-            setup.resolvedAt = candle.time;
-            openSetups.splice(sIdx, 1);
-          }
-        }
-      } else if (setup.status === "tp1") {
-        // Conservative: stop before TP2; if stop hits while waiting for TP2, lock TP1 outcome
-        if (hitSl) {
-          setup.tp1Locked = true;
-          setup.realizedR = computeExitR(setup, setup.tp1);
-          setup.resolvedAt = candle.time;
-          openSetups.splice(sIdx, 1);
-        } else if (hitTp2) {
-          setup.status = "tp2";
-          setup.tp2At = candle.time;
-          setup.resolvedAt = candle.time;
-          setup.realizedR = computeExitR(setup, setup.tp2);
-          openSetups.splice(sIdx, 1);
-        }
+      const done = evaluateStopAndTargets(setup, candle);
+      if (done) {
+        openSetups.splice(sIdx, 1);
       }
     }
 
@@ -695,21 +937,41 @@ export function detectTradeSetups(
       }
     }
 
-    // 3. Evaluate Safe DCA adds (if enabled) & whether a new setup forms on candle i close
+    // 3. Evaluate DCA triggers on active trades (Strict: internal CHoCH in drawdown -> next open; Legacy: deeper POI)
     const majorTrend: TrendDirection = currentMajorBreak
       ? currentMajorBreak.trendAfter
       : computeCausalStructureTrend(inputs.structureLabels, candle.time);
 
-    if (dcaEnabled && (majorTrend === "bullish" || majorTrend === "bearish")) {
+    if (dcaEnabled) {
+      const chochsHere = internalChochByIdx.get(i) ?? [];
       for (const setup of openSetups) {
-        if (
-          setup.status !== "active" ||
-          setup.dcaAdds.length >= 2 ||
-          setup.direction !== (majorTrend === "bullish" ? "long" : "short")
-        ) {
+        if (setup.status !== "active" || setup.dcaAdds.length >= MAX_DCA_ADDS) {
+          continue;
+        }
+        const wantedDir: "bullish" | "bearish" =
+          setup.direction === "long" ? "bullish" : "bearish";
+
+        if (setup.strictMode) {
+          if (setup.pendingDcaTriggerId !== null) continue;
+          if (setup.filledIndex !== undefined && i <= setup.filledIndex) continue;
+          const inDrawdown =
+            setup.direction === "long"
+              ? candle.close < setup.entry
+              : candle.close > setup.entry;
+          if (!inDrawdown) continue;
+
+          const matchingChoch = chochsHere.find(
+            (b) =>
+              b.direction === wantedDir && !setup.usedDcaTriggerIds.has(b.id)
+          );
+          if (matchingChoch) {
+            setup.pendingDcaTriggerId = matchingChoch.id;
+          }
           continue;
         }
 
+        // Legacy DCA path: deeper valid POI inside [SL, prevPrice]
+        if (majorTrend !== wantedDir) continue;
         const prevPrice =
           setup.dcaAdds.length > 0
             ? (setup.dcaAdds[setup.dcaAdds.length - 1]?.price ?? setup.entry)
@@ -720,7 +982,7 @@ export function detectTradeSetups(
 
         for (const p of activePois) {
           if (p.direction !== majorTrend) continue;
-          if (setup.usedDcaPoiIds.has(p.id)) continue;
+          if (setup.usedDcaTriggerIds.has(p.id)) continue;
           const addPrice =
             entryMode === "nearEdge"
               ? setup.direction === "long"
@@ -733,7 +995,6 @@ export function detectTradeSetups(
               ? setup.stopLoss < addPrice && addPrice < prevPrice
               : prevPrice < addPrice && addPrice < setup.stopLoss;
           if (!validDeeper) continue;
-
           if (candle.low > addPrice || candle.high < addPrice) continue;
           if (
             !bestAddPoi ||
@@ -747,7 +1008,7 @@ export function detectTradeSetups(
         }
 
         if (bestAddPoi) {
-          setup.usedDcaPoiIds.add(bestAddPoi.id);
+          setup.usedDcaTriggerIds.add(bestAddPoi.id);
           setup.dcaAdds.push({
             poiId: bestAddPoi.id,
             poiKind: bestAddPoi.kind,
@@ -755,19 +1016,15 @@ export function detectTradeSetups(
             sizeMultiplier: 0.5,
             filledAt: candle.time,
           });
-          const totalWeight = 1 + 0.5 * setup.dcaAdds.length;
-          let weightedPriceSum = setup.entry;
-          for (const add of setup.dcaAdds) {
-            weightedPriceSum += add.sizeMultiplier * add.price;
-          }
-          setup.effectiveEntry = weightedPriceSum / totalWeight;
+          updateEffectiveEntry(setup);
         }
       }
     }
 
+    // 4. Evaluate whether a new setup forms on candle i close
     if (majorTrend !== "bullish" && majorTrend !== "bearish") continue;
-
     if (!currentPd) continue;
+
     const tradeDir: TradeDirection =
       majorTrend === "bullish" ? "long" : "short";
     const inPdZone =
@@ -778,14 +1035,14 @@ export function detectTradeSetups(
 
     const lastTrigIdx =
       majorTrend === "bullish" ? lastBullTriggerIdx : lastBearTriggerIdx;
-    if (lastTrigIdx < 0 || i - lastTrigIdx > TRIGGER_LOOKBACK_BARS) continue;
+    if (lastTrigIdx < 0 || i - lastTrigIdx > triggerLookbackBars) continue;
 
     const lastSwpIdx =
       majorTrend === "bullish" ? lastBullSweepIdx : lastBearSweepIdx;
     const hasSweep =
-      lastSwpIdx >= 0 && i - lastSwpIdx <= TRIGGER_LOOKBACK_BARS;
+      lastSwpIdx >= 0 && i - lastSwpIdx <= triggerLookbackBars;
 
-    // Pick best matching active POI touched by this candle
+    // Pick best matching active POI touched (and in strict mode, confirmed by rejection candle)
     const poiPriority: Record<TradePoiKind, number> = {
       ob: 3,
       breaker: 2,
@@ -796,6 +1053,12 @@ export function detectTradeSetups(
       if (p.direction !== majorTrend) continue;
       if (triggeredPoiIds.has(p.id)) continue;
       if (candle.low > p.high || candle.high < p.low) continue;
+      if (
+        strictMode &&
+        !isRejectionCandle(candle, tradeDir, p, requireRejectionBody)
+      ) {
+        continue;
+      }
       if (
         !chosenPoi ||
         poiPriority[p.kind] > poiPriority[chosenPoi.kind] ||
@@ -808,18 +1071,30 @@ export function detectTradeSetups(
     if (!chosenPoi) continue;
 
     const atrVal = atr[i] ?? 0;
-    const entry =
-      entryMode === "nearEdge"
+    const entry = strictMode
+      ? candle.close
+      : entryMode === "nearEdge"
         ? tradeDir === "long"
           ? chosenPoi.high
           : chosenPoi.low
         : (chosenPoi.low + chosenPoi.high) / 2;
+
+    const stopAnchor = strictMode
+      ? tradeDir === "long"
+        ? Math.min(chosenPoi.low, chosenPoi.legOriginLow)
+        : Math.max(chosenPoi.high, chosenPoi.legOriginHigh)
+      : tradeDir === "long"
+        ? chosenPoi.low
+        : chosenPoi.high;
+
     const stopLoss =
       tradeDir === "long"
-        ? chosenPoi.low - slAtrBuffer * atrVal
-        : chosenPoi.high + slAtrBuffer * atrVal;
+        ? stopAnchor - slAtrBuffer * atrVal
+        : stopAnchor + slAtrBuffer * atrVal;
+
     const risk = tradeDir === "long" ? entry - stopLoss : stopLoss - entry;
     if (risk <= 0 || !Number.isFinite(risk) || risk < 0.002 * entry) continue;
+    if (strictMode && (atrVal <= 0 || risk > maxRiskAtr * atrVal)) continue;
 
     // Find opposing liquidity / swing levels at least 1R away
     const targetSide = tradeDir === "long" ? "high" : "low";
@@ -833,9 +1108,7 @@ export function detectTradeSetups(
     }
     if (candidatePrices.length === 0) continue;
 
-    candidatePrices.sort((a, b) =>
-      tradeDir === "long" ? a - b : b - a
-    );
+    candidatePrices.sort((a, b) => (tradeDir === "long" ? a - b : b - a));
 
     const uniqueTargets: number[] = [];
     for (const price of candidatePrices) {
@@ -855,6 +1128,14 @@ export function detectTradeSetups(
 
     if (rewardRisk < minRr) continue;
 
+    const inKillZone = isInsideKillZone(inputs.killZones, candle.time);
+    if (requireKillZone && !inKillZone) continue;
+
+    const inOteZone =
+      (entry >= currentPd.oteLow && entry <= currentPd.oteHigh) ||
+      (chosenPoi.low <= currentPd.oteHigh &&
+        chosenPoi.high >= currentPd.oteLow);
+
     const hasDisplacement =
       chosenPoi.hasDisplacementOrigin ||
       hasDisplacementNearTime(
@@ -864,8 +1145,6 @@ export function detectTradeSetups(
         candle.time,
         dispWindowSec
       );
-    const inKillZone = isInsideKillZone(inputs.killZones, candle.time);
-    if (requireKillZone && !inKillZone) continue;
 
     const scored = buildScoreAndReasons({
       direction: tradeDir,
@@ -874,6 +1153,7 @@ export function detectTradeSetups(
       hasSweep,
       hasValidPoiBonus: chosenPoi.hasValidBonus,
       inPdZone: true,
+      inOteZone,
       inKillZone,
       hasDisplacement,
     });
@@ -898,19 +1178,21 @@ export function detectTradeSetups(
       score: scored.score,
       reasons: scored.reasons,
       reasonsLine: scored.reasonsLine,
+      strictMode,
       htfAligned: false,
       hasSweep,
       hasValidPoiBonus: chosenPoi.hasValidBonus,
       inPdZone: true,
+      inOteZone,
       inKillZone,
       hasDisplacement,
       dcaEnabled,
       dcaAdds: [],
-      usedDcaPoiIds: new Set([chosenPoi.id]),
+      usedDcaTriggerIds: new Set([chosenPoi.id]),
+      pendingDcaTriggerId: null,
       formedAt: candle.time,
       formIndex: i,
       status: "pending",
-      tp1Locked: false,
       realizedR: null,
     };
     allSetups.push(setup);
@@ -921,27 +1203,37 @@ export function detectTradeSetups(
 }
 
 /**
- * Applies causal HTF trend alignment scoring onto existing trade setups.
- * Only adds the HTF alignment bonus when all active HTF overlays with a
- * determined causal trend at `setup.formedAt` agree with `setup.direction`.
+ * Applies causal HTF trend alignment onto existing trade setups.
+ * - `"required"` mode: blocks setups whenever HTF trend opposes OR is `"ranging"` (undetermined).
+ * - `"score"` mode: keeps all setups and awards `+20` score points when HTF aligns.
  */
 export function applyHtfAlignmentToTradeSetups(
   setups: readonly TradeSetup[],
   htfOverlays: readonly TradeSetupHtfInput[],
   htfEnabled: boolean,
-  requireHtf: boolean = false
+  htfModeOrRequire: TradeHtfMode | boolean = "score"
 ): TradeSetup[] {
   if (setups.length === 0) return [];
-  if (!htfEnabled || htfOverlays.length === 0) {
-    return requireHtf ? [] : [...setups];
-  }
+  const htfMode: TradeHtfMode =
+    typeof htfModeOrRequire === "boolean"
+      ? htfModeOrRequire
+        ? "required"
+        : "score"
+      : htfModeOrRequire;
 
-  const activeOverlays = htfOverlays.filter(
-    (o): o is { readonly htf: Timeframe; readonly rawAnalysis: AnalysisResult } =>
-      o.rawAnalysis !== null
-  );
+  const activeOverlays = htfEnabled
+    ? htfOverlays.filter(
+        (
+          o
+        ): o is { readonly htf: Timeframe; readonly rawAnalysis: AnalysisResult } =>
+          o.rawAnalysis !== null
+      )
+    : [];
+
   if (activeOverlays.length === 0) {
-    return requireHtf ? [] : [...setups];
+    return htfMode === "required" && htfEnabled && htfOverlays.length > 0
+      ? []
+      : [...setups];
   }
 
   const out: TradeSetup[] = [];
@@ -966,7 +1258,7 @@ export function applyHtfAlignmentToTradeSetups(
     }
 
     const htfAligned = alignedCount > 0 && !disagrees;
-    if (requireHtf && !htfAligned) continue;
+    if (htfMode === "required" && !htfAligned) continue;
 
     if (htfAligned === setup.htfAligned) {
       out.push(setup);
@@ -980,6 +1272,7 @@ export function applyHtfAlignmentToTradeSetups(
       hasSweep: setup.hasSweep,
       hasValidPoiBonus: setup.hasValidPoiBonus,
       inPdZone: setup.inPdZone,
+      inOteZone: setup.inOteZone,
       inKillZone: setup.inKillZone,
       hasDisplacement: setup.hasDisplacement,
     });
@@ -1047,10 +1340,10 @@ export function computeTradeSetupStats(
     else if (s.status === "active") active += 1;
     else if (s.status === "tp1") {
       tp1 += 1;
-      sumR += s.realizedR ?? s.tp1Rr;
+      sumR += s.realizedR ?? 0.5 * s.tp1Rr;
     } else if (s.status === "tp2") {
       tp2 += 1;
-      sumR += s.realizedR ?? s.tp2Rr ?? s.tp1Rr;
+      sumR += s.realizedR ?? 0.5 * s.tp1Rr + 0.5 * (s.tp2Rr ?? s.tp1Rr);
     } else if (s.status === "stopped") {
       stopped += 1;
       sumR += s.realizedR ?? -1;

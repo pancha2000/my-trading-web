@@ -8,7 +8,9 @@ import {
 } from "@trading-app/engine";
 import {
   runServerBacktest,
+  runServerBacktestMatrix,
   type BacktestApiResponse,
+  type BacktestMatrixApiResponse,
 } from "../lib/api.js";
 import { useChartStore } from "../store/useChartStore.js";
 
@@ -164,10 +166,17 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
   >([false, true]);
   const [dcaOptions, setDcaOptions] = useState<boolean[]>([false, true]);
   const [runWalkForward, setRunWalkForward] = useState(true);
+  const [strictMode, setStrictMode] = useState(true);
+  const [triggerLookbackBars, setTriggerLookbackBars] = useState(5);
+  const [maxRiskAtr, setMaxRiskAtr] = useState(3.0);
+  const [requireRejectionBody, setRequireRejectionBody] = useState(true);
 
   const [loading, setLoading] = useState(false);
+  const [matrixLoading, setMatrixLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<BacktestApiResponse | null>(null);
+  const [matrixResult, setMatrixResult] =
+    useState<BacktestMatrixApiResponse | null>(null);
 
   const toggleItem = <T,>(
     current: readonly T[],
@@ -193,6 +202,13 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
         candleLimit,
         ...(startDate ? { startDate } : {}),
         ...(endDate ? { endDate } : {}),
+        baselineParams: {
+          strictMode,
+          triggerLookbackBars,
+          htfMode: requireHtfOptions.includes(true) ? "required" : "score",
+          maxRiskAtr,
+          requireRejectionBody,
+        },
         minRrValues,
         entryModes,
         slAtrBuffers,
@@ -208,6 +224,25 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
       );
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleRunMatrix = async () => {
+    setMatrixLoading(true);
+    setErrorMsg(null);
+    try {
+      const data = await runServerBacktestMatrix({
+        symbols: ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"],
+        timeframes: ["15m", "1h", "4h"],
+        candleLimit,
+      });
+      setMatrixResult(data);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to run matrix backtest"
+      );
+    } finally {
+      setMatrixLoading(false);
     }
   };
 
@@ -256,7 +291,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
         </span>
         <div className="tv-topbar-spacer" />
         <span style={{ fontSize: "11px", color: "#9598a1" }}>
-          Analysis, not financial advice
+          Analysis only, not financial advice. (0.04% fee + 0.01% slippage / side)
         </span>
       </header>
 
@@ -399,7 +434,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
 
             <button
               type="button"
-              disabled={loading}
+              disabled={loading || matrixLoading}
               onClick={() => {
                 void handleRun();
               }}
@@ -415,6 +450,106 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
             >
               {loading ? "Running…" : "Run Backtest"}
             </button>
+
+            <button
+              type="button"
+              disabled={loading || matrixLoading}
+              onClick={() => {
+                void handleRunMatrix();
+              }}
+              style={{
+                background: "#26a69a",
+                color: "#131722",
+                border: "none",
+                borderRadius: "4px",
+                padding: "7px 14px",
+                fontWeight: 600,
+                cursor: matrixLoading ? "wait" : "pointer",
+              }}
+              title="Run 70/30 Walk-Forward across BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT on 15m, 1h, 4h"
+            >
+              {matrixLoading
+                ? "Running Matrix…"
+                : "Run Multi-Symbol Matrix (BTC/ETH/SOL/BNB)"}
+            </button>
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: "14px",
+              fontSize: "12px",
+              borderTop: "1px solid #2a2e39",
+              paddingTop: "8px",
+              alignItems: "center",
+            }}
+          >
+            <label style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+              <input
+                type="checkbox"
+                checked={strictMode}
+                onChange={(e) => {
+                  setStrictMode(e.target.checked);
+                }}
+              />
+              <span>Strict Mode (V2)</span>
+            </label>
+            <label style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+              <input
+                type="checkbox"
+                checked={requireRejectionBody}
+                onChange={(e) => {
+                  setRequireRejectionBody(e.target.checked);
+                }}
+              />
+              <span>Rejection Body ≥ 50%</span>
+            </label>
+            <label style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+              <span>Trigger Lookback</span>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                value={triggerLookbackBars}
+                onChange={(e) => {
+                  setTriggerLookbackBars(
+                    Math.max(1, Math.min(50, Number(e.target.value) || 5))
+                  );
+                }}
+                style={{
+                  background: "#131722",
+                  color: "#f0f3fa",
+                  border: "1px solid #363a45",
+                  borderRadius: "4px",
+                  padding: "2px 6px",
+                  width: "54px",
+                }}
+              />
+            </label>
+            <label style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+              <span>Max Risk (ATR)</span>
+              <input
+                type="number"
+                min={0.5}
+                max={10}
+                step={0.5}
+                value={maxRiskAtr}
+                onChange={(e) => {
+                  setMaxRiskAtr(
+                    Math.max(0.5, Math.min(10, Number(e.target.value) || 3))
+                  );
+                }}
+                style={{
+                  background: "#131722",
+                  color: "#f0f3fa",
+                  border: "1px solid #363a45",
+                  borderRadius: "4px",
+                  padding: "2px 6px",
+                  width: "54px",
+                }}
+              />
+            </label>
           </div>
 
           <div
@@ -564,6 +699,93 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
           >
             {errorMsg}
           </div>
+        )}
+
+        {matrixResult && (
+          <section
+            style={{
+              background: "#1e222d",
+              border: "1px solid #26a69a",
+              borderRadius: "6px",
+              padding: "12px 14px",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                fontSize: "12px",
+                marginBottom: "8px",
+                flexWrap: "wrap",
+                gap: "8px",
+              }}
+            >
+              <strong>
+                Multi-Symbol Walk-Forward Matrix (70% Train / 30% Test ·{" "}
+                {(matrixResult.feeRatePerSide * 100).toFixed(2)}% fee +{" "}
+                {(matrixResult.slippageRatePerSide * 100).toFixed(2)}% slippage / side)
+              </strong>
+              <span style={{ color: "#9598a1" }}>
+                {String(matrixResult.rows.length)} evaluated variants
+              </span>
+            </div>
+            <div style={{ maxHeight: "420px", overflow: "auto" }}>
+              <table className="tv-replay-table">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th>TF</th>
+                    <th>Variant</th>
+                    <th>Train Trades</th>
+                    <th>Train WR</th>
+                    <th>Train Avg R</th>
+                    <th>Train PF</th>
+                    <th>Train Exp</th>
+                    <th>Train DD</th>
+                    <th>Test Trades</th>
+                    <th>Test WR</th>
+                    <th>Test Avg R</th>
+                    <th>Test PF</th>
+                    <th>Test Exp</th>
+                    <th>Test DD</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {matrixResult.rows.map((row, idx) => (
+                    <tr key={`${row.symbol}:${row.timeframe}:${row.variant}:${String(idx)}`}>
+                      <td><strong>{row.symbol}</strong></td>
+                      <td>{row.timeframe}</td>
+                      <td>{row.variant}</td>
+                      <td>{String(row.train.totalTrades)}</td>
+                      <td>{(row.train.winRate * 100).toFixed(1)}%</td>
+                      <td>
+                        {row.train.avgR >= 0 ? "+" : ""}
+                        {row.train.avgR.toFixed(2)}R
+                      </td>
+                      <td>{row.train.profitFactor.toFixed(2)}</td>
+                      <td>
+                        {row.train.expectancy >= 0 ? "+" : ""}
+                        {row.train.expectancy.toFixed(2)}R
+                      </td>
+                      <td>-{row.train.maxDrawdown.toFixed(2)}R</td>
+                      <td>{String(row.test.totalTrades)}</td>
+                      <td>{(row.test.winRate * 100).toFixed(1)}%</td>
+                      <td className={row.remainsProfitable ? "is-bullish" : "is-bearish"}>
+                        {row.test.avgR >= 0 ? "+" : ""}
+                        {row.test.avgR.toFixed(2)}R
+                      </td>
+                      <td><strong>{row.test.profitFactor.toFixed(2)}</strong></td>
+                      <td>
+                        {row.test.expectancy >= 0 ? "+" : ""}
+                        {row.test.expectancy.toFixed(2)}R
+                      </td>
+                      <td>-{row.test.maxDrawdown.toFixed(2)}R</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
         )}
 
         {result && (

@@ -4,12 +4,15 @@ import {
   TIMEFRAME_SECONDS,
   applyHtfAlignmentToTradeSetups,
   computeTradeSetupStats,
+  evaluateSetupsMetrics,
   resolveHtfTimeframes,
   type HtfMode,
+  type ObInvalidateMode,
   type StructureBreakScopeSetting,
   type SwingScope,
   type Timeframe,
   type TradeEntryMode,
+  type TradeHtfMode,
 } from "@trading-app/engine";
 import {
   detectLayerPreset,
@@ -151,10 +154,15 @@ export function AnalysisPanel() {
     ? applyHtfAlignmentToTradeSetups(
         analysisResult.tradeSetups,
         htfOverlays,
-        layers.htf.enabled
+        layers.htf.enabled,
+        layers.tradeSetup.htfMode
       )
     : [];
   const tradeSetupStats = computeTradeSetupStats(alignedTradeSetups);
+  const tradeSetupEval = evaluateSetupsMetrics(alignedTradeSetups, {
+    feeRatePerSide: 0,
+    slippageRatePerSide: 0,
+  }).metrics;
 
   return (
     <aside className="tv-analysis-panel" aria-label="Analysis">
@@ -843,6 +851,22 @@ export function AnalysisPanel() {
                 >
                   <option value="body">Body</option>
                   <option value="wick">Wick</option>
+                </select>
+              </label>
+              <label className="tv-setting-field">
+                <span>Invalidation</span>
+                <select
+                  value={layers.ob.invalidateMode}
+                  onChange={(e) => {
+                    const invalidateMode = e.target.value as ObInvalidateMode;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      ob: { ...prev.ob, invalidateMode },
+                    }));
+                  }}
+                >
+                  <option value="wick">Wick</option>
+                  <option value="body">Body</option>
                 </select>
               </label>
               <label className="tv-setting-field">
@@ -2174,22 +2198,37 @@ export function AnalysisPanel() {
               padding: "2px 10px 6px",
               fontSize: "10px",
               color: "#9598a1",
-              lineHeight: 1.35,
+              lineHeight: 1.4,
             }}
           >
-            <div>Analysis, not financial advice</div>
+            <div>Analysis only, not financial advice.</div>
             <div>
-              Win rate:{" "}
+              Trades: <strong>{String(tradeSetupEval.totalTrades)}</strong> · Win:{" "}
               <strong>
-                {tradeSetupStats.resolved > 0
-                  ? `${(tradeSetupStats.winRate * 100).toFixed(1)}% (${String(tradeSetupStats.wins)}/${String(tradeSetupStats.resolved)})`
+                {tradeSetupEval.totalTrades > 0
+                  ? `${(tradeSetupEval.winRate * 100).toFixed(1)}%`
                   : "—"}
               </strong>
               {" · "}
               Avg R:{" "}
               <strong>
-                {tradeSetupStats.resolved > 0
-                  ? `${tradeSetupStats.averageR >= 0 ? "+" : ""}${tradeSetupStats.averageR.toFixed(2)}R`
+                {tradeSetupEval.totalTrades > 0
+                  ? `${tradeSetupEval.avgR >= 0 ? "+" : ""}${tradeSetupEval.avgR.toFixed(2)}R`
+                  : "—"}
+              </strong>
+            </div>
+            <div>
+              Expectancy:{" "}
+              <strong>
+                {tradeSetupEval.totalTrades > 0
+                  ? `${tradeSetupEval.expectancy >= 0 ? "+" : ""}${tradeSetupEval.expectancy.toFixed(2)}R`
+                  : "—"}
+              </strong>
+              {" · "}
+              PF:{" "}
+              <strong>
+                {tradeSetupEval.totalTrades > 0
+                  ? tradeSetupEval.profitFactor.toFixed(2)
                   : "—"}
               </strong>
             </div>
@@ -2197,6 +2236,98 @@ export function AnalysisPanel() {
 
           {expanded.tradeSetup && (
             <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>Strict Mode</span>
+                <input
+                  type="checkbox"
+                  checked={layers.tradeSetup.strictMode}
+                  onChange={(e) => {
+                    const strictMode = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, strictMode },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>HTF Mode</span>
+                <select
+                  value={layers.tradeSetup.htfMode}
+                  onChange={(e) => {
+                    const htfMode = e.target.value as TradeHtfMode;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, htfMode },
+                    }));
+                  }}
+                >
+                  <option value="required">Required</option>
+                  <option value="score">Score (+20)</option>
+                </select>
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Trigger Lookback</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  step={1}
+                  value={layers.tradeSetup.triggerLookbackBars}
+                  onChange={(e) => {
+                    const val = Math.max(
+                      1,
+                      Math.min(50, Number(e.target.value) || 5)
+                    );
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, triggerLookbackBars: val },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Max Risk (ATR)</span>
+                <input
+                  type="number"
+                  min={0.5}
+                  max={10}
+                  step={0.5}
+                  value={layers.tradeSetup.maxRiskAtr}
+                  onChange={(e) => {
+                    const val = Math.max(
+                      0.5,
+                      Math.min(10, Number(e.target.value) || 3)
+                    );
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, maxRiskAtr: val },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Rejection Body ≥ 50%</span>
+                <input
+                  type="checkbox"
+                  checked={layers.tradeSetup.requireRejectionBody}
+                  onChange={(e) => {
+                    const requireRejectionBody = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: {
+                        ...prev.tradeSetup,
+                        requireRejectionBody,
+                      },
+                    }));
+                  }}
+                />
+              </label>
+
               <label className="tv-setting-field">
                 <span>Entry mode</span>
                 <select

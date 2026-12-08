@@ -3,12 +3,18 @@ import helmet from "helmet";
 import compression from "compression";
 import rateLimit from "express-rate-limit";
 import {
+  DEFAULT_FEE_RATE_PER_SIDE,
   DEFAULT_HTF_MAPPING,
+  DEFAULT_MATRIX_VARIANTS,
+  DEFAULT_SLIPPAGE_RATE_PER_SIDE,
   TIMEFRAME_SECONDS,
+  evaluateWalkForwardComparisonMatrix,
   isTimeframe,
   runBacktestSuite,
+  type BacktestParams,
   type BacktestSuiteOptions,
   type Candle,
+  type MatrixComparisonRow,
   type Timeframe,
   type TradeEntryMode,
 } from "@trading-app/engine";
@@ -467,8 +473,41 @@ export function createApp(options: ServerOptions = {}) {
         htfSeries.push({ htf, candles: htfCandles });
       }
 
+      const rawBase =
+        typeof body["baselineParams"] === "object" &&
+        body["baselineParams"] !== null
+          ? (body["baselineParams"] as Record<string, unknown>)
+          : undefined;
+      const parsedBaseline: Partial<BacktestParams> | undefined = rawBase
+        ? {
+            ...(typeof rawBase["strictMode"] === "boolean"
+              ? { strictMode: rawBase["strictMode"] }
+              : {}),
+            ...(typeof rawBase["triggerLookbackBars"] === "number"
+              ? { triggerLookbackBars: rawBase["triggerLookbackBars"] }
+              : {}),
+            ...(rawBase["htfMode"] === "required" ||
+            rawBase["htfMode"] === "score"
+              ? { htfMode: rawBase["htfMode"] }
+              : {}),
+            ...(typeof rawBase["maxRiskAtr"] === "number"
+              ? { maxRiskAtr: rawBase["maxRiskAtr"] }
+              : {}),
+            ...(typeof rawBase["requireRejectionBody"] === "boolean"
+              ? { requireRejectionBody: rawBase["requireRejectionBody"] }
+              : {}),
+            ...(typeof rawBase["feeRatePerSide"] === "number"
+              ? { feeRatePerSide: rawBase["feeRatePerSide"] }
+              : {}),
+            ...(typeof rawBase["slippageRatePerSide"] === "number"
+              ? { slippageRatePerSide: rawBase["slippageRatePerSide"] }
+              : {}),
+          }
+        : undefined;
+
       const suiteOpts: BacktestSuiteOptions = {
         htfSeries,
+        baselineParams: parsedBaseline,
         minRrValues: parseNumberList(body["minRrValues"]),
         entryModes: parseEntryModes(body["entryModes"]),
         slAtrBuffers: parseNumberList(body["slAtrBuffers"]),
@@ -493,6 +532,98 @@ export function createApp(options: ServerOptions = {}) {
           : 502;
       res.status(statusCode).json({
         error: err instanceof Error ? err.message : "Backtest execution failed",
+      });
+    }
+  });
+
+  app.post("/api/backtest/matrix", async (req, res) => {
+    const body = (typeof req.body === "object" && req.body !== null
+      ? req.body
+      : {}) as Record<string, unknown>;
+
+    const defaultSymbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"];
+    const defaultTimeframes: Timeframe[] = ["15m", "1h", "4h"];
+
+    const symbols = Array.isArray(body["symbols"])
+      ? body["symbols"]
+          .filter((s): s is string => typeof s === "string")
+          .map((s) => s.trim().toUpperCase())
+          .filter((s) => SYMBOL_RE.test(s))
+      : defaultSymbols;
+    const timeframes = Array.isArray(body["timeframes"])
+      ? body["timeframes"].filter(
+          (tf): tf is Timeframe => typeof tf === "string" && isTimeframe(tf)
+        )
+      : defaultTimeframes;
+
+    if (symbols.length === 0 || timeframes.length === 0) {
+      res.status(400).json({ error: "Invalid symbols or timeframes list" });
+      return;
+    }
+
+    const rawLimit =
+      typeof body["candleLimit"] === "number" &&
+      Number.isFinite(body["candleLimit"])
+        ? Math.floor(body["candleLimit"])
+        : 10_000;
+    const candleLimit = Math.max(200, Math.min(25_000, rawLimit));
+
+    try {
+      const rows: MatrixComparisonRow[] = [];
+      for (const sym of symbols) {
+        const htfCache = new Map<Timeframe, Candle[]>();
+        for (const tf of timeframes) {
+          const candles = await fetchPaginatedKlines(sym, tf, candleLimit);
+          if (candles.length < 40) continue;
+
+          const firstCandleMs = (candles[0]?.time ?? 0) * 1000;
+          const lastCandleMs = (candles[candles.length - 1]?.time ?? 0) * 1000;
+          const htfSeries = [];
+          for (const htf of DEFAULT_HTF_MAPPING[tf]) {
+            let htfCandles = htfCache.get(htf);
+            if (!htfCandles) {
+              const warmupMs = TIMEFRAME_SECONDS[htf] * 100 * 1000;
+              htfCandles = await fetchPaginatedKlines(
+                sym,
+                htf,
+                3000,
+                Math.max(0, firstCandleMs - warmupMs),
+                lastCandleMs + TIMEFRAME_SECONDS[tf] * 1000
+              );
+              htfCache.set(htf, htfCandles);
+            }
+            htfSeries.push({ htf, candles: htfCandles });
+          }
+
+          rows.push(
+            ...evaluateWalkForwardComparisonMatrix(
+              sym,
+              tf,
+              candles,
+              htfSeries,
+              DEFAULT_MATRIX_VARIANTS
+            )
+          );
+        }
+      }
+
+      res.json({
+        feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
+        slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+        rows,
+      });
+    } catch (err) {
+      const statusCode =
+        err instanceof Error &&
+        "statusCode" in err &&
+        typeof err.statusCode === "number"
+          ? err.statusCode
+          : 502;
+      res.status(statusCode).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : "Matrix backtest execution failed",
       });
     }
   });

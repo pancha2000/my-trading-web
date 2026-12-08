@@ -30,6 +30,8 @@ function makeSetup(overrides: Partial<TradeSetup>): TradeSetup {
     hasDisplacement: false,
     dcaEnabled: false,
     dcaAdds: [],
+    strictMode: true,
+    inOteZone: false,
     formedAt: 1000,
     formIndex: 10,
     status: "pending",

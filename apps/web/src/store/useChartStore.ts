@@ -6,15 +6,18 @@ import {
   type EngineConfig,
   type HtfMode,
   type HtfOverlayResult,
+  type ObInvalidateMode,
   type StructureBreakScopeSetting,
   type SwingScope,
   type Timeframe,
   type TradeEntryMode,
+  type TradeHtfMode,
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v15";
+const STORAGE_KEY = "trading-app:settings:v16";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v15",
   "trading-app:settings:v14",
   "trading-app:settings:v13",
   "trading-app:settings:v12",
@@ -73,6 +76,7 @@ export interface LayerSettings {
     bearishColor: string;
     useWick: boolean;
     requireFvg: boolean;
+    invalidateMode: ObInvalidateMode;
     hideWeak: boolean;
     maxItems: number;
   };
@@ -154,9 +158,14 @@ export interface LayerSettings {
   };
   tradeSetup: {
     enabled: boolean;
+    strictMode: boolean;
+    triggerLookbackBars: number;
+    htfMode: TradeHtfMode;
     entryMode: TradeEntryMode;
     minRr: number;
     slAtrBuffer: number;
+    maxRiskAtr: number;
+    requireRejectionBody: boolean;
     dcaEnabled: boolean;
     maxItems: number;
     entryColor: string;
@@ -208,6 +217,7 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     bearishColor: "#f7525f",
     useWick: DEFAULT_ENGINE_CONFIG.obUseWick,
     requireFvg: DEFAULT_ENGINE_CONFIG.obRequireFvg,
+    invalidateMode: DEFAULT_ENGINE_CONFIG.obInvalidateMode,
     hideWeak: false,
     maxItems: 10,
   },
@@ -289,9 +299,14 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
   },
   tradeSetup: {
     enabled: true,
+    strictMode: DEFAULT_ENGINE_CONFIG.setupStrictMode,
+    triggerLookbackBars: DEFAULT_ENGINE_CONFIG.triggerLookbackBars,
+    htfMode: DEFAULT_ENGINE_CONFIG.setupHtfMode,
     entryMode: DEFAULT_ENGINE_CONFIG.setupEntryMode,
     minRr: DEFAULT_ENGINE_CONFIG.setupMinRr,
     slAtrBuffer: DEFAULT_ENGINE_CONFIG.setupSlAtrBuffer,
+    maxRiskAtr: DEFAULT_ENGINE_CONFIG.setupMaxRiskAtr,
+    requireRejectionBody: DEFAULT_ENGINE_CONFIG.setupRequireRejectionBody,
     dcaEnabled: DEFAULT_ENGINE_CONFIG.setupDcaEnabled,
     maxItems: 5,
     entryColor: "#2962ff",
@@ -513,6 +528,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         typeof ob?.requireFvg === "boolean"
           ? ob.requireFvg
           : DEFAULT_LAYER_SETTINGS.ob.requireFvg,
+      invalidateMode:
+        ob?.invalidateMode === "wick" || ob?.invalidateMode === "body"
+          ? ob.invalidateMode
+          : DEFAULT_LAYER_SETTINGS.ob.invalidateMode,
       hideWeak:
         typeof ob?.hideWeak === "boolean"
           ? ob.hideWeak
@@ -797,6 +816,20 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         typeof setup?.enabled === "boolean"
           ? setup.enabled
           : DEFAULT_LAYER_SETTINGS.tradeSetup.enabled,
+      strictMode:
+        typeof setup?.strictMode === "boolean"
+          ? setup.strictMode
+          : DEFAULT_LAYER_SETTINGS.tradeSetup.strictMode,
+      triggerLookbackBars: clampInt(
+        setup?.triggerLookbackBars,
+        1,
+        50,
+        DEFAULT_LAYER_SETTINGS.tradeSetup.triggerLookbackBars
+      ),
+      htfMode:
+        setup?.htfMode === "required" || setup?.htfMode === "score"
+          ? setup.htfMode
+          : DEFAULT_LAYER_SETTINGS.tradeSetup.htfMode,
       entryMode:
         setup?.entryMode === "midpoint" || setup?.entryMode === "nearEdge"
           ? setup.entryMode
@@ -813,6 +846,16 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         1.0,
         DEFAULT_LAYER_SETTINGS.tradeSetup.slAtrBuffer
       ),
+      maxRiskAtr: clampFloat(
+        setup?.maxRiskAtr,
+        0.5,
+        10.0,
+        DEFAULT_LAYER_SETTINGS.tradeSetup.maxRiskAtr
+      ),
+      requireRejectionBody:
+        typeof setup?.requireRejectionBody === "boolean"
+          ? setup.requireRejectionBody
+          : DEFAULT_LAYER_SETTINGS.tradeSetup.requireRejectionBody,
       dcaEnabled:
         typeof setup?.dcaEnabled === "boolean"
           ? setup.dcaEnabled
@@ -1010,13 +1053,19 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     fvgMaxAgeCandles: layers.fvg.maxAgeCandles,
     obUseWick: layers.ob.useWick,
     obRequireFvg: layers.ob.requireFvg,
+    obInvalidateMode: layers.ob.invalidateMode,
     liquidityScope: layers.liquidity.scope,
     liquidityAtrTolerance: layers.liquidity.atrTolerance,
     displacementOnlyWithFvg: layers.displacement.onlyWithFvg,
+    setupStrictMode: layers.tradeSetup.strictMode,
+    triggerLookbackBars: layers.tradeSetup.triggerLookbackBars,
+    setupHtfMode: layers.tradeSetup.htfMode,
     setupEntryMode: layers.tradeSetup.entryMode,
     setupMinRr: layers.tradeSetup.minRr,
     setupSlAtrBuffer: layers.tradeSetup.slAtrBuffer,
-    setupRequireHtf: DEFAULT_ENGINE_CONFIG.setupRequireHtf,
+    setupMaxRiskAtr: layers.tradeSetup.maxRiskAtr,
+    setupRequireRejectionBody: layers.tradeSetup.requireRejectionBody,
+    setupRequireHtf: layers.tradeSetup.htfMode === "required",
     setupRequireKillZone: DEFAULT_ENGINE_CONFIG.setupRequireKillZone,
     setupDcaEnabled: layers.tradeSetup.dcaEnabled,
   };

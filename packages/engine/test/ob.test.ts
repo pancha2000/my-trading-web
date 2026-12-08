@@ -155,4 +155,33 @@ describe("detectOrderBlocks", () => {
     expect(after5[0]?.invalidatedAt).toBe(candles[5]?.time);
     expect(selectOrderBlocks(after5, 97, false, 10)).toEqual([]);
   });
+
+  it("supports obInvalidateMode: 'wick' (default) vs 'body' invalidation thresholds", () => {
+    // Bullish OB candle at idx 1: open=106, high=108, low=96, close=101 -> bodyLow=101, wickLow=96
+    const candles = [
+      bar(0, 105, 110, 104, 108),
+      bar(1, 106, 108, 96, 101), // origin o=1 (lowest low=96), body [101, 106], wick [96, 108]
+      bar(2, 101, 113, 100, 112), // d=2 & BOS break
+      bar(3, 103, 104, 98, 99), // closes at 99: below bodyLow (101) but above wickLow (96)
+      bar(4, 99, 100, 94, 95), // closes at 95: below wickLow (96)
+    ];
+    const brk = makeBreak(candles[0]?.time ?? 0, candles[2]?.time ?? 0, "bullish");
+
+    const wickModeAfter3 = detectOrderBlocks(candles.slice(0, 4), [brk], [], {
+      obInvalidateMode: "wick",
+    });
+    expect(wickModeAfter3[0]?.status).toBe("tested");
+
+    const bodyModeAfter3 = detectOrderBlocks(candles.slice(0, 4), [brk], [], {
+      obInvalidateMode: "body",
+    });
+    expect(bodyModeAfter3[0]?.status).toBe("invalidated");
+    expect(bodyModeAfter3[0]?.invalidatedAt).toBe(candles[3]?.time);
+
+    const wickModeAfter4 = detectOrderBlocks(candles, [brk], [], {
+      obInvalidateMode: "wick",
+    });
+    expect(wickModeAfter4[0]?.status).toBe("invalidated");
+    expect(wickModeAfter4[0]?.invalidatedAt).toBe(candles[4]?.time);
+  });
 });

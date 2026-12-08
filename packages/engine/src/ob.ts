@@ -1,6 +1,7 @@
 import type {
   Candle,
   FvgZone,
+  ObInvalidateMode,
   ObQuality,
   ObStatus,
   OrderBlock,
@@ -10,6 +11,7 @@ import type {
 export interface ObConfig {
   readonly obUseWick?: boolean;
   readonly obRequireFvg?: boolean;
+  readonly obInvalidateMode?: ObInvalidateMode;
 }
 
 interface MutableOb {
@@ -151,6 +153,7 @@ export function detectOrderBlocks(
 ): OrderBlock[] {
   const useWick = config.obUseWick ?? false;
   const requireFvg = config.obRequireFvg ?? true;
+  const invalidateMode: ObInvalidateMode = config.obInvalidateMode ?? "wick";
 
   const indexByTime = new Map<number, number>();
   for (let i = 0; i < candles.length; i++) {
@@ -195,17 +198,23 @@ export function detectOrderBlocks(
       }
 
       if (ob.direction === "bullish") {
-        if (candle.close < ob.wickLow) {
+        const threshold =
+          invalidateMode === "body" ? ob.bodyLow : ob.wickLow;
+        if (candle.close < threshold) {
           ob.status = "invalidated";
           ob.invalidatedAt = candle.time;
           activeObs.splice(idx, 1);
           continue;
         }
-      } else if (candle.close > ob.wickHigh) {
-        ob.status = "invalidated";
-        ob.invalidatedAt = candle.time;
-        activeObs.splice(idx, 1);
-        continue;
+      } else {
+        const threshold =
+          invalidateMode === "body" ? ob.bodyHigh : ob.wickHigh;
+        if (candle.close > threshold) {
+          ob.status = "invalidated";
+          ob.invalidatedAt = candle.time;
+          activeObs.splice(idx, 1);
+          continue;
+        }
       }
 
       if (candle.low <= ob.high && candle.high >= ob.low) {

@@ -720,12 +720,18 @@ export function ChartCanvas() {
     engineConfig.fvgMaxAgeCandles,
     engineConfig.obUseWick,
     engineConfig.obRequireFvg,
+    engineConfig.obInvalidateMode,
     engineConfig.liquidityScope,
     engineConfig.liquidityAtrTolerance,
     engineConfig.displacementOnlyWithFvg,
+    engineConfig.setupStrictMode,
+    engineConfig.triggerLookbackBars,
+    engineConfig.setupHtfMode,
     engineConfig.setupEntryMode,
     engineConfig.setupMinRr,
     engineConfig.setupSlAtrBuffer,
+    engineConfig.setupMaxRiskAtr,
+    engineConfig.setupRequireRejectionBody,
     engineConfig.setupDcaEnabled,
     htfOverlayOptions.hideFilledFvgs,
     htfOverlayOptions.hideWeakObs,
@@ -1005,7 +1011,8 @@ export function ChartCanvas() {
       ? applyHtfAlignmentToTradeSetups(
           analysisResult.tradeSetups,
           htfOverlays,
-          layers.htf.enabled
+          layers.htf.enabled,
+          layers.tradeSetup.htfMode
         )
       : [];
     const visibleSetups =

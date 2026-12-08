@@ -593,7 +593,8 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       ? applyHtfAlignmentToTradeSetups(
           analysis.tradeSetups,
           htfOverlays,
-          layers.htf.enabled
+          layers.htf.enabled,
+          layers.tradeSetup.htfMode
         )
       : [];
     const visibleSetups =
@@ -675,10 +676,11 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     const aligned = applyHtfAlignmentToTradeSetups(
       analysis.tradeSetups,
       htfOverlays,
-      layers.htf.enabled
+      layers.htf.enabled,
+      layers.tradeSetup.htfMode
     );
     return [...aligned].reverse();
-  }, [analysis, htfOverlays, layers.htf.enabled]);
+  }, [analysis, htfOverlays, layers.htf.enabled, layers.tradeSetup.htfMode]);
 
   const setupStats = useMemo(
     () => computeTradeSetupStats(debugSetups),
@@ -1408,7 +1410,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
                     flexWrap: "wrap",
                   }}
                 >
-                  <span>Analysis, not financial advice</span>
+                  <span>Analysis only, not financial advice.</span>
                   <span>
                     Win:{" "}
                     {setupStats.resolved > 0

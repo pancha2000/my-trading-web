@@ -194,6 +194,7 @@ describe("trade setups (Phase 6e)", () => {
 
     // Midpoint entry = 105, SL = 100 - 0.1*10 = 99, risk = 6, TP1 = 120 (2.5R), TP2 = 140 (5.83R)
     const midSetups = detectTradeSetups(inputs, {
+      setupStrictMode: false,
       setupEntryMode: "midpoint",
       setupMinRr: 2,
     });
@@ -206,7 +207,8 @@ describe("trade setups (Phase 6e)", () => {
     expect(s.tp1).toBe(120);
     expect(s.tp2).toBe(140);
     expect(s.rewardRisk).toBeCloseTo((140 - 105) / 6);
-    expect(s.score).toBe(80); // Sweep(20) + ValidOB(20) + Discount(15) + KZ(15) + Disp(10)
+    expect(s.score).toBe(90); // Sweep(20) + ValidOB(20) + Discount(15) + KZ(15) + Disp(10) + OTE(10)
+    expect(s.reasons).toContain("OTE 62-79%");
     expect(s.reasons).toContain("Valid OB");
     expect(s.reasons).toContain("Sweep before entry");
     expect(s.reasons).toContain("Kill zone");
@@ -214,6 +216,7 @@ describe("trade setups (Phase 6e)", () => {
 
     // Near edge entry = 110, SL = 99, risk = 11 -> TP1 120 is < 1R (11), so TP1 = 140 (~2.73R)
     const edgeSetups = detectTradeSetups(inputs, {
+      setupStrictMode: false,
       setupEntryMode: "nearEdge",
       setupMinRr: 2,
     });
@@ -223,7 +226,11 @@ describe("trade setups (Phase 6e)", () => {
 
     // Filtered out if minRr exceeds realized R:R
     expect(
-      detectTradeSetups(inputs, { setupEntryMode: "midpoint", setupMinRr: 7 })
+      detectTradeSetups(inputs, {
+        setupStrictMode: false,
+        setupEntryMode: "midpoint",
+        setupMinRr: 7,
+      })
     ).toHaveLength(0);
 
     // Causal HTF alignment bonus (+20 -> 100) only when HTF agrees
@@ -264,7 +271,7 @@ describe("trade setups (Phase 6e)", () => {
       false
     );
     expect(disabledHtf[0]?.htfAligned).toBe(false);
-    expect(disabledHtf[0]?.score).toBe(80);
+    expect(disabledHtf[0]?.score).toBe(90);
   });
 
   it("enforces short setup in premium, conservative stop-first ordering, TP2 progression, 100-bar expiry, and stats", () => {
@@ -334,7 +341,10 @@ describe("trade setups (Phase 6e)", () => {
       ],
     };
 
-    const stoppedRes = detectTradeSetups(shortInputs, { setupMinRr: 2 });
+    const stoppedRes = detectTradeSetups(shortInputs, {
+      setupStrictMode: false,
+      setupMinRr: 2,
+    });
     expect(stoppedRes).toHaveLength(1);
     expect(stoppedRes[0]).toMatchObject({
       direction: "short",
@@ -358,7 +368,7 @@ describe("trade setups (Phase 6e)", () => {
         candles: tpCandles,
         atr: tpCandles.map(() => 10),
       },
-      { setupMinRr: 2 }
+      { setupStrictMode: false, setupMinRr: 2 }
     );
     expect(tpRes[0]).toMatchObject({
       status: "tp2",
@@ -366,7 +376,9 @@ describe("trade setups (Phase 6e)", () => {
       tp2At: tpCandles[5]?.time,
       resolvedAt: tpCandles[5]?.time,
     });
-    expect(tpRes[0]?.realizedR).toBeCloseTo((145 - 126) / 6);
+    expect(tpRes[0]?.realizedR).toBeCloseTo(
+      0.5 * ((145 - 132) / 6) + 0.5 * ((145 - 126) / 6)
+    );
 
     // Expiry after 100 candles without touching entry 145
     const noFillCandles: Candle[] = [...candles.slice(0, 3)];
@@ -379,7 +391,7 @@ describe("trade setups (Phase 6e)", () => {
         candles: noFillCandles.slice(0, 103), // j - formIndex <= 100
         atr: noFillCandles.slice(0, 103).map(() => 10),
       },
-      { setupMinRr: 2 }
+      { setupStrictMode: false, setupMinRr: 2 }
     );
     expect(at100[0]?.status).toBe("pending");
 
@@ -389,7 +401,7 @@ describe("trade setups (Phase 6e)", () => {
         candles: noFillCandles, // index 103 -> 103 - 2 = 101 > 100
         atr: noFillCandles.map(() => 10),
       },
-      { setupMinRr: 2 }
+      { setupStrictMode: false, setupMinRr: 2 }
     );
     expect(after100[0]).toMatchObject({
       status: "expired",
@@ -409,7 +421,9 @@ describe("trade setups (Phase 6e)", () => {
     expect(stats.losses).toBe(1);
     expect(stats.expired).toBe(1);
     expect(stats.winRate).toBeCloseTo(0.5);
-    expect(stats.averageR).toBeCloseTo((((145 - 126) / 6) - 1) / 2);
+    expect(stats.averageR).toBeCloseTo(
+      ((0.5 * ((145 - 132) / 6) + 0.5 * ((145 - 126) / 6)) - 1) / 2
+    );
     expect(selectTradeSetups(tpRes, 5)).toHaveLength(1);
   });
 
@@ -663,12 +677,15 @@ describe("trade setups (Phase 6e)", () => {
         },
       ],
     };
-    const lockRes = detectTradeSetups(tp1LockInputs, { setupMinRr: 2 });
+    const lockRes = detectTradeSetups(tp1LockInputs, {
+      setupStrictMode: false,
+      setupMinRr: 2,
+    });
     expect(lockRes[0]).toMatchObject({
       status: "tp1",
       resolvedAt: at(tp1ThenSlCandles, 5).time,
     });
-    expect(lockRes[0]?.realizedR).toBeCloseTo(2.5);
+    expect(lockRes[0]?.realizedR).toBeCloseTo(0.5 * 2.5);
 
     // Stopped trade returns exact -1R
     const stoppedCandles = [
@@ -677,7 +694,7 @@ describe("trade setups (Phase 6e)", () => {
     ];
     const directStop = detectTradeSetups(
       { ...tp1LockInputs, candles: stoppedCandles, atr: stoppedCandles.map(() => 10) },
-      { setupMinRr: 2 }
+      { setupStrictMode: false, setupMinRr: 2 }
     );
     expect(directStop[0]?.status).toBe("stopped");
     expect(directStop[0]?.realizedR).toBe(-1);
@@ -810,6 +827,7 @@ describe("trade setups (Phase 6e)", () => {
       ],
     };
     const dcaOff = detectTradeSetups(dcaInputs, {
+      setupStrictMode: false,
       setupMinRr: 2,
       setupSlAtrBuffer: 1.0, // SL = 110 - 1.0*10 = 100
       setupDcaEnabled: false,
@@ -817,6 +835,7 @@ describe("trade setups (Phase 6e)", () => {
     expect(dcaOff[0]?.dcaAdds).toHaveLength(0);
 
     const dcaOn = detectTradeSetups(dcaInputs, {
+      setupStrictMode: false,
       setupMinRr: 2,
       setupSlAtrBuffer: 1.0, // SL = 100, risk = 13
       setupDcaEnabled: true,
@@ -828,5 +847,384 @@ describe("trade setups (Phase 6e)", () => {
       (113 + 0.5 * 109 + 0.5 * 105) / 2
     );
     expect(dcaOn[0]?.status).toBe("tp2");
+  });
+});
+
+describe("trade setups V2 strict mode (Phase 8)", () => {
+  it("enforces triggerLookbackBars = 5, rejection candle close, next-candle open fill, and gap expiry", () => {
+    // 1. Trigger at bar 1; rejection candle at bar 7 (6 bars later) exceeds triggerLookbackBars = 5
+    const lateCandles = [
+      bar(0, 120, 122, 118, 120),
+      bar(1, 115, 118, 112, 116), // sweep at bar 1
+      bar(2, 116, 117, 114, 115),
+      bar(3, 115, 116, 114, 115),
+      bar(4, 115, 116, 114, 115),
+      bar(5, 115, 116, 114, 115),
+      bar(6, 115, 116, 114, 115),
+      bar(7, 108, 116, 107, 115), // bullish rejection touching OB [105, 110], 6 bars after bar 1 -> blocked!
+      bar(8, 115, 125, 114, 124),
+    ];
+    const baseLate = buildBaseInputs(lateCandles);
+    const lateInputs: TradeSetupEngineInputs = {
+      ...baseLate,
+      atr: lateCandles.map(() => 10),
+      majorBreaks: [
+        {
+          id: "brk:v2:late",
+          type: "BOS",
+          direction: "bullish",
+          level: 130,
+          pivotTime: at(lateCandles, 0).time,
+          breakTime: at(lateCandles, 0).time,
+          scope: "major",
+          trendBefore: "none",
+          trendAfter: "bullish",
+          formedAt: at(lateCandles, 0).time,
+          status: "active",
+        },
+      ],
+      liquiditySweeps: [
+        {
+          id: "swp:v2:late",
+          levelId: "lvl:v2:late",
+          kind: "EQL",
+          side: "low",
+          level: 112,
+          sweepPrice: 111.5,
+          levelStartTime: at(lateCandles, 0).time,
+          levelFormedAt: at(lateCandles, 0).time,
+          time: at(lateCandles, 1).time,
+          formedAt: at(lateCandles, 1).time,
+        },
+      ],
+      orderBlocks: [
+        {
+          id: "ob:v2:late",
+          direction: "bullish",
+          scope: "major",
+          originTime: at(lateCandles, 0).time,
+          obTime: at(lateCandles, 0).time,
+          startTime: at(lateCandles, 0).time,
+          bodyLow: 105,
+          bodyHigh: 110,
+          wickLow: 104,
+          wickHigh: 111,
+          low: 105,
+          high: 110,
+          quality: "valid",
+          status: "active",
+          testCount: 0,
+          formedAt: at(lateCandles, 0).time,
+          formIndex: 0,
+        },
+      ],
+      internalSwings: [
+        {
+          id: "sw:v2:tp1",
+          type: "high",
+          scope: "internal",
+          price: 135,
+          pivotTime: at(lateCandles, 0).time,
+          pivotIndex: 0,
+          confirmIndex: 1,
+          formedAt: at(lateCandles, 1).time,
+          status: "active",
+        },
+        {
+          id: "sw:v2:tp2",
+          type: "high",
+          scope: "internal",
+          price: 155,
+          pivotTime: at(lateCandles, 0).time,
+          pivotIndex: 0,
+          confirmIndex: 1,
+          formedAt: at(lateCandles, 1).time,
+          status: "active",
+        },
+      ],
+    };
+
+    expect(
+      detectTradeSetups(lateInputs, {
+        setupStrictMode: true,
+        triggerLookbackBars: 5,
+        setupMinRr: 2,
+      })
+    ).toHaveLength(0);
+
+    // 2. Move rejection to bar 4 (within 5 bars), but fail rejection body (<50%) first
+    const weakBodyCandles = [
+      ...lateCandles.slice(0, 4),
+      bar(4, 108, 118, 106, 109), // touches OB [105, 110], bullish body=1, range=12 (<50%) -> skipped!
+      bar(5, 111, 120, 111, 118), // stays above OB [105, 110]
+    ];
+    expect(
+      detectTradeSetups(
+        {
+          ...lateInputs,
+          candles: weakBodyCandles,
+          atr: weakBodyCandles.map(() => 10),
+        },
+        {
+          setupStrictMode: true,
+          triggerLookbackBars: 5,
+          setupRequireRejectionBody: true,
+          setupMinRr: 2,
+        }
+      )
+    ).toHaveLength(0);
+
+    // 3. Valid rejection at bar 4 (body 7 >= 0.5*10=5, close=115 >= poiLow=105), fills at bar 5 open (114.5)
+    //    then bar 6 hits TP1 (135), bar 7 hits breakeven (entry 114.5) -> realizedR = 0.5 * tp1Rr!
+    const validStrictCandles = [
+      ...lateCandles.slice(0, 4),
+      bar(4, 108, 116, 106, 115), // rejection close at bar 4: arms setup!
+      bar(5, 114.5, 120, 113, 119), // next candle open fills at 114.5!
+      bar(6, 119, 136, 118, 134), // hits TP1 (135) -> closes 50%, moves SL to BE (114.5)
+      bar(7, 134, 135, 114, 116), // drops to 114 <= BE (114.5) -> realizedR = 0.5 * tp1Rr!
+    ];
+    const strictSetups = detectTradeSetups(
+      {
+        ...lateInputs,
+        candles: validStrictCandles,
+        atr: validStrictCandles.map(() => 10),
+      },
+      {
+        setupStrictMode: true,
+        triggerLookbackBars: 5,
+        setupRequireRejectionBody: true,
+        setupMinRr: 2,
+      }
+    );
+    expect(strictSetups).toHaveLength(1);
+    const st = strictSetups[0];
+    if (!st) throw new Error("expected strict setup");
+    expect(st.entry).toBe(114.5); // filled at bar 5 open
+    expect(st.filledAt).toBe(at(validStrictCandles, 5).time);
+    expect(st.status).toBe("tp1");
+    expect(st.resolvedAt).toBe(at(validStrictCandles, 7).time);
+    expect(st.realizedR).toBeCloseTo(0.5 * st.tp1Rr);
+
+    // If next candle open gaps past SL (<= stopLoss), cancel/expire immediately
+    const gapPastSlCandles = [
+      ...validStrictCandles.slice(0, 5),
+      bar(5, 95, 100, 94, 98), // open=95 < SL (103) -> expires immediately
+    ];
+    const gapRes = detectTradeSetups(
+      {
+        ...lateInputs,
+        candles: gapPastSlCandles,
+        atr: gapPastSlCandles.map(() => 10),
+      },
+      {
+        setupStrictMode: true,
+        triggerLookbackBars: 5,
+        setupMinRr: 2,
+      }
+    );
+    expect(gapRes[0]?.status).toBe("expired");
+
+    // 4. TP1 then TP2 yields 0.5 * tp1Rr + 0.5 * tp2Rr
+    const tp2Candles = [
+      ...validStrictCandles.slice(0, 7),
+      bar(7, 134, 156, 133, 155), // hits TP2 (155)
+    ];
+    const tp2Res = detectTradeSetups(
+      {
+        ...lateInputs,
+        candles: tp2Candles,
+        atr: tp2Candles.map(() => 10),
+      },
+      {
+        setupStrictMode: true,
+        triggerLookbackBars: 5,
+        setupMinRr: 2,
+      }
+    );
+    expect(tp2Res[0]?.status).toBe("tp2");
+    expect(tp2Res[0]?.realizedR).toBeCloseTo(
+      0.5 * (tp2Res[0]?.tp1Rr ?? 0) + 0.5 * (tp2Res[0]?.tp2Rr ?? 0)
+    );
+  });
+
+  it("blocks opposing or ranging HTF in required mode, allows in score mode, skips > 3*ATR risk, and caps Smart DCA at 1.5R after CHoCH in drawdown", () => {
+    const candles = [
+      bar(0, 120, 122, 118, 120),
+      bar(1, 115, 118, 112, 116), // sweep bar 1
+      bar(2, 108, 116, 106, 115), // rejection bar 2 touching OB [105, 110]
+      bar(3, 114, 118, 112, 113), // fills at bar 3 open = 114, ends in drawdown (< 114)
+      bar(4, 113, 113.5, 108, 111), // drawdown (<114) AND internal bullish CHoCH forms at bar 4!
+      bar(5, 112, 113, 110, 112.5), // next candle open (112) fills 0.5x DCA add #1!
+      bar(6, 112.5, 113, 100, 101), // hits SL (103) -> total worst-case risk <= 1.5R
+    ];
+    const base = buildBaseInputs(candles);
+    const smartInputs: TradeSetupEngineInputs = {
+      ...base,
+      atr: candles.map(() => 10),
+      majorBreaks: [
+        {
+          id: "brk:sm:1",
+          type: "BOS",
+          direction: "bullish",
+          level: 130,
+          pivotTime: at(candles, 0).time,
+          breakTime: at(candles, 0).time,
+          scope: "major",
+          trendBefore: "none",
+          trendAfter: "bullish",
+          formedAt: at(candles, 0).time,
+          status: "active",
+        },
+      ],
+      internalBreaks: [
+        {
+          id: "brk:int:choch:4",
+          type: "CHoCH",
+          direction: "bullish",
+          level: 113,
+          pivotTime: at(candles, 2).time,
+          breakTime: at(candles, 4).time,
+          scope: "internal",
+          trendBefore: "bearish",
+          trendAfter: "bullish",
+          formedAt: at(candles, 4).time,
+          status: "active",
+        },
+      ],
+      liquiditySweeps: [
+        {
+          id: "swp:sm:1",
+          levelId: "lvl:sm:1",
+          kind: "EQL",
+          side: "low",
+          level: 112,
+          sweepPrice: 111.5,
+          levelStartTime: at(candles, 0).time,
+          levelFormedAt: at(candles, 0).time,
+          time: at(candles, 1).time,
+          formedAt: at(candles, 1).time,
+        },
+      ],
+      orderBlocks: [
+        {
+          id: "ob:sm:1",
+          direction: "bullish",
+          scope: "major",
+          originTime: at(candles, 0).time,
+          obTime: at(candles, 0).time,
+          startTime: at(candles, 0).time,
+          bodyLow: 105,
+          bodyHigh: 110,
+          wickLow: 104,
+          wickHigh: 111,
+          low: 105,
+          high: 110,
+          quality: "valid",
+          status: "active",
+          testCount: 0,
+          formedAt: at(candles, 0).time,
+          formIndex: 0,
+        },
+      ],
+      internalSwings: [
+        {
+          id: "sw:sm:tp1",
+          type: "high",
+          scope: "internal",
+          price: 138,
+          pivotTime: at(candles, 0).time,
+          pivotIndex: 0,
+          confirmIndex: 1,
+          formedAt: at(candles, 1).time,
+          status: "active",
+        },
+        {
+          id: "sw:sm:tp2",
+          type: "high",
+          scope: "internal",
+          price: 160,
+          pivotTime: at(candles, 0).time,
+          pivotIndex: 0,
+          confirmIndex: 1,
+          formedAt: at(candles, 1).time,
+          status: "active",
+        },
+      ],
+    };
+
+    // 1. Oversized risk (> 3 * ATR) is skipped when atr = 3 (risk ~114 - 103.7 = 10.3 > 3 * 3 = 9)
+    expect(
+      detectTradeSetups(
+        { ...smartInputs, atr: candles.map(() => 3) },
+        { setupStrictMode: true, setupMaxRiskAtr: 3.0, setupMinRr: 2 }
+      )
+    ).toHaveLength(0);
+
+    // 2. Smart DCA adds on bar 5 open (112) after bar 4 internal CHoCH in drawdown, worst-case risk <= 1.5R
+    const smartRes = detectTradeSetups(smartInputs, {
+      setupStrictMode: true,
+      setupMaxRiskAtr: 3.0,
+      setupMinRr: 2,
+      setupDcaEnabled: true,
+    });
+    expect(smartRes).toHaveLength(1);
+    const s = smartRes[0];
+    if (!s) throw new Error("expected smart setup");
+    expect(s.dcaAdds).toHaveLength(1);
+    expect(s.dcaAdds[0]?.price).toBe(112);
+    expect(s.dcaAdds[0]?.filledAt).toBe(at(candles, 5).time);
+    expect(s.status).toBe("stopped");
+    // Worst-case stop loss is capped >= -1.5R!
+    expect(s.realizedR).toBeGreaterThanOrEqual(-1.5);
+    expect(s.realizedR).toBeLessThan(-1.0);
+
+    // 3. HTF Mode: opposing / ranging blocked in "required", allowed in "score"
+    const htfRanging: AnalysisResult = analyze([], DEFAULT_ENGINE_CONFIG);
+    const htfBearish: AnalysisResult = {
+      ...htfRanging,
+      structureBreaks: {
+        internal: [],
+        major: [
+          {
+            id: "htf:bear",
+            type: "BOS",
+            direction: "bearish",
+            level: 100,
+            pivotTime: at(candles, 0).time - 7200,
+            breakTime: at(candles, 0).time - 3600,
+            scope: "major",
+            trendBefore: "none",
+            trendAfter: "bearish",
+            formedAt: at(candles, 0).time - 3600,
+            status: "active",
+          },
+        ],
+      },
+    };
+
+    expect(
+      applyHtfAlignmentToTradeSetups(
+        smartRes,
+        [{ htf: "1h", rawAnalysis: htfRanging }],
+        true,
+        "required"
+      )
+    ).toHaveLength(0);
+    expect(
+      applyHtfAlignmentToTradeSetups(
+        smartRes,
+        [{ htf: "1h", rawAnalysis: htfBearish }],
+        true,
+        "required"
+      )
+    ).toHaveLength(0);
+    const scoreAllowed = applyHtfAlignmentToTradeSetups(
+      smartRes,
+      [{ htf: "1h", rawAnalysis: htfRanging }],
+      true,
+      "score"
+    );
+    expect(scoreAllowed).toHaveLength(1);
+    expect(scoreAllowed[0]?.htfAligned).toBe(false);
   });
 });

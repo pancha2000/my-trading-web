@@ -68,8 +68,12 @@ export {
   type TradeSetupHtfInput,
 } from "./tradeSetup.js";
 export {
+  DEFAULT_FEE_RATE_PER_SIDE,
+  DEFAULT_MATRIX_VARIANTS,
+  DEFAULT_SLIPPAGE_RATE_PER_SIDE,
   evaluateBacktestParams,
   evaluateSetupsMetrics,
+  evaluateWalkForwardComparisonMatrix,
   prepareBacktestContext,
   runBacktest,
   runBacktestSuite,
@@ -81,6 +85,8 @@ export {
   type BacktestSweepRow,
   type EquityPoint,
   type HtfCandleSeriesInput,
+  type MatrixComparisonRow,
+  type MatrixVariantSpec,
   type PreparedBacktestContext,
   type WalkForwardResult,
 } from "./backtest.js";

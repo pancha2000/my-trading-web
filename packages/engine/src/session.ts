@@ -294,7 +294,8 @@ export class IncrementalEngineSession {
 
     const obFlagsChanged =
       config.obUseWick !== prev.obUseWick ||
-      config.obRequireFvg !== prev.obRequireFvg;
+      config.obRequireFvg !== prev.obRequireFvg ||
+      config.obInvalidateMode !== prev.obInvalidateMode;
     const fvgImpactsOb = fvgChanged && config.obRequireFvg;
 
     if (internalSwingChanged || obFlagsChanged || fvgImpactsOb) {
@@ -348,9 +349,14 @@ export class IncrementalEngineSession {
     }
 
     const setupFlagsChanged =
+      config.setupStrictMode !== prev.setupStrictMode ||
+      config.triggerLookbackBars !== prev.triggerLookbackBars ||
+      config.setupHtfMode !== prev.setupHtfMode ||
       config.setupEntryMode !== prev.setupEntryMode ||
       config.setupMinRr !== prev.setupMinRr ||
       config.setupSlAtrBuffer !== prev.setupSlAtrBuffer ||
+      config.setupMaxRiskAtr !== prev.setupMaxRiskAtr ||
+      config.setupRequireRejectionBody !== prev.setupRequireRejectionBody ||
       config.setupRequireKillZone !== prev.setupRequireKillZone ||
       config.setupDcaEnabled !== prev.setupDcaEnabled;
     if (
@@ -589,12 +595,18 @@ function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
     a.fvgMaxAgeCandles === b.fvgMaxAgeCandles &&
     a.obUseWick === b.obUseWick &&
     a.obRequireFvg === b.obRequireFvg &&
+    a.obInvalidateMode === b.obInvalidateMode &&
     a.liquidityScope === b.liquidityScope &&
     a.liquidityAtrTolerance === b.liquidityAtrTolerance &&
     a.displacementOnlyWithFvg === b.displacementOnlyWithFvg &&
+    a.setupStrictMode === b.setupStrictMode &&
+    a.triggerLookbackBars === b.triggerLookbackBars &&
+    a.setupHtfMode === b.setupHtfMode &&
     a.setupEntryMode === b.setupEntryMode &&
     a.setupMinRr === b.setupMinRr &&
     a.setupSlAtrBuffer === b.setupSlAtrBuffer &&
+    a.setupMaxRiskAtr === b.setupMaxRiskAtr &&
+    a.setupRequireRejectionBody === b.setupRequireRejectionBody &&
     a.setupRequireHtf === b.setupRequireHtf &&
     a.setupRequireKillZone === b.setupRequireKillZone &&
     a.setupDcaEnabled === b.setupDcaEnabled

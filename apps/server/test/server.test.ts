@@ -275,5 +275,28 @@ describe("server routes", () => {
     expect(parsed.sweep).toHaveLength(4);
     expect(parsed.walkForward?.trainCandleCount).toBe(175);
     expect(parsed.walkForward?.testCandleCount).toBe(75);
+
+    const matrix = await invokeApp(
+      app,
+      "POST",
+      "/api/backtest/matrix",
+      {},
+      {
+        symbols: ["BTCUSDT"],
+        timeframes: ["15m"],
+        candleLimit: 250,
+      }
+    );
+    expect(matrix.status).toBe(200);
+    const matrixBody = matrix.json() as {
+      feeRatePerSide: number;
+      slippageRatePerSide: number;
+      rows: { symbol: string; timeframe: string; variant: string }[];
+    };
+    expect(matrixBody.feeRatePerSide).toBe(0.0004);
+    expect(matrixBody.slippageRatePerSide).toBe(0.0001);
+    expect(matrixBody.rows).toHaveLength(4);
+    expect(matrixBody.rows[0]?.symbol).toBe("BTCUSDT");
+    expect(matrixBody.rows[0]?.timeframe).toBe("15m");
   });
 });

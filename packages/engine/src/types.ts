@@ -208,12 +208,18 @@ export interface EngineConfig {
   readonly fvgMaxAgeCandles: number;
   readonly obUseWick: boolean;
   readonly obRequireFvg: boolean;
+  readonly obInvalidateMode: ObInvalidateMode;
   readonly liquidityScope: SwingScope;
   readonly liquidityAtrTolerance: number;
   readonly displacementOnlyWithFvg: boolean;
+  readonly setupStrictMode: boolean;
+  readonly triggerLookbackBars: number;
+  readonly setupHtfMode: TradeHtfMode;
   readonly setupEntryMode: TradeEntryMode;
   readonly setupMinRr: number;
   readonly setupSlAtrBuffer: number;
+  readonly setupMaxRiskAtr: number;
+  readonly setupRequireRejectionBody: boolean;
   readonly setupRequireHtf: boolean;
   readonly setupRequireKillZone: boolean;
   readonly setupDcaEnabled: boolean;
@@ -229,12 +235,18 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   fvgMaxAgeCandles: 0,
   obUseWick: false,
   obRequireFvg: true,
+  obInvalidateMode: "wick",
   liquidityScope: "major",
   liquidityAtrTolerance: 0.1,
   displacementOnlyWithFvg: true,
+  setupStrictMode: true,
+  triggerLookbackBars: 5,
+  setupHtfMode: "required",
   setupEntryMode: "midpoint",
   setupMinRr: 2,
   setupSlAtrBuffer: 0.1,
+  setupMaxRiskAtr: 3.0,
+  setupRequireRejectionBody: true,
   setupRequireHtf: false,
   setupRequireKillZone: false,
   setupDcaEnabled: false,
@@ -370,6 +382,8 @@ export interface InducementPoint {
   readonly takenAt?: number;
 }
 
+export type ObInvalidateMode = "wick" | "body";
+export type TradeHtfMode = "required" | "score";
 export type TradeDirection = "long" | "short";
 export type TradeEntryMode = "midpoint" | "nearEdge";
 export type TradePoiKind = "ob" | "fvg" | "breaker";
@@ -408,10 +422,12 @@ export interface TradeSetup {
   readonly score: number;
   readonly reasons: readonly string[];
   readonly reasonsLine: string;
+  readonly strictMode: boolean;
   readonly htfAligned: boolean;
   readonly hasSweep: boolean;
   readonly hasValidPoiBonus: boolean;
   readonly inPdZone: boolean;
+  readonly inOteZone: boolean;
   readonly inKillZone: boolean;
   readonly hasDisplacement: boolean;
   readonly dcaEnabled: boolean;
