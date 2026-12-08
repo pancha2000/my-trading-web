@@ -225,6 +225,7 @@ export interface EngineConfig {
   readonly setupRequireHtf: boolean;
   readonly setupRequireKillZone: boolean;
   readonly setupDcaEnabled: boolean;
+  readonly setupMaxConcurrentTrades: number;
 }
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
@@ -254,6 +255,7 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   setupRequireHtf: false,
   setupRequireKillZone: false,
   setupDcaEnabled: false,
+  setupMaxConcurrentTrades: 1,
 };
 
 export type StructureBreakType = "BOS" | "CHoCH";
@@ -476,6 +478,7 @@ export interface TradeSetupFunnel {
   readonly noTargetOrLowRr: number;
   readonly failedKillZone: number;
   readonly failedHtf: number;
+  readonly alreadyInTrade: number;
   readonly expiredOnOpen: number;
   readonly filled: number;
 }

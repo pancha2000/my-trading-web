@@ -466,7 +466,7 @@ export function createApp(options: ServerOptions = {}) {
         const htfCandles = await fetchPaginatedKlines(
           rawSymbol,
           htf,
-          3000,
+          5000,
           Math.max(0, firstCandleMs - warmupMs),
           lastCandleMs + TIMEFRAME_SECONDS[rawInterval] * 1000
         );
@@ -587,15 +587,29 @@ export function createApp(options: ServerOptions = {}) {
           const lastCandleMs = (candles[candles.length - 1]?.time ?? 0) * 1000;
           const htfSeries = [];
           for (const htf of DEFAULT_HTF_MAPPING[tf]) {
-            let htfCandles = htfCache.get(htf);
+            const warmupMs = TIMEFRAME_SECONDS[htf] * 100 * 1000;
+            const requiredStartMs = Math.max(0, firstCandleMs - warmupMs);
+            const requiredEndMs = lastCandleMs + TIMEFRAME_SECONDS[tf] * 1000;
+            const toleranceMs = TIMEFRAME_SECONDS[htf] * 2000;
+            const cachedHtf = htfCache.get(htf);
+            const firstHtfMs = (cachedHtf?.[0]?.time ?? Number.POSITIVE_INFINITY) * 1000;
+            const lastHtfMs =
+              (cachedHtf?.[cachedHtf.length - 1]?.time ??
+                Number.NEGATIVE_INFINITY) * 1000;
+            const coversRange =
+              cachedHtf !== undefined &&
+              cachedHtf.length > 0 &&
+              firstHtfMs <= requiredStartMs + toleranceMs &&
+              lastHtfMs >= lastCandleMs - toleranceMs;
+
+            let htfCandles = coversRange ? cachedHtf : undefined;
             if (!htfCandles) {
-              const warmupMs = TIMEFRAME_SECONDS[htf] * 100 * 1000;
               htfCandles = await fetchPaginatedKlines(
                 sym,
                 htf,
-                3000,
-                Math.max(0, firstCandleMs - warmupMs),
-                lastCandleMs + TIMEFRAME_SECONDS[tf] * 1000
+                5000,
+                requiredStartMs,
+                requiredEndMs
               );
               htfCache.set(htf, htfCandles);
             }

@@ -18,7 +18,6 @@ import { detectSrZones } from "./sr.js";
 import { detectMarketStructure } from "./structure.js";
 import { detectSwings } from "./swings.js";
 import {
-  applyHtfAlignmentToTradeSetups,
   detectTradeSetupsWithDiagnostics,
   type TradeSetupEngineInputs,
   type TradeSetupHtfInput,
@@ -55,6 +54,7 @@ export interface BacktestParams {
   readonly requireHtf: boolean;
   readonly requireKillZone: boolean;
   readonly dcaEnabled: boolean;
+  readonly maxConcurrentTrades?: number;
   readonly feeRatePerSide?: number;
   readonly slippageRatePerSide?: number;
 }
@@ -307,6 +307,50 @@ export function prepareBacktestContext(
 }
 
 /**
+ * Computes net realized R (after round-trip fees and slippage) for a resolved trade setup,
+ * returning null for unresolved (`pending`, `active`, `expired`) setups.
+ */
+export function computeTradeNetR(
+  setup: TradeSetup,
+  costs: {
+    readonly feeRatePerSide?: number;
+    readonly slippageRatePerSide?: number;
+  } = {}
+): number | null {
+  let grossR: number;
+  if (setup.status === "tp1") {
+    grossR =
+      setup.realizedR ?? (setup.tp2 === null ? setup.tp1Rr : 0.5 * setup.tp1Rr);
+  } else if (setup.status === "tp2") {
+    grossR =
+      setup.realizedR ??
+      0.5 * setup.tp1Rr + 0.5 * (setup.tp2Rr ?? setup.tp1Rr);
+  } else if (setup.status === "stopped") {
+    grossR = setup.realizedR ?? -1;
+  } else {
+    return null;
+  }
+
+  if (setup.risk <= 0 || !Number.isFinite(setup.risk)) return grossR;
+  const feeRatePerSide = Math.max(
+    0,
+    costs.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE
+  );
+  const slippageRatePerSide = Math.max(
+    0,
+    costs.slippageRatePerSide ?? DEFAULT_SLIPPAGE_RATE_PER_SIDE
+  );
+  const positionFactor = 1 + 0.5 * setup.dcaAdds.length;
+  const costR =
+    (2 *
+      (feeRatePerSide + slippageRatePerSide) *
+      setup.effectiveEntry *
+      positionFactor) /
+    setup.risk;
+  return grossR - costR;
+}
+
+/**
  * Computes full backtest metrics and cumulative-R equity curve from causal trade setups,
  * deducting round-trip transaction fees & slippage in R from every filled trade.
  */
@@ -320,15 +364,6 @@ export function evaluateSetupsMetrics(
   readonly metrics: BacktestMetrics;
   readonly equityCurve: readonly EquityPoint[];
 } {
-  const feeRatePerSide = Math.max(
-    0,
-    costs.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE
-  );
-  const slippageRatePerSide = Math.max(
-    0,
-    costs.slippageRatePerSide ?? DEFAULT_SLIPPAGE_RATE_PER_SIDE
-  );
-
   let pending = 0;
   let active = 0;
   let tp1 = 0;
@@ -343,18 +378,6 @@ export function evaluateSetupsMetrics(
     readonly direction: TradeDirection;
   }[] = [];
 
-  const computeCostR = (s: TradeSetup): number => {
-    if (s.risk <= 0 || !Number.isFinite(s.risk)) return 0;
-    const positionFactor = 1 + 0.5 * s.dcaAdds.length;
-    return (
-      (2 *
-        (feeRatePerSide + slippageRatePerSide) *
-        s.effectiveEntry *
-        positionFactor) /
-      s.risk
-    );
-  };
-
   for (const s of setups) {
     if (s.status === "pending") {
       pending += 1;
@@ -362,30 +385,25 @@ export function evaluateSetupsMetrics(
       active += 1;
     } else if (s.status === "tp1") {
       tp1 += 1;
-      const grossR =
-        s.realizedR ?? (s.tp2 === null ? s.tp1Rr : 0.5 * s.tp1Rr);
       resolvedSetups.push({
         time: s.resolvedAt ?? s.tp1At ?? s.formedAt,
-        r: grossR - computeCostR(s),
+        r: computeTradeNetR(s, costs) ?? 0,
         status: s.status,
         direction: s.direction,
       });
     } else if (s.status === "tp2") {
       tp2 += 1;
-      const grossR =
-        s.realizedR ?? 0.5 * s.tp1Rr + 0.5 * (s.tp2Rr ?? s.tp1Rr);
       resolvedSetups.push({
         time: s.resolvedAt ?? s.tp2At ?? s.formedAt,
-        r: grossR - computeCostR(s),
+        r: computeTradeNetR(s, costs) ?? 0,
         status: s.status,
         direction: s.direction,
       });
     } else if (s.status === "stopped") {
       stopped += 1;
-      const grossR = s.realizedR ?? -1;
       resolvedSetups.push({
         time: s.resolvedAt ?? s.stoppedAt ?? s.formedAt,
-        r: grossR - computeCostR(s),
+        r: computeTradeNetR(s, costs) ?? -1,
         status: s.status,
         direction: s.direction,
       });
@@ -467,6 +485,8 @@ export function evaluateBacktestParams(
   context: PreparedBacktestContext,
   params: BacktestParams
 ): BacktestRunResult {
+  const effectiveHtfMode: TradeHtfMode =
+    params.htfMode ?? (params.requireHtf ? "required" : "score");
   const detection = detectTradeSetupsWithDiagnostics(context.inputs, {
     setupStrictMode: params.strictMode,
     setupExitMode: params.exitMode,
@@ -480,27 +500,15 @@ export function evaluateBacktestParams(
     setupRequireRejectionBody: params.requireRejectionBody,
     setupRequireKillZone: params.requireKillZone,
     setupDcaEnabled: params.dcaEnabled,
+    setupMaxConcurrentTrades: params.maxConcurrentTrades ?? 1,
+    htfContext: {
+      overlays: context.htfInputs,
+      enabled: context.htfInputs.length > 0,
+      mode: effectiveHtfMode,
+    },
   });
-  const effectiveHtfMode: TradeHtfMode =
-    params.htfMode ?? (params.requireHtf ? "required" : "score");
-  const setups = applyHtfAlignmentToTradeSetups(
-    detection.setups,
-    context.htfInputs,
-    context.htfInputs.length > 0,
-    effectiveHtfMode
-  );
-  const failedHtf = Math.max(0, detection.setups.length - setups.length);
-  const funnel: TradeSetupFunnel =
-    failedHtf > 0
-      ? {
-          ...detection.funnel,
-          failedHtf,
-          expiredOnOpen: setups.filter(
-            (s) => s.strictMode && s.status === "expired"
-          ).length,
-          filled: setups.filter((s) => s.filledAt !== undefined).length,
-        }
-      : detection.funnel;
+  const setups = detection.setups;
+  const funnel = detection.funnel;
   const { metrics, equityCurve } = evaluateSetupsMetrics(setups, {
     feeRatePerSide: params.feeRatePerSide,
     slippageRatePerSide: params.slippageRatePerSide,
@@ -547,6 +555,8 @@ export function runBacktest(
     requireHtf: params.requireHtf ?? effectiveHtfMode === "required",
     requireKillZone: params.requireKillZone ?? baseConfig.setupRequireKillZone,
     dcaEnabled: params.dcaEnabled ?? baseConfig.setupDcaEnabled,
+    maxConcurrentTrades:
+      params.maxConcurrentTrades ?? baseConfig.setupMaxConcurrentTrades,
     feeRatePerSide: params.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE,
     slippageRatePerSide:
       params.slippageRatePerSide ?? DEFAULT_SLIPPAGE_RATE_PER_SIDE,

@@ -299,4 +299,74 @@ describe("server routes", () => {
     expect(matrixBody.rows[0]?.symbol).toBe("BTCUSDT");
     expect(matrixBody.rows[0]?.timeframe).toBe("15m");
   });
+
+  it("refetches full 1d HTF history for 4h after shorter 15m/1h slices in POST /api/backtest/matrix", async () => {
+    const latestSec = 1_705_006_800; // divisible by 3600, NOT by 14400
+    const makeBatch = (alignedEndMs: number, stepSec: number, count: number) => {
+      const stepMs = stepSec * 1000;
+      const anchorEndMs = Math.floor(alignedEndMs / stepMs) * stepMs;
+      const startMs = anchorEndMs - count * stepMs;
+      return Array.from({ length: count }, (_, i) => {
+        const openTime = startMs + i * stepMs;
+        const base = 30000 + i * 2;
+        return [
+          openTime,
+          String(base),
+          String(base + 40),
+          String(base - 40),
+          String(base + 15),
+          "100",
+          openTime + stepMs - 1,
+        ];
+      });
+    };
+
+    const dailyCalls: string[] = [];
+    const fetcher = vi.fn<FetchLike>((url) => {
+      const endMatch = /endTime=(\d+)/.exec(url);
+      const endMs = endMatch ? Number(endMatch[1]) : latestSec * 1000;
+      if (url.includes("interval=1d")) {
+        dailyCalls.push(url);
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(makeBatch(endMs, 86400, 600)),
+        });
+      }
+      const stepSec = url.includes("interval=15m")
+        ? 900
+        : url.includes("interval=1h")
+          ? 3600
+          : 14400;
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve(makeBatch(endMs, stepSec, 400)),
+      });
+    });
+
+    const app = createApp({
+      fetcher,
+      now: () => (latestSec + 30_000) * 1000,
+      disableRateLimit: true,
+    });
+
+    const matrix = await invokeApp(
+      app,
+      "POST",
+      "/api/backtest/matrix",
+      {},
+      {
+        symbols: ["BTCUSDT"],
+        timeframes: ["15m", "1h", "4h"],
+        candleLimit: 400,
+      }
+    );
+    expect(matrix.status).toBe(200);
+    // 1h needs ~16.6 days + 100d warmup; 4h needs ~66.6 days + 100d warmup.
+    // Because 4h's requiredStartMs precedes the 1h cache start, 1d MUST be refetched for 4h (2+ calls).
+    expect(dailyCalls.length).toBeGreaterThanOrEqual(2);
+    const body = matrix.json() as { rows: { timeframe: string }[] };
+    expect(body.rows).toHaveLength(12);
+  });
 });

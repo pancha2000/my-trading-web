@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import {
   TIMEFRAMES,
   aggregateMatrixRows,
+  computeTradeNetR,
   type BacktestMetrics,
   type EquityPoint,
   type Timeframe,
@@ -962,6 +963,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                 <div>No Target / Low R:R: <strong>{String(result.dcaOff.funnel.noTargetOrLowRr)}</strong></div>
                 <div>Failed Kill Zone: <strong>{String(result.dcaOff.funnel.failedKillZone)}</strong></div>
                 <div>Failed HTF: <strong>{String(result.dcaOff.funnel.failedHtf)}</strong></div>
+                <div>Already in Trade: <strong>{String(result.dcaOff.funnel.alreadyInTrade)}</strong></div>
                 <div>Expired on Open: <strong>{String(result.dcaOff.funnel.expiredOnOpen)}</strong></div>
                 <div>Filled Trades: <strong className="is-bullish">{String(result.dcaOff.funnel.filled)}</strong></div>
               </div>
@@ -1210,34 +1212,42 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                       <th>SL</th>
                       <th>TP</th>
                       <th>Status</th>
-                      <th>R Outcome</th>
+                      <th>Net R Outcome</th>
                       <th>Score</th>
                       <th>Formed</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {[...result.dcaOff.setups].reverse().map((s) => (
-                      <tr key={s.id}>
-                        <td className={`is-${s.direction === "long" ? "bullish" : "bearish"}`}>
-                          {s.direction}
-                        </td>
-                        <td>{s.poiKind}</td>
-                        <td>{s.entry.toFixed(2)}</td>
-                        <td>{s.stopLoss.toFixed(2)}</td>
-                        <td>{(s.tp2 ?? s.tp1).toFixed(2)}</td>
-                        <td>{s.status}</td>
-                        <td>
-                          {s.status === "stopped"
-                            ? "-1R"
-                            : (s.status === "tp1" || s.status === "tp2") &&
-                                s.realizedR !== null
-                              ? `${s.realizedR >= 0 ? "+" : ""}${s.realizedR.toFixed(2)}R`
+                    {[...result.dcaOff.setups].reverse().map((s) => {
+                      const netR = computeTradeNetR(s, result.dcaOff.params);
+                      return (
+                        <tr key={s.id}>
+                          <td className={`is-${s.direction === "long" ? "bullish" : "bearish"}`}>
+                            {s.direction}
+                          </td>
+                          <td>{s.poiKind}</td>
+                          <td>{s.entry.toFixed(2)}</td>
+                          <td>{s.stopLoss.toFixed(2)}</td>
+                          <td>{(s.tp2 ?? s.tp1).toFixed(2)}</td>
+                          <td>{s.status}</td>
+                          <td
+                            className={
+                              netR !== null
+                                ? netR >= 0
+                                  ? "is-bullish"
+                                  : "is-bearish"
+                                : undefined
+                            }
+                          >
+                            {netR !== null
+                              ? `${netR >= 0 ? "+" : ""}${netR.toFixed(2)}R`
                               : `${s.rewardRisk.toFixed(2)}R`}
-                        </td>
-                        <td>{String(s.score)}</td>
-                        <td>{formatUtcDate(s.formedAt)}</td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td>{String(s.score)}</td>
+                          <td>{formatUtcDate(s.formedAt)}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

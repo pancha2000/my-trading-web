@@ -360,7 +360,8 @@ export class IncrementalEngineSession {
       config.setupMinRiskPct !== prev.setupMinRiskPct ||
       config.setupRequireRejectionBody !== prev.setupRequireRejectionBody ||
       config.setupRequireKillZone !== prev.setupRequireKillZone ||
-      config.setupDcaEnabled !== prev.setupDcaEnabled;
+      config.setupDcaEnabled !== prev.setupDcaEnabled ||
+      config.setupMaxConcurrentTrades !== prev.setupMaxConcurrentTrades;
     if (
       internalSwingChanged ||
       majorSwingChanged ||
@@ -613,6 +614,7 @@ function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
     a.setupRequireRejectionBody === b.setupRequireRejectionBody &&
     a.setupRequireHtf === b.setupRequireHtf &&
     a.setupRequireKillZone === b.setupRequireKillZone &&
-    a.setupDcaEnabled === b.setupDcaEnabled
+    a.setupDcaEnabled === b.setupDcaEnabled &&
+    a.setupMaxConcurrentTrades === b.setupMaxConcurrentTrades
   );
 }

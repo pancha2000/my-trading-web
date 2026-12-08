@@ -1085,6 +1085,7 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     setupRequireHtf: layers.tradeSetup.htfMode === "required",
     setupRequireKillZone: DEFAULT_ENGINE_CONFIG.setupRequireKillZone,
     setupDcaEnabled: layers.tradeSetup.dcaEnabled,
+    setupMaxConcurrentTrades: DEFAULT_ENGINE_CONFIG.setupMaxConcurrentTrades,
   };
 }
 

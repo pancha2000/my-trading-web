@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   aggregateMatrixRows,
+  computeTradeNetR,
   DEFAULT_ENGINE_CONFIG,
   DEFAULT_MATRIX_VARIANTS,
   evaluateSetupsMetrics,
@@ -205,6 +206,18 @@ describe("headless backtest runner, sweep & walk-forward (Phase 7)", () => {
     expect(res.equityCurve[0]?.tradeR).toBeCloseTo(-1.1);
     expect(res.equityCurve[1]?.tradeR).toBeCloseTo(0.9);
     expect(res.metrics.totalR).toBeCloseTo(-0.2);
+    expect(
+      computeTradeNetR(baseSetup, {
+        feeRatePerSide: 0.0004,
+        slippageRatePerSide: 0.0001,
+      })
+    ).toBeCloseTo(-1.1);
+    expect(
+      computeTradeNetR(tp1BeSetup, {
+        feeRatePerSide: 0.0004,
+        slippageRatePerSide: 0.0001,
+      })
+    ).toBeCloseTo(0.9);
   });
 
   it("satisfies no-look-ahead invariance in Strict V2 mode", () => {

@@ -67,6 +67,7 @@ export {
   type TradeSetupConfig,
   type TradeSetupDetectionResult,
   type TradeSetupEngineInputs,
+  type TradeSetupHtfContext,
   type TradeSetupHtfInput,
 } from "./tradeSetup.js";
 export {
@@ -74,6 +75,7 @@ export {
   DEFAULT_MATRIX_VARIANTS,
   DEFAULT_SLIPPAGE_RATE_PER_SIDE,
   aggregateMatrixRows,
+  computeTradeNetR,
   evaluateBacktestParams,
   evaluateSetupsMetrics,
   evaluateWalkForwardComparisonMatrix,

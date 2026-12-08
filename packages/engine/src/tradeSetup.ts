@@ -30,6 +30,17 @@ import type {
   TrendDirection,
 } from "./types.js";
 
+export interface TradeSetupHtfInput {
+  readonly htf: Timeframe;
+  readonly rawAnalysis: AnalysisResult | null;
+}
+
+export interface TradeSetupHtfContext {
+  readonly overlays: readonly TradeSetupHtfInput[];
+  readonly enabled: boolean;
+  readonly mode: TradeHtfMode;
+}
+
 export interface TradeSetupConfig {
   readonly setupStrictMode?: boolean;
   readonly setupExitMode?: TradeExitMode;
@@ -43,16 +54,13 @@ export interface TradeSetupConfig {
   readonly setupRequireRejectionBody?: boolean;
   readonly setupRequireKillZone?: boolean;
   readonly setupDcaEnabled?: boolean;
+  readonly setupMaxConcurrentTrades?: number;
+  readonly htfContext?: TradeSetupHtfContext;
 }
 
 export interface TradeSetupDetectionResult {
   readonly setups: TradeSetup[];
   readonly funnel: TradeSetupFunnel;
-}
-
-export interface TradeSetupHtfInput {
-  readonly htf: Timeframe;
-  readonly rawAnalysis: AnalysisResult | null;
 }
 
 const LEGACY_TRIGGER_LOOKBACK_BARS = 50;
@@ -518,6 +526,7 @@ export function detectTradeSetupsWithDiagnostics(
     noTargetOrLowRr: 0,
     failedKillZone: 0,
     failedHtf: 0,
+    alreadyInTrade: 0,
     expiredOnOpen: 0,
     filled: 0,
   };
@@ -541,6 +550,22 @@ export function detectTradeSetupsWithDiagnostics(
   const requireRejectionBody = config.setupRequireRejectionBody ?? false;
   const requireKillZone = config.setupRequireKillZone ?? false;
   const dcaEnabled = config.setupDcaEnabled ?? false;
+  const maxConcurrentTrades = Math.max(
+    1,
+    Math.floor(config.setupMaxConcurrentTrades ?? 1)
+  );
+  const htfContext = config.htfContext;
+  const activeHtfOverlays =
+    htfContext && htfContext.enabled
+      ? htfContext.overlays.filter(
+          (
+            o
+          ): o is {
+            readonly htf: Timeframe;
+            readonly rawAnalysis: AnalysisResult;
+          } => o.rawAnalysis !== null
+        )
+      : [];
 
   const timeToIndex = new Map<number, number>();
   for (let i = 0; i < candles.length; i++) {
@@ -1091,6 +1116,18 @@ export function detectTradeSetupsWithDiagnostics(
 
     // 4. Evaluate whether a new setup forms on candle i close
     funnel.totalBars += 1;
+
+    let openTradeCount = 0;
+    for (const s of openSetups) {
+      if (s.status === "pending" || s.status === "active") {
+        openTradeCount += 1;
+      }
+    }
+    if (openTradeCount >= maxConcurrentTrades) {
+      funnel.alreadyInTrade += 1;
+      continue;
+    }
+
     if (majorTrend !== "bullish" && majorTrend !== "bearish") {
       funnel.noMajorTrend += 1;
       continue;
@@ -1256,6 +1293,21 @@ export function detectTradeSetupsWithDiagnostics(
       continue;
     }
 
+    const htfEval = htfContext
+      ? evaluateCausalHtfAlignment(
+          tradeDir,
+          candle.time,
+          activeHtfOverlays,
+          htfContext.enabled,
+          htfContext.overlays.length > 0,
+          htfContext.mode
+        )
+      : { passed: true, htfAligned: false };
+    if (!htfEval.passed) {
+      funnel.failedHtf += 1;
+      continue;
+    }
+
     const inOteZone =
       (entry >= currentPd.oteLow && entry <= currentPd.oteHigh) ||
       (chosenPoi.low <= currentPd.oteHigh &&
@@ -1274,7 +1326,7 @@ export function detectTradeSetupsWithDiagnostics(
     const scored = buildScoreAndReasons({
       direction: tradeDir,
       poiKind: chosenPoi.kind,
-      htfAligned: false,
+      htfAligned: htfEval.htfAligned,
       hasSweep,
       hasValidPoiBonus: chosenPoi.hasValidBonus,
       inPdZone: true,
@@ -1304,7 +1356,7 @@ export function detectTradeSetupsWithDiagnostics(
       reasons: scored.reasons,
       reasonsLine: scored.reasonsLine,
       strictMode,
-      htfAligned: false,
+      htfAligned: htfEval.htfAligned,
       hasSweep,
       hasValidPoiBonus: chosenPoi.hasValidBonus,
       inPdZone: true,
@@ -1328,6 +1380,50 @@ export function detectTradeSetupsWithDiagnostics(
     setups: allSetups.map(toImmutableSetup),
     funnel,
   };
+}
+
+function evaluateCausalHtfAlignment(
+  direction: TradeDirection,
+  formedAt: number,
+  activeOverlays: readonly {
+    readonly htf: Timeframe;
+    readonly rawAnalysis: AnalysisResult;
+  }[],
+  enabled: boolean,
+  hasAnyOverlay: boolean,
+  mode: TradeHtfMode
+): { readonly passed: boolean; readonly htfAligned: boolean } {
+  if (activeOverlays.length === 0) {
+    if (mode === "required" && enabled && hasAnyOverlay) {
+      return { passed: false, htfAligned: false };
+    }
+    return { passed: true, htfAligned: false };
+  }
+
+  const wantedTrend: TrendDirection =
+    direction === "long" ? "bullish" : "bearish";
+  let alignedCount = 0;
+  let disagrees = false;
+
+  for (const overlay of activeOverlays) {
+    const htfTrend = findCausalHtfTrend(
+      overlay.htf,
+      overlay.rawAnalysis,
+      formedAt
+    );
+    if (htfTrend === wantedTrend) {
+      alignedCount += 1;
+    } else if (htfTrend !== "ranging") {
+      disagrees = true;
+      break;
+    }
+  }
+
+  const htfAligned = alignedCount > 0 && !disagrees;
+  if (mode === "required" && !htfAligned) {
+    return { passed: false, htfAligned: false };
+  }
+  return { passed: true, htfAligned };
 }
 
 /**
@@ -1366,29 +1462,17 @@ export function applyHtfAlignmentToTradeSetups(
 
   const out: TradeSetup[] = [];
   for (const setup of setups) {
-    const wantedTrend: TrendDirection =
-      setup.direction === "long" ? "bullish" : "bearish";
+    const htfEval = evaluateCausalHtfAlignment(
+      setup.direction,
+      setup.formedAt,
+      activeOverlays,
+      htfEnabled,
+      htfOverlays.length > 0,
+      htfMode
+    );
+    if (!htfEval.passed) continue;
 
-    let alignedCount = 0;
-    let disagrees = false;
-    for (const overlay of activeOverlays) {
-      const htfTrend = findCausalHtfTrend(
-        overlay.htf,
-        overlay.rawAnalysis,
-        setup.formedAt
-      );
-      if (htfTrend === wantedTrend) {
-        alignedCount += 1;
-      } else if (htfTrend !== "ranging") {
-        disagrees = true;
-        break;
-      }
-    }
-
-    const htfAligned = alignedCount > 0 && !disagrees;
-    if (htfMode === "required" && !htfAligned) continue;
-
-    if (htfAligned === setup.htfAligned) {
+    if (htfEval.htfAligned === setup.htfAligned) {
       out.push(setup);
       continue;
     }
@@ -1396,7 +1480,7 @@ export function applyHtfAlignmentToTradeSetups(
     const scored = buildScoreAndReasons({
       direction: setup.direction,
       poiKind: setup.poiKind,
-      htfAligned,
+      htfAligned: htfEval.htfAligned,
       hasSweep: setup.hasSweep,
       hasValidPoiBonus: setup.hasValidPoiBonus,
       inPdZone: setup.inPdZone,
@@ -1407,7 +1491,7 @@ export function applyHtfAlignmentToTradeSetups(
 
     out.push({
       ...setup,
-      htfAligned,
+      htfAligned: htfEval.htfAligned,
       score: scored.score,
       reasons: scored.reasons,
       reasonsLine: scored.reasonsLine,
