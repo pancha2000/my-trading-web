@@ -19,7 +19,7 @@ import { detectMarketStructure } from "./structure.js";
 import { detectSwings } from "./swings.js";
 import {
   applyHtfAlignmentToTradeSetups,
-  detectTradeSetups,
+  detectTradeSetupsWithDiagnostics,
   type TradeSetupEngineInputs,
   type TradeSetupHtfInput,
 } from "./tradeSetup.js";
@@ -30,8 +30,10 @@ import {
   type EngineConfig,
   type TradeDirection,
   type TradeEntryMode,
+  type TradeExitMode,
   type TradeHtfMode,
   type TradeSetup,
+  type TradeSetupFunnel,
   type TradeSetupStatus,
 } from "./types.js";
 
@@ -41,12 +43,14 @@ const MIN_WALK_FORWARD_TRAIN_TRADES = 15;
 
 export interface BacktestParams {
   readonly strictMode?: boolean;
+  readonly exitMode?: TradeExitMode;
   readonly triggerLookbackBars?: number;
   readonly htfMode?: TradeHtfMode;
   readonly minRr: number;
   readonly entryMode: TradeEntryMode;
   readonly slAtrBuffer: number;
   readonly maxRiskAtr?: number;
+  readonly minRiskPct?: number;
   readonly requireRejectionBody?: boolean;
   readonly requireHtf: boolean;
   readonly requireKillZone: boolean;
@@ -90,6 +94,7 @@ export interface BacktestRunResult {
   readonly metrics: BacktestMetrics;
   readonly equityCurve: readonly EquityPoint[];
   readonly setups: readonly TradeSetup[];
+  readonly funnel: TradeSetupFunnel;
 }
 
 export interface BacktestSweepRow {
@@ -357,7 +362,8 @@ export function evaluateSetupsMetrics(
       active += 1;
     } else if (s.status === "tp1") {
       tp1 += 1;
-      const grossR = s.realizedR ?? 0.5 * s.tp1Rr;
+      const grossR =
+        s.realizedR ?? (s.tp2 === null ? s.tp1Rr : 0.5 * s.tp1Rr);
       resolvedSetups.push({
         time: s.resolvedAt ?? s.tp1At ?? s.formedAt,
         r: grossR - computeCostR(s),
@@ -461,14 +467,16 @@ export function evaluateBacktestParams(
   context: PreparedBacktestContext,
   params: BacktestParams
 ): BacktestRunResult {
-  const rawSetups = detectTradeSetups(context.inputs, {
+  const detection = detectTradeSetupsWithDiagnostics(context.inputs, {
     setupStrictMode: params.strictMode,
+    setupExitMode: params.exitMode,
     triggerLookbackBars: params.triggerLookbackBars,
     setupHtfMode: params.htfMode,
     setupEntryMode: params.entryMode,
     setupMinRr: params.minRr,
     setupSlAtrBuffer: params.slAtrBuffer,
     setupMaxRiskAtr: params.maxRiskAtr,
+    setupMinRiskPct: params.minRiskPct,
     setupRequireRejectionBody: params.requireRejectionBody,
     setupRequireKillZone: params.requireKillZone,
     setupDcaEnabled: params.dcaEnabled,
@@ -476,11 +484,23 @@ export function evaluateBacktestParams(
   const effectiveHtfMode: TradeHtfMode =
     params.htfMode ?? (params.requireHtf ? "required" : "score");
   const setups = applyHtfAlignmentToTradeSetups(
-    rawSetups,
+    detection.setups,
     context.htfInputs,
     context.htfInputs.length > 0,
     effectiveHtfMode
   );
+  const failedHtf = Math.max(0, detection.setups.length - setups.length);
+  const funnel: TradeSetupFunnel =
+    failedHtf > 0
+      ? {
+          ...detection.funnel,
+          failedHtf,
+          expiredOnOpen: setups.filter(
+            (s) => s.strictMode && s.status === "expired"
+          ).length,
+          filled: setups.filter((s) => s.filledAt !== undefined).length,
+        }
+      : detection.funnel;
   const { metrics, equityCurve } = evaluateSetupsMetrics(setups, {
     feeRatePerSide: params.feeRatePerSide,
     slippageRatePerSide: params.slippageRatePerSide,
@@ -490,6 +510,7 @@ export function evaluateBacktestParams(
     metrics,
     equityCurve,
     setups,
+    funnel,
   };
 }
 
@@ -512,6 +533,7 @@ export function runBacktest(
       : baseConfig.setupHtfMode);
   const resolved: BacktestParams = {
     strictMode: params.strictMode ?? baseConfig.setupStrictMode,
+    exitMode: params.exitMode ?? baseConfig.setupExitMode,
     triggerLookbackBars:
       params.triggerLookbackBars ?? baseConfig.triggerLookbackBars,
     htfMode: effectiveHtfMode,
@@ -519,6 +541,7 @@ export function runBacktest(
     entryMode: params.entryMode ?? baseConfig.setupEntryMode,
     slAtrBuffer: params.slAtrBuffer ?? baseConfig.setupSlAtrBuffer,
     maxRiskAtr: params.maxRiskAtr ?? baseConfig.setupMaxRiskAtr,
+    minRiskPct: params.minRiskPct ?? baseConfig.setupMinRiskPct,
     requireRejectionBody:
       params.requireRejectionBody ?? baseConfig.setupRequireRejectionBody,
     requireHtf: params.requireHtf ?? effectiveHtfMode === "required",
@@ -564,12 +587,17 @@ function buildSweepGrid(options: BacktestSuiteOptions): BacktestParams[] {
   const htfFlags = uniqueValues(options.requireHtfOptions, [false]);
   const kzFlags = uniqueValues(options.requireKillZoneOptions, [false]);
   const dcaFlags = uniqueValues(options.dcaOptions, [false]);
-  const strictMode = options.baselineParams?.strictMode ?? DEFAULT_ENGINE_CONFIG.setupStrictMode;
+  const strictMode =
+    options.baselineParams?.strictMode ?? DEFAULT_ENGINE_CONFIG.setupStrictMode;
+  const exitMode =
+    options.baselineParams?.exitMode ?? DEFAULT_ENGINE_CONFIG.setupExitMode;
   const triggerLookbackBars =
     options.baselineParams?.triggerLookbackBars ??
     DEFAULT_ENGINE_CONFIG.triggerLookbackBars;
   const maxRiskAtr =
     options.baselineParams?.maxRiskAtr ?? DEFAULT_ENGINE_CONFIG.setupMaxRiskAtr;
+  const minRiskPct =
+    options.baselineParams?.minRiskPct ?? DEFAULT_ENGINE_CONFIG.setupMinRiskPct;
   const requireRejectionBody =
     options.baselineParams?.requireRejectionBody ??
     DEFAULT_ENGINE_CONFIG.setupRequireRejectionBody;
@@ -588,12 +616,14 @@ function buildSweepGrid(options: BacktestSuiteOptions): BacktestParams[] {
             for (const dcaEnabled of dcaFlags) {
               grid.push({
                 strictMode,
+                exitMode,
                 triggerLookbackBars,
                 htfMode: requireHtf ? "required" : "score",
                 minRr,
                 entryMode,
                 slAtrBuffer,
                 maxRiskAtr,
+                minRiskPct,
                 requireRejectionBody,
                 requireHtf,
                 requireKillZone,
@@ -651,6 +681,7 @@ export function runBacktestSuite(
   const baseParams: BacktestParams = {
     strictMode:
       options.baselineParams?.strictMode ?? baseConfig.setupStrictMode,
+    exitMode: options.baselineParams?.exitMode ?? baseConfig.setupExitMode,
     triggerLookbackBars:
       options.baselineParams?.triggerLookbackBars ??
       baseConfig.triggerLookbackBars,
@@ -661,6 +692,8 @@ export function runBacktestSuite(
       options.baselineParams?.slAtrBuffer ?? baseConfig.setupSlAtrBuffer,
     maxRiskAtr:
       options.baselineParams?.maxRiskAtr ?? baseConfig.setupMaxRiskAtr,
+    minRiskPct:
+      options.baselineParams?.minRiskPct ?? baseConfig.setupMinRiskPct,
     requireRejectionBody:
       options.baselineParams?.requireRejectionBody ??
       baseConfig.setupRequireRejectionBody,
@@ -783,16 +816,38 @@ export interface MatrixComparisonRow {
 
 export const DEFAULT_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
   {
-    label: "Strict ON | HTF Required | DCA OFF",
+    label: "Strict ON | Single TP | HTF Score",
     params: {
       strictMode: true,
-      triggerLookbackBars: 5,
+      exitMode: "singleTp",
+      triggerLookbackBars: 15,
+      htfMode: "score",
+      minRr: 2,
+      entryMode: "midpoint",
+      slAtrBuffer: 0.1,
+      maxRiskAtr: 3.0,
+      minRiskPct: 0.004,
+      requireRejectionBody: false,
+      requireHtf: false,
+      requireKillZone: false,
+      dcaEnabled: false,
+      feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
+      slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+    },
+  },
+  {
+    label: "Strict ON | Single TP | HTF Required",
+    params: {
+      strictMode: true,
+      exitMode: "singleTp",
+      triggerLookbackBars: 15,
       htfMode: "required",
       minRr: 2,
       entryMode: "midpoint",
       slAtrBuffer: 0.1,
       maxRiskAtr: 3.0,
-      requireRejectionBody: true,
+      minRiskPct: 0.004,
+      requireRejectionBody: false,
       requireHtf: true,
       requireKillZone: false,
       dcaEnabled: false,
@@ -801,16 +856,18 @@ export const DEFAULT_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
     },
   },
   {
-    label: "Strict ON | HTF Score | DCA OFF",
+    label: "Strict ON | Partial BE | HTF Score",
     params: {
       strictMode: true,
-      triggerLookbackBars: 5,
+      exitMode: "partialBe",
+      triggerLookbackBars: 15,
       htfMode: "score",
       minRr: 2,
       entryMode: "midpoint",
       slAtrBuffer: 0.1,
       maxRiskAtr: 3.0,
-      requireRejectionBody: true,
+      minRiskPct: 0.004,
+      requireRejectionBody: false,
       requireHtf: false,
       requireKillZone: false,
       dcaEnabled: false,
@@ -819,33 +876,17 @@ export const DEFAULT_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
     },
   },
   {
-    label: "Strict ON | HTF Score | DCA ON",
-    params: {
-      strictMode: true,
-      triggerLookbackBars: 5,
-      htfMode: "score",
-      minRr: 2,
-      entryMode: "midpoint",
-      slAtrBuffer: 0.1,
-      maxRiskAtr: 3.0,
-      requireRejectionBody: true,
-      requireHtf: false,
-      requireKillZone: false,
-      dcaEnabled: true,
-      feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
-      slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
-    },
-  },
-  {
-    label: "Strict OFF | HTF Score | DCA OFF",
+    label: "Strict OFF | Single TP | HTF Score",
     params: {
       strictMode: false,
+      exitMode: "singleTp",
       triggerLookbackBars: 50,
       htfMode: "score",
       minRr: 2,
       entryMode: "midpoint",
       slAtrBuffer: 0.1,
       maxRiskAtr: 3.0,
+      minRiskPct: 0.004,
       requireRejectionBody: false,
       requireHtf: false,
       requireKillZone: false,
@@ -855,6 +896,121 @@ export const DEFAULT_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
     },
   },
 ];
+
+export interface MatrixVariantAggregate {
+  readonly variant: string;
+  readonly pairCount: number;
+  readonly trainTrades: number;
+  readonly trainWins: number;
+  readonly trainLosses: number;
+  readonly trainWinRate: number;
+  readonly trainTotalR: number;
+  readonly trainAvgR: number;
+  readonly trainProfitFactor: number;
+  readonly testTrades: number;
+  readonly testWins: number;
+  readonly testLosses: number;
+  readonly testWinRate: number;
+  readonly testTotalR: number;
+  readonly testAvgR: number;
+  readonly testProfitFactor: number;
+}
+
+/**
+ * Aggregates Train/Test metrics per variant across all evaluated symbol/timeframe pairs.
+ */
+export function aggregateMatrixRows(
+  rows: readonly MatrixComparisonRow[]
+): MatrixVariantAggregate[] {
+  const map = new Map<
+    string,
+    {
+      pairCount: number;
+      trainTrades: number;
+      trainWins: number;
+      trainLosses: number;
+      trainTotalR: number;
+      trainGrossProfitR: number;
+      trainGrossLossR: number;
+      testTrades: number;
+      testWins: number;
+      testLosses: number;
+      testTotalR: number;
+      testGrossProfitR: number;
+      testGrossLossR: number;
+    }
+  >();
+
+  for (const r of rows) {
+    let acc = map.get(r.variant);
+    if (!acc) {
+      acc = {
+        pairCount: 0,
+        trainTrades: 0,
+        trainWins: 0,
+        trainLosses: 0,
+        trainTotalR: 0,
+        trainGrossProfitR: 0,
+        trainGrossLossR: 0,
+        testTrades: 0,
+        testWins: 0,
+        testLosses: 0,
+        testTotalR: 0,
+        testGrossProfitR: 0,
+        testGrossLossR: 0,
+      };
+      map.set(r.variant, acc);
+    }
+    acc.pairCount += 1;
+    acc.trainTrades += r.train.totalTrades;
+    acc.trainWins += r.train.wins;
+    acc.trainLosses += r.train.losses;
+    acc.trainTotalR += r.train.totalR;
+    acc.trainGrossProfitR += r.train.grossProfitR;
+    acc.trainGrossLossR += r.train.grossLossR;
+    acc.testTrades += r.test.totalTrades;
+    acc.testWins += r.test.wins;
+    acc.testLosses += r.test.losses;
+    acc.testTotalR += r.test.totalR;
+    acc.testGrossProfitR += r.test.grossProfitR;
+    acc.testGrossLossR += r.test.grossLossR;
+  }
+
+  const out: MatrixVariantAggregate[] = [];
+  for (const [variant, a] of map.entries()) {
+    const trainProfitFactor =
+      a.trainGrossLossR > 0
+        ? a.trainGrossProfitR / a.trainGrossLossR
+        : a.trainGrossProfitR > 0
+          ? 999.99
+          : 0;
+    const testProfitFactor =
+      a.testGrossLossR > 0
+        ? a.testGrossProfitR / a.testGrossLossR
+        : a.testGrossProfitR > 0
+          ? 999.99
+          : 0;
+    out.push({
+      variant,
+      pairCount: a.pairCount,
+      trainTrades: a.trainTrades,
+      trainWins: a.trainWins,
+      trainLosses: a.trainLosses,
+      trainWinRate: a.trainTrades > 0 ? a.trainWins / a.trainTrades : 0,
+      trainTotalR: a.trainTotalR,
+      trainAvgR: a.trainTrades > 0 ? a.trainTotalR / a.trainTrades : 0,
+      trainProfitFactor,
+      testTrades: a.testTrades,
+      testWins: a.testWins,
+      testLosses: a.testLosses,
+      testWinRate: a.testTrades > 0 ? a.testWins / a.testTrades : 0,
+      testTotalR: a.testTotalR,
+      testAvgR: a.testTrades > 0 ? a.testTotalR / a.testTrades : 0,
+      testProfitFactor,
+    });
+  }
+  return out;
+}
 
 /**
  * Evaluates multiple strategy variants on a strict 70% Train / 30% Test

@@ -5,6 +5,7 @@ import {
   computeTradeSetupStats,
   DEFAULT_ENGINE_CONFIG,
   detectTradeSetups,
+  detectTradeSetupsWithDiagnostics,
   IncrementalEngineSession,
   selectTradeSetups,
   type AnalysisResult,
@@ -195,6 +196,7 @@ describe("trade setups (Phase 6e)", () => {
     // Midpoint entry = 105, SL = 100 - 0.1*10 = 99, risk = 6, TP1 = 120 (2.5R), TP2 = 140 (5.83R)
     const midSetups = detectTradeSetups(inputs, {
       setupStrictMode: false,
+      setupExitMode: "partialBe",
       setupEntryMode: "midpoint",
       setupMinRr: 2,
     });
@@ -343,6 +345,7 @@ describe("trade setups (Phase 6e)", () => {
 
     const stoppedRes = detectTradeSetups(shortInputs, {
       setupStrictMode: false,
+      setupExitMode: "partialBe",
       setupMinRr: 2,
     });
     expect(stoppedRes).toHaveLength(1);
@@ -368,7 +371,7 @@ describe("trade setups (Phase 6e)", () => {
         candles: tpCandles,
         atr: tpCandles.map(() => 10),
       },
-      { setupStrictMode: false, setupMinRr: 2 }
+      { setupStrictMode: false, setupExitMode: "partialBe", setupMinRr: 2 }
     );
     expect(tpRes[0]).toMatchObject({
       status: "tp2",
@@ -679,6 +682,7 @@ describe("trade setups (Phase 6e)", () => {
     };
     const lockRes = detectTradeSetups(tp1LockInputs, {
       setupStrictMode: false,
+      setupExitMode: "partialBe",
       setupMinRr: 2,
     });
     expect(lockRes[0]).toMatchObject({
@@ -846,7 +850,10 @@ describe("trade setups (Phase 6e)", () => {
     expect(dcaOn[0]?.effectiveEntry).toBeCloseTo(
       (113 + 0.5 * 109 + 0.5 * 105) / 2
     );
-    expect(dcaOn[0]?.status).toBe("tp2");
+    // Target at 128 (1.15R < 2R) is skipped; 145 (2.46R) is selected as single TP1
+    expect(dcaOn[0]?.tp1).toBe(145);
+    expect(dcaOn[0]?.tp2).toBeNull();
+    expect(dcaOn[0]?.status).toBe("tp1");
   });
 });
 
@@ -991,6 +998,7 @@ describe("trade setups V2 strict mode (Phase 8)", () => {
       },
       {
         setupStrictMode: true,
+        setupExitMode: "partialBe",
         triggerLookbackBars: 5,
         setupRequireRejectionBody: true,
         setupMinRr: 2,
@@ -1037,7 +1045,9 @@ describe("trade setups V2 strict mode (Phase 8)", () => {
       },
       {
         setupStrictMode: true,
+        setupExitMode: "partialBe",
         triggerLookbackBars: 5,
+        setupRequireRejectionBody: true,
         setupMinRr: 2,
       }
     );
@@ -1152,10 +1162,10 @@ describe("trade setups V2 strict mode (Phase 8)", () => {
       ],
     };
 
-    // 1. Oversized risk (> 3 * ATR) is skipped when atr = 3 (risk ~114 - 103.7 = 10.3 > 3 * 3 = 9)
+    // 1. Oversized risk (> 3 * ATR) is skipped when atr = 2 (bar 2 risk 10.2 > 6, bar 5 risk 7.7 > 6)
     expect(
       detectTradeSetups(
-        { ...smartInputs, atr: candles.map(() => 3) },
+        { ...smartInputs, atr: candles.map(() => 2) },
         { setupStrictMode: true, setupMaxRiskAtr: 3.0, setupMinRr: 2 }
       )
     ).toHaveLength(0);
@@ -1226,5 +1236,333 @@ describe("trade setups V2 strict mode (Phase 8)", () => {
     );
     expect(scoreAllowed).toHaveLength(1);
     expect(scoreAllowed[0]?.htfAligned).toBe(false);
+  });
+});
+
+describe("trade setups Phase 8b fixes & diagnostics", () => {
+  it("calibrates strict defaults and consumes swing targets causally", () => {
+    expect(DEFAULT_ENGINE_CONFIG.setupExitMode).toBe("singleTp");
+    expect(DEFAULT_ENGINE_CONFIG.triggerLookbackBars).toBe(15);
+    expect(DEFAULT_ENGINE_CONFIG.setupRequireRejectionBody).toBe(false);
+    expect(DEFAULT_ENGINE_CONFIG.setupMinRiskPct).toBe(0.004);
+
+    // Swing high at 140 confirms at bar 1, is traded through on bar 2 (high=142 >= 140),
+    // so when setup forms on bar 3 only unconsumed swing 155 remains!
+    const candles = [
+      bar(0, 120, 122, 118, 120),
+      bar(1, 115, 118, 112, 116), // sweep at bar 1, sw1(140) & sw2(155) confirm at bar 1
+      bar(2, 116, 142, 115, 130), // trades through 140 -> 140 consumed causally!
+      bar(3, 108, 115, 106, 111), // directional close in OB [105, 110] (<50% body OK when flag false)
+      bar(4, 111, 160, 110, 158), // fills at bar 4 open=111 and hits TP1=155
+    ];
+    const inputs: TradeSetupEngineInputs = {
+      ...buildBaseInputs(candles),
+      atr: candles.map(() => 10),
+      majorBreaks: [
+        {
+          id: "brk:cons:1",
+          type: "BOS",
+          direction: "bullish",
+          level: 130,
+          pivotTime: at(candles, 0).time,
+          breakTime: at(candles, 0).time,
+          scope: "major",
+          trendBefore: "none",
+          trendAfter: "bullish",
+          formedAt: at(candles, 0).time,
+          status: "active",
+        },
+      ],
+      liquiditySweeps: [
+        {
+          id: "swp:cons:1",
+          levelId: "lvl:cons:1",
+          kind: "EQL",
+          side: "low",
+          level: 112,
+          sweepPrice: 111.5,
+          levelStartTime: at(candles, 0).time,
+          levelFormedAt: at(candles, 0).time,
+          time: at(candles, 1).time,
+          formedAt: at(candles, 1).time,
+        },
+      ],
+      orderBlocks: [
+        {
+          id: "ob:cons:1",
+          direction: "bullish",
+          scope: "major",
+          originTime: at(candles, 0).time,
+          obTime: at(candles, 0).time,
+          startTime: at(candles, 0).time,
+          bodyLow: 105,
+          bodyHigh: 110,
+          wickLow: 104,
+          wickHigh: 111,
+          low: 105,
+          high: 110,
+          quality: "valid",
+          status: "active",
+          testCount: 0,
+          formedAt: at(candles, 0).time,
+          formIndex: 0,
+        },
+      ],
+      internalSwings: [
+        {
+          id: "sw:consumed",
+          type: "high",
+          scope: "internal",
+          price: 140,
+          pivotTime: at(candles, 0).time,
+          pivotIndex: 0,
+          confirmIndex: 1,
+          formedAt: at(candles, 1).time,
+          status: "active",
+        },
+        {
+          id: "sw:fresh",
+          type: "high",
+          scope: "internal",
+          price: 155,
+          pivotTime: at(candles, 0).time,
+          pivotIndex: 0,
+          confirmIndex: 1,
+          formedAt: at(candles, 1).time,
+          status: "active",
+        },
+      ],
+    };
+
+    const res = detectTradeSetupsWithDiagnostics(inputs, {
+      setupStrictMode: true,
+      setupExitMode: "singleTp",
+      setupMinRr: 2,
+    });
+    expect(res.setups).toHaveLength(1);
+    expect(res.setups[0]?.tp1).toBe(155);
+    expect(res.setups[0]?.tp2).toBeNull();
+    expect(res.setups[0]?.status).toBe("tp1");
+    // SL = 105 - 0.1*10 = 104 -> entry = 111, risk = 7 -> realizedR = (155 - 111) / 7
+    expect(res.setups[0]?.realizedR).toBeCloseTo((155 - 111) / (111 - 104));
+  });
+
+  it("picks targets past intermediate low-R obstacles and compares singleTp vs partialBe", () => {
+    // Form entry = 110, SL = 100, risk = 10 -> 1.2R = 122, 1.6R = 126, 2.5R = 135
+    const candles = [
+      bar(0, 120, 122, 118, 120),
+      bar(1, 115, 118, 112, 116),
+      bar(2, 106, 112, 105, 110), // closes 110 in OB [105, 110] -> SL = 105 - 0.1*50? use atr=10, originLow=105 => SL = 104, risk = 6; wait open next = 110
+      bar(3, 110, 128, 109, 127), // hits 127 (1.6R+), does not hit 135
+      bar(4, 127, 128, 109, 109.5), // drops below entry (BE = 110)
+    ];
+    // For clean math: OB low=102, atr=10, originLow=102 -> SL = 101, form entry=110 (risk=9), open bar3=110 (risk=9).
+    // Intermediate target: 120.8 (1.2R), TP1(partialBe): 124.4 (1.6R >= 1.5), TP2: 132.5 (2.5R >= max(2.2, 2.35))
+    const inputs: TradeSetupEngineInputs = {
+      ...buildBaseInputs(candles),
+      atr: candles.map(() => 10),
+      majorBreaks: [
+        {
+          id: "brk:tp:1",
+          type: "BOS",
+          direction: "bullish",
+          level: 130,
+          pivotTime: at(candles, 0).time,
+          breakTime: at(candles, 0).time,
+          scope: "major",
+          trendBefore: "none",
+          trendAfter: "bullish",
+          formedAt: at(candles, 0).time,
+          status: "active",
+        },
+      ],
+      liquiditySweeps: [
+        {
+          id: "swp:tp:1",
+          levelId: "lvl:tp:1",
+          kind: "EQL",
+          side: "low",
+          level: 112,
+          sweepPrice: 111.5,
+          levelStartTime: at(candles, 0).time,
+          levelFormedAt: at(candles, 0).time,
+          time: at(candles, 1).time,
+          formedAt: at(candles, 1).time,
+        },
+      ],
+      orderBlocks: [
+        {
+          id: "ob:tp:1",
+          direction: "bullish",
+          scope: "major",
+          originTime: at(candles, 0).time,
+          obTime: at(candles, 0).time,
+          startTime: at(candles, 0).time,
+          bodyLow: 102,
+          bodyHigh: 110,
+          wickLow: 102,
+          wickHigh: 110,
+          low: 102,
+          high: 110,
+          quality: "valid",
+          status: "active",
+          testCount: 0,
+          formedAt: at(candles, 0).time,
+          formIndex: 0,
+        },
+      ],
+      internalSwings: [
+        {
+          id: "sw:lowr",
+          type: "high",
+          scope: "internal",
+          price: 120.8, // 1.2R (< 1.5 and < 2.2)
+          pivotTime: at(candles, 0).time,
+          pivotIndex: 0,
+          confirmIndex: 1,
+          formedAt: at(candles, 1).time,
+          status: "active",
+        },
+        {
+          id: "sw:mid",
+          type: "high",
+          scope: "internal",
+          price: 124.4, // 1.6R (>= 1.5 for partialBe, < 2.2 for singleTp)
+          pivotTime: at(candles, 0).time,
+          pivotIndex: 0,
+          confirmIndex: 1,
+          formedAt: at(candles, 1).time,
+          status: "active",
+        },
+        {
+          id: "sw:far",
+          type: "high",
+          scope: "internal",
+          price: 132.5, // 2.5R (>= max(2.2, 1.6 + 0.75=2.35))
+          pivotTime: at(candles, 0).time,
+          pivotIndex: 0,
+          confirmIndex: 1,
+          formedAt: at(candles, 1).time,
+          status: "active",
+        },
+      ],
+    };
+
+    const single = detectTradeSetups(inputs, {
+      setupStrictMode: true,
+      setupExitMode: "singleTp",
+      setupMinRr: 2.2,
+    });
+    expect(single).toHaveLength(1);
+    expect(single[0]?.tp1).toBe(132.5);
+    expect(single[0]?.tp2).toBeNull();
+
+    const partial = detectTradeSetups(inputs, {
+      setupStrictMode: true,
+      setupExitMode: "partialBe",
+      setupMinRr: 2.2,
+    });
+    expect(partial).toHaveLength(1);
+    expect(partial[0]?.tp1).toBe(124.4);
+    expect(partial[0]?.tp2).toBe(132.5);
+    expect(partial[0]?.status).toBe("tp1");
+    expect(partial[0]?.realizedR).toBeCloseTo(0.5 * 1.6);
+
+    // Next-open slippage that pushes singleTp tp1Rr < minRr expires on open
+    const slippedCandles = [
+      ...candles.slice(0, 3),
+      bar(3, 118, 128, 117, 127), // open=118 => newRisk=17, newTp1Rr=(132.5-118)/17=0.85R < 2.2 -> expired!
+    ];
+    const slippedRes = detectTradeSetupsWithDiagnostics(
+      { ...inputs, candles: slippedCandles, atr: slippedCandles.map(() => 10) },
+      { setupStrictMode: true, setupExitMode: "singleTp", setupMinRr: 2.2 }
+    );
+    expect(slippedRes.setups[0]?.status).toBe("expired");
+    expect(slippedRes.funnel.expiredOnOpen).toBe(1);
+    expect(slippedRes.funnel.filled).toBe(0);
+  });
+
+  it("records exact TradeSetupFunnel rejection counts", () => {
+    const candles = [
+      bar(0, 130, 135, 128, 132), // bar 0: noMajorTrend (majorBreak at bar 1)
+      bar(1, 132, 134, 128, 130), // bar 1: close=130 > eq=125 -> notInPdZone
+      bar(2, 118, 121, 117, 120), // bar 2: in discount (<125), sweep at bar 1, no touched POI -> noTouchedPoi
+      bar(3, 108, 111, 106, 107), // bar 3: touches OB [105, 110], bearish close -> failedRejection
+      bar(4, 108, 112, 106, 111), // bar 4: bullish close=111, touches OB, triggerLookbackBars=2 misses bar1 -> noRecentTrigger!
+    ];
+    const inputs: TradeSetupEngineInputs = {
+      ...buildBaseInputs(candles),
+      atr: candles.map(() => 10),
+      majorBreaks: [
+        {
+          id: "brk:fn:1",
+          type: "BOS",
+          direction: "bullish",
+          level: 130,
+          pivotTime: at(candles, 0).time,
+          breakTime: at(candles, 1).time,
+          scope: "major",
+          trendBefore: "none",
+          trendAfter: "bullish",
+          formedAt: at(candles, 1).time,
+          status: "active",
+        },
+      ],
+      liquiditySweeps: [
+        {
+          id: "swp:fn:1",
+          levelId: "lvl:fn:1",
+          kind: "EQL",
+          side: "low",
+          level: 112,
+          sweepPrice: 111.5,
+          levelStartTime: at(candles, 0).time,
+          levelFormedAt: at(candles, 0).time,
+          time: at(candles, 1).time,
+          formedAt: at(candles, 1).time,
+        },
+      ],
+      orderBlocks: [
+        {
+          id: "ob:fn:1",
+          direction: "bullish",
+          scope: "major",
+          originTime: at(candles, 0).time,
+          obTime: at(candles, 0).time,
+          startTime: at(candles, 0).time,
+          bodyLow: 105,
+          bodyHigh: 110,
+          wickLow: 105,
+          wickHigh: 110,
+          low: 105,
+          high: 110,
+          quality: "valid",
+          status: "active",
+          testCount: 0,
+          formedAt: at(candles, 0).time,
+          formIndex: 0,
+        },
+      ],
+    };
+
+    const diag = detectTradeSetupsWithDiagnostics(inputs, {
+      setupStrictMode: true,
+      triggerLookbackBars: 2,
+    });
+    expect(diag.funnel).toEqual({
+      totalBars: 5,
+      noMajorTrend: 1,
+      notInPdZone: 1,
+      noRecentTrigger: 1,
+      noTouchedPoi: 1,
+      failedRejection: 1,
+      riskTooSmall: 0,
+      riskTooLarge: 0,
+      noTargetOrLowRr: 0,
+      failedKillZone: 0,
+      failedHtf: 0,
+      expiredOnOpen: 0,
+      filled: 0,
+    });
   });
 });

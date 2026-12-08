@@ -213,12 +213,14 @@ export interface EngineConfig {
   readonly liquidityAtrTolerance: number;
   readonly displacementOnlyWithFvg: boolean;
   readonly setupStrictMode: boolean;
+  readonly setupExitMode: TradeExitMode;
   readonly triggerLookbackBars: number;
   readonly setupHtfMode: TradeHtfMode;
   readonly setupEntryMode: TradeEntryMode;
   readonly setupMinRr: number;
   readonly setupSlAtrBuffer: number;
   readonly setupMaxRiskAtr: number;
+  readonly setupMinRiskPct: number;
   readonly setupRequireRejectionBody: boolean;
   readonly setupRequireHtf: boolean;
   readonly setupRequireKillZone: boolean;
@@ -240,13 +242,15 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   liquidityAtrTolerance: 0.1,
   displacementOnlyWithFvg: true,
   setupStrictMode: true,
-  triggerLookbackBars: 5,
+  setupExitMode: "singleTp",
+  triggerLookbackBars: 15,
   setupHtfMode: "required",
   setupEntryMode: "midpoint",
   setupMinRr: 2,
   setupSlAtrBuffer: 0.1,
   setupMaxRiskAtr: 3.0,
-  setupRequireRejectionBody: true,
+  setupMinRiskPct: 0.004,
+  setupRequireRejectionBody: false,
   setupRequireHtf: false,
   setupRequireKillZone: false,
   setupDcaEnabled: false,
@@ -384,6 +388,7 @@ export interface InducementPoint {
 
 export type ObInvalidateMode = "wick" | "body";
 export type TradeHtfMode = "required" | "score";
+export type TradeExitMode = "singleTp" | "partialBe";
 export type TradeDirection = "long" | "short";
 export type TradeEntryMode = "midpoint" | "nearEdge";
 export type TradePoiKind = "ob" | "fvg" | "breaker";
@@ -457,6 +462,22 @@ export interface TradeSetupStats {
   readonly expired: number;
   readonly winRate: number;
   readonly averageR: number;
+}
+
+export interface TradeSetupFunnel {
+  readonly totalBars: number;
+  readonly noMajorTrend: number;
+  readonly notInPdZone: number;
+  readonly noRecentTrigger: number;
+  readonly noTouchedPoi: number;
+  readonly failedRejection: number;
+  readonly riskTooSmall: number;
+  readonly riskTooLarge: number;
+  readonly noTargetOrLowRr: number;
+  readonly failedKillZone: number;
+  readonly failedHtf: number;
+  readonly expiredOnOpen: number;
+  readonly filled: number;
 }
 
 export interface AnalysisResult {

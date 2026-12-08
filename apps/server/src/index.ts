@@ -483,6 +483,10 @@ export function createApp(options: ServerOptions = {}) {
             ...(typeof rawBase["strictMode"] === "boolean"
               ? { strictMode: rawBase["strictMode"] }
               : {}),
+            ...(rawBase["exitMode"] === "singleTp" ||
+            rawBase["exitMode"] === "partialBe"
+              ? { exitMode: rawBase["exitMode"] }
+              : {}),
             ...(typeof rawBase["triggerLookbackBars"] === "number"
               ? { triggerLookbackBars: rawBase["triggerLookbackBars"] }
               : {}),
@@ -492,6 +496,9 @@ export function createApp(options: ServerOptions = {}) {
               : {}),
             ...(typeof rawBase["maxRiskAtr"] === "number"
               ? { maxRiskAtr: rawBase["maxRiskAtr"] }
+              : {}),
+            ...(typeof rawBase["minRiskPct"] === "number"
+              ? { minRiskPct: rawBase["minRiskPct"] }
               : {}),
             ...(typeof rawBase["requireRejectionBody"] === "boolean"
               ? { requireRejectionBody: rawBase["requireRejectionBody"] }

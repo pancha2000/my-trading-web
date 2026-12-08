@@ -20,9 +20,11 @@ import type {
   TradeDcaAdd,
   TradeDirection,
   TradeEntryMode,
+  TradeExitMode,
   TradeHtfMode,
   TradePoiKind,
   TradeSetup,
+  TradeSetupFunnel,
   TradeSetupStats,
   TradeSetupStatus,
   TrendDirection,
@@ -30,15 +32,22 @@ import type {
 
 export interface TradeSetupConfig {
   readonly setupStrictMode?: boolean;
+  readonly setupExitMode?: TradeExitMode;
   readonly triggerLookbackBars?: number;
   readonly setupHtfMode?: TradeHtfMode;
   readonly setupEntryMode?: TradeEntryMode;
   readonly setupMinRr?: number;
   readonly setupSlAtrBuffer?: number;
   readonly setupMaxRiskAtr?: number;
+  readonly setupMinRiskPct?: number;
   readonly setupRequireRejectionBody?: boolean;
   readonly setupRequireKillZone?: boolean;
   readonly setupDcaEnabled?: boolean;
+}
+
+export interface TradeSetupDetectionResult {
+  readonly setups: TradeSetup[];
+  readonly funnel: TradeSetupFunnel;
 }
 
 export interface TradeSetupHtfInput {
@@ -485,12 +494,41 @@ export function detectTradeSetups(
   inputs: TradeSetupEngineInputs,
   config: TradeSetupConfig = {}
 ): TradeSetup[] {
+  return detectTradeSetupsWithDiagnostics(inputs, config).setups;
+}
+
+/**
+ * Detects causal Trade Setups from closed candles & upstream SMC/ICT stages
+ * along with per-gate Filter Funnel diagnostics.
+ */
+export function detectTradeSetupsWithDiagnostics(
+  inputs: TradeSetupEngineInputs,
+  config: TradeSetupConfig = {}
+): TradeSetupDetectionResult {
   const { candles, atr } = inputs;
-  if (candles.length === 0) return [];
+  const funnel = {
+    totalBars: 0,
+    noMajorTrend: 0,
+    notInPdZone: 0,
+    noRecentTrigger: 0,
+    noTouchedPoi: 0,
+    failedRejection: 0,
+    riskTooSmall: 0,
+    riskTooLarge: 0,
+    noTargetOrLowRr: 0,
+    failedKillZone: 0,
+    failedHtf: 0,
+    expiredOnOpen: 0,
+    filled: 0,
+  };
+  if (candles.length === 0) {
+    return { setups: [], funnel };
+  }
 
   const strictMode = config.setupStrictMode ?? true;
+  const exitMode: TradeExitMode = config.setupExitMode ?? "singleTp";
   const triggerLookbackBars = strictMode
-    ? Math.max(1, Math.floor(config.triggerLookbackBars ?? 5))
+    ? Math.max(1, Math.floor(config.triggerLookbackBars ?? 15))
     : Math.max(
         1,
         Math.floor(config.triggerLookbackBars ?? LEGACY_TRIGGER_LOOKBACK_BARS)
@@ -499,7 +537,8 @@ export function detectTradeSetups(
   const minRr = Math.max(1, config.setupMinRr ?? 2);
   const slAtrBuffer = Math.max(0, config.setupSlAtrBuffer ?? 0.1);
   const maxRiskAtr = Math.max(0.5, config.setupMaxRiskAtr ?? 3.0);
-  const requireRejectionBody = config.setupRequireRejectionBody ?? true;
+  const minRiskPct = Math.max(0, config.setupMinRiskPct ?? 0.004);
+  const requireRejectionBody = config.setupRequireRejectionBody ?? false;
   const requireKillZone = config.setupRequireKillZone ?? false;
   const dcaEnabled = config.setupDcaEnabled ?? false;
 
@@ -758,15 +797,32 @@ export function detectTradeSetups(
             setup.direction === "long"
               ? openPrice - setup.stopLoss
               : setup.stopLoss - openPrice;
-          if (
-            gappedPastBoundary ||
-            newRisk <= 0 ||
-            !Number.isFinite(newRisk) ||
-            newRisk < 0.002 * openPrice
-          ) {
+          const fillAtrVal = atr[i] ?? 0;
+          const validRisk =
+            newRisk > 0 &&
+            Number.isFinite(newRisk) &&
+            newRisk >= minRiskPct * openPrice &&
+            fillAtrVal > 0 &&
+            newRisk <= maxRiskAtr * fillAtrVal;
+
+          const newTp1Rr = validRisk
+            ? Math.abs(setup.tp1 - openPrice) / newRisk
+            : 0;
+          const newTp2Rr =
+            validRisk && setup.tp2 !== null
+              ? Math.abs(setup.tp2 - openPrice) / newRisk
+              : null;
+          const newRewardRisk = newTp2Rr ?? newTp1Rr;
+          const invalidRrAfterOpen =
+            exitMode === "singleTp"
+              ? newTp1Rr < minRr
+              : newTp1Rr < 1.2 || newRewardRisk < minRr;
+
+          if (gappedPastBoundary || !validRisk || invalidRrAfterOpen) {
             setup.status = "expired";
             setup.expiredAt = candle.time;
             setup.resolvedAt = candle.time;
+            funnel.expiredOnOpen += 1;
             openSetups.splice(sIdx, 1);
             continue;
           }
@@ -774,15 +830,13 @@ export function detectTradeSetups(
           setup.entry = openPrice;
           setup.effectiveEntry = openPrice;
           setup.risk = newRisk;
-          setup.tp1Rr = Math.abs(setup.tp1 - openPrice) / newRisk;
-          setup.tp2Rr =
-            setup.tp2 !== null
-              ? Math.abs(setup.tp2 - openPrice) / newRisk
-              : null;
-          setup.rewardRisk = setup.tp2Rr ?? setup.tp1Rr;
+          setup.tp1Rr = newTp1Rr;
+          setup.tp2Rr = newTp2Rr;
+          setup.rewardRisk = newRewardRisk;
           setup.status = "active";
           setup.filledAt = candle.time;
           setup.filledIndex = i;
+          funnel.filled += 1;
 
           // Evaluate stop loss BEFORE TP on the fill candle itself
           const done = evaluateStopAndTargets(setup, candle);
@@ -808,6 +862,7 @@ export function detectTradeSetups(
         setup.status = "active";
         setup.filledAt = candle.time;
         setup.filledIndex = i;
+        funnel.filled += 1;
 
         const hitSlOnFill =
           setup.direction === "long"
@@ -900,21 +955,34 @@ export function detectTradeSetups(
       triggerPtr += 1;
     }
 
+    // Remove targets consumed by metadata or traded through on a candle after they became active
+    for (let idx = activeTargets.length - 1; idx >= 0; idx--) {
+      const tgt = activeTargets[idx];
+      if (!tgt) continue;
+      const metadataConsumed =
+        tgt.consumedAt !== undefined && tgt.consumedAt <= candle.time;
+      const priceTradedThrough =
+        tgt.formedAt < candle.time &&
+        (tgt.side === "high"
+          ? candle.high >= tgt.price
+          : candle.low <= tgt.price);
+      if (metadataConsumed || priceTradedThrough) {
+        activeTargets.splice(idx, 1);
+      }
+    }
+
     while (
       targetPtr < targets.length &&
       (targets[targetPtr]?.formedAt ?? Number.POSITIVE_INFINITY) <= candle.time
     ) {
       const tgt = targets[targetPtr];
-      if (tgt) activeTargets.push(tgt);
-      targetPtr += 1;
-    }
-
-    for (let idx = activeTargets.length - 1; idx >= 0; idx--) {
-      const tgt = activeTargets[idx];
-      if (!tgt) continue;
-      if (tgt.consumedAt !== undefined && tgt.consumedAt <= candle.time) {
-        activeTargets.splice(idx, 1);
+      if (
+        tgt &&
+        (tgt.consumedAt === undefined || tgt.consumedAt > candle.time)
+      ) {
+        activeTargets.push(tgt);
       }
+      targetPtr += 1;
     }
     if (activeTargets.length > 350) {
       activeTargets.splice(0, activeTargets.length - 350);
@@ -1022,8 +1090,15 @@ export function detectTradeSetups(
     }
 
     // 4. Evaluate whether a new setup forms on candle i close
-    if (majorTrend !== "bullish" && majorTrend !== "bearish") continue;
-    if (!currentPd) continue;
+    funnel.totalBars += 1;
+    if (majorTrend !== "bullish" && majorTrend !== "bearish") {
+      funnel.noMajorTrend += 1;
+      continue;
+    }
+    if (!currentPd) {
+      funnel.notInPdZone += 1;
+      continue;
+    }
 
     const tradeDir: TradeDirection =
       majorTrend === "bullish" ? "long" : "short";
@@ -1031,11 +1106,17 @@ export function detectTradeSetups(
       tradeDir === "long"
         ? candle.close < currentPd.equilibrium
         : candle.close > currentPd.equilibrium;
-    if (!inPdZone) continue;
+    if (!inPdZone) {
+      funnel.notInPdZone += 1;
+      continue;
+    }
 
     const lastTrigIdx =
       majorTrend === "bullish" ? lastBullTriggerIdx : lastBearTriggerIdx;
-    if (lastTrigIdx < 0 || i - lastTrigIdx > triggerLookbackBars) continue;
+    if (lastTrigIdx < 0 || i - lastTrigIdx > triggerLookbackBars) {
+      funnel.noRecentTrigger += 1;
+      continue;
+    }
 
     const lastSwpIdx =
       majorTrend === "bullish" ? lastBullSweepIdx : lastBearSweepIdx;
@@ -1048,11 +1129,13 @@ export function detectTradeSetups(
       breaker: 2,
       fvg: 1,
     };
+    let touchedAnyPoi = false;
     let chosenPoi: PoiCandidate | null = null;
     for (const p of activePois) {
       if (p.direction !== majorTrend) continue;
       if (triggeredPoiIds.has(p.id)) continue;
       if (candle.low > p.high || candle.high < p.low) continue;
+      touchedAnyPoi = true;
       if (
         strictMode &&
         !isRejectionCandle(candle, tradeDir, p, requireRejectionBody)
@@ -1068,7 +1151,14 @@ export function detectTradeSetups(
         chosenPoi = p;
       }
     }
-    if (!chosenPoi) continue;
+    if (!touchedAnyPoi) {
+      funnel.noTouchedPoi += 1;
+      continue;
+    }
+    if (!chosenPoi) {
+      funnel.failedRejection += 1;
+      continue;
+    }
 
     const atrVal = atr[i] ?? 0;
     const entry = strictMode
@@ -1093,10 +1183,16 @@ export function detectTradeSetups(
         : stopAnchor + slAtrBuffer * atrVal;
 
     const risk = tradeDir === "long" ? entry - stopLoss : stopLoss - entry;
-    if (risk <= 0 || !Number.isFinite(risk) || risk < 0.002 * entry) continue;
-    if (strictMode && (atrVal <= 0 || risk > maxRiskAtr * atrVal)) continue;
+    if (risk <= 0 || !Number.isFinite(risk) || risk < minRiskPct * entry) {
+      funnel.riskTooSmall += 1;
+      continue;
+    }
+    if (strictMode && (atrVal <= 0 || risk > maxRiskAtr * atrVal)) {
+      funnel.riskTooLarge += 1;
+      continue;
+    }
 
-    // Find opposing liquidity / swing levels at least 1R away
+    // Find unconsumed opposing targets meeting exitMode R:R thresholds
     const targetSide = tradeDir === "long" ? "high" : "low";
     const candidatePrices: number[] = [];
     for (const tgt of activeTargets) {
@@ -1106,30 +1202,59 @@ export function detectTradeSetups(
         candidatePrices.push(tgt.price);
       }
     }
-    if (candidatePrices.length === 0) continue;
+    if (candidatePrices.length === 0) {
+      funnel.noTargetOrLowRr += 1;
+      continue;
+    }
 
     candidatePrices.sort((a, b) => (tradeDir === "long" ? a - b : b - a));
 
-    const uniqueTargets: number[] = [];
-    for (const price of candidatePrices) {
-      const prev = uniqueTargets[uniqueTargets.length - 1];
-      if (prev === undefined || Math.abs(price - prev) > risk * 0.05) {
-        uniqueTargets.push(price);
+    let tp1: number | undefined;
+    let tp2: number | null = null;
+
+    if (exitMode === "singleTp") {
+      tp1 = candidatePrices.find((p) => Math.abs(p - entry) / risk >= minRr);
+      if (tp1 === undefined) {
+        funnel.noTargetOrLowRr += 1;
+        continue;
+      }
+    } else {
+      const tp1Idx = candidatePrices.findIndex(
+        (p) => Math.abs(p - entry) / risk >= 1.5
+      );
+      if (tp1Idx < 0) {
+        funnel.noTargetOrLowRr += 1;
+        continue;
+      }
+      tp1 = candidatePrices[tp1Idx];
+      if (tp1 === undefined) {
+        funnel.noTargetOrLowRr += 1;
+        continue;
+      }
+      const firstRr = Math.abs(tp1 - entry) / risk;
+      const minTp2Rr = Math.max(minRr, firstRr + 0.75);
+      for (let tIdx = tp1Idx + 1; tIdx < candidatePrices.length; tIdx++) {
+        const p = candidatePrices[tIdx];
+        if (p !== undefined && Math.abs(p - entry) / risk >= minTp2Rr) {
+          tp2 = p;
+          break;
+        }
+      }
+      if (tp2 === null && firstRr < minRr) {
+        funnel.noTargetOrLowRr += 1;
+        continue;
       }
     }
-
-    const tp1 = uniqueTargets[0];
-    if (tp1 === undefined) continue;
-    const tp2 = uniqueTargets[1] ?? null;
 
     const tp1Rr = Math.abs(tp1 - entry) / risk;
     const tp2Rr = tp2 !== null ? Math.abs(tp2 - entry) / risk : null;
     const rewardRisk = tp2Rr ?? tp1Rr;
 
-    if (rewardRisk < minRr) continue;
-
     const inKillZone = isInsideKillZone(inputs.killZones, candle.time);
-    if (requireKillZone && !inKillZone) continue;
+    if (requireKillZone && !inKillZone) {
+      funnel.failedKillZone += 1;
+      continue;
+    }
 
     const inOteZone =
       (entry >= currentPd.oteLow && entry <= currentPd.oteHigh) ||
@@ -1199,7 +1324,10 @@ export function detectTradeSetups(
     openSetups.push(setup);
   }
 
-  return allSetups.map(toImmutableSetup);
+  return {
+    setups: allSetups.map(toImmutableSetup),
+    funnel,
+  };
 }
 
 /**
@@ -1340,7 +1468,7 @@ export function computeTradeSetupStats(
     else if (s.status === "active") active += 1;
     else if (s.status === "tp1") {
       tp1 += 1;
-      sumR += s.realizedR ?? 0.5 * s.tp1Rr;
+      sumR += s.realizedR ?? (s.tp2 === null ? s.tp1Rr : 0.5 * s.tp1Rr);
     } else if (s.status === "tp2") {
       tp2 += 1;
       sumR += s.realizedR ?? 0.5 * s.tp1Rr + 0.5 * (s.tp2Rr ?? s.tp1Rr);

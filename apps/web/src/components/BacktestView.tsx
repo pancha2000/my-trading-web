@@ -1,10 +1,12 @@
 import { useMemo, useState } from "react";
 import {
   TIMEFRAMES,
+  aggregateMatrixRows,
   type BacktestMetrics,
   type EquityPoint,
   type Timeframe,
   type TradeEntryMode,
+  type TradeExitMode,
 } from "@trading-app/engine";
 import {
   runServerBacktest,
@@ -167,9 +169,11 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
   const [dcaOptions, setDcaOptions] = useState<boolean[]>([false, true]);
   const [runWalkForward, setRunWalkForward] = useState(true);
   const [strictMode, setStrictMode] = useState(true);
-  const [triggerLookbackBars, setTriggerLookbackBars] = useState(5);
+  const [exitMode, setExitMode] = useState<TradeExitMode>("singleTp");
+  const [triggerLookbackBars, setTriggerLookbackBars] = useState(15);
   const [maxRiskAtr, setMaxRiskAtr] = useState(3.0);
-  const [requireRejectionBody, setRequireRejectionBody] = useState(true);
+  const [minRiskPct, setMinRiskPct] = useState(0.004);
+  const [requireRejectionBody, setRequireRejectionBody] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [matrixLoading, setMatrixLoading] = useState(false);
@@ -204,9 +208,11 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
         ...(endDate ? { endDate } : {}),
         baselineParams: {
           strictMode,
+          exitMode,
           triggerLookbackBars,
           htfMode: requireHtfOptions.includes(true) ? "required" : "score",
           maxRiskAtr,
+          minRiskPct,
           requireRejectionBody,
         },
         minRrValues,
@@ -263,6 +269,11 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
       maxY: Math.max(1, maxY + 0.5),
     };
   }, [result]);
+
+  const matrixAggregates = useMemo(
+    () => (matrixResult ? aggregateMatrixRows(matrixResult.rows) : []),
+    [matrixResult]
+  );
 
   const symbolList = useMemo(() => {
     if (symbols.length > 0) return symbols.map((s) => s.symbol);
@@ -495,6 +506,25 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
               />
               <span>Strict Mode (V2)</span>
             </label>
+            <label style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+              <span>Exit Mode</span>
+              <select
+                value={exitMode}
+                onChange={(e) => {
+                  setExitMode(e.target.value as TradeExitMode);
+                }}
+                style={{
+                  background: "#131722",
+                  color: "#f0f3fa",
+                  border: "1px solid #363a45",
+                  borderRadius: "4px",
+                  padding: "2px 6px",
+                }}
+              >
+                <option value="singleTp">Single TP</option>
+                <option value="partialBe">Partial + BE</option>
+              </select>
+            </label>
             <label style={{ display: "flex", gap: "4px", alignItems: "center" }}>
               <input
                 type="checkbox"
@@ -514,7 +544,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                 value={triggerLookbackBars}
                 onChange={(e) => {
                   setTriggerLookbackBars(
-                    Math.max(1, Math.min(50, Number(e.target.value) || 5))
+                    Math.max(1, Math.min(50, Number(e.target.value) || 15))
                   );
                 }}
                 style={{
@@ -547,6 +577,28 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                   borderRadius: "4px",
                   padding: "2px 6px",
                   width: "54px",
+                }}
+              />
+            </label>
+            <label style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+              <span>Min Risk (%)</span>
+              <input
+                type="number"
+                min={0}
+                max={5}
+                step={0.1}
+                value={Number((minRiskPct * 100).toFixed(2))}
+                onChange={(e) => {
+                  const pct = Math.max(0, Math.min(5, Number(e.target.value) || 0));
+                  setMinRiskPct(pct / 100);
+                }}
+                style={{
+                  background: "#131722",
+                  color: "#f0f3fa",
+                  border: "1px solid #363a45",
+                  borderRadius: "4px",
+                  padding: "2px 6px",
+                  width: "56px",
                 }}
               />
             </label>
@@ -726,9 +778,70 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                 {(matrixResult.slippageRatePerSide * 100).toFixed(2)}% slippage / side)
               </strong>
               <span style={{ color: "#9598a1" }}>
-                {String(matrixResult.rows.length)} evaluated variants
+                {String(matrixResult.rows.length)} evaluated rows
               </span>
             </div>
+            {matrixAggregates.length > 0 && (
+              <div style={{ marginBottom: "12px", overflowX: "auto" }}>
+                <div style={{ fontSize: "11px", color: "#9598a1", marginBottom: "4px" }}>
+                  Aggregate Summary Across All Pairs
+                </div>
+                <table className="tv-replay-table">
+                  <thead>
+                    <tr>
+                      <th>Variant</th>
+                      <th>Pairs</th>
+                      <th>Train Trades</th>
+                      <th>Train WR</th>
+                      <th>Train Avg R</th>
+                      <th>Train PF</th>
+                      <th>Train Total R</th>
+                      <th>Test Trades</th>
+                      <th>Test WR</th>
+                      <th>Test Avg R</th>
+                      <th>Test PF</th>
+                      <th>Test Total R</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {matrixAggregates.map((agg) => (
+                      <tr key={agg.variant}>
+                        <td><strong>{agg.variant}</strong></td>
+                        <td>{String(agg.pairCount)}</td>
+                        <td>{String(agg.trainTrades)}</td>
+                        <td>{(agg.trainWinRate * 100).toFixed(1)}%</td>
+                        <td>
+                          {agg.trainAvgR >= 0 ? "+" : ""}
+                          {agg.trainAvgR.toFixed(2)}R
+                        </td>
+                        <td>{agg.trainProfitFactor.toFixed(2)}</td>
+                        <td>
+                          {agg.trainTotalR >= 0 ? "+" : ""}
+                          {agg.trainTotalR.toFixed(2)}R
+                        </td>
+                        <td>{String(agg.testTrades)}</td>
+                        <td>{(agg.testWinRate * 100).toFixed(1)}%</td>
+                        <td
+                          className={
+                            agg.testAvgR > 0 && agg.testProfitFactor > 1
+                              ? "is-bullish"
+                              : "is-bearish"
+                          }
+                        >
+                          {agg.testAvgR >= 0 ? "+" : ""}
+                          {agg.testAvgR.toFixed(2)}R
+                        </td>
+                        <td><strong>{agg.testProfitFactor.toFixed(2)}</strong></td>
+                        <td>
+                          {agg.testTotalR >= 0 ? "+" : ""}
+                          {agg.testTotalR.toFixed(2)}R
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
             <div style={{ maxHeight: "420px", overflow: "auto" }}>
               <table className="tv-replay-table">
                 <thead>
@@ -816,6 +929,43 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                 accentColor="#26a69a"
               />
             </div>
+
+            {/* Filter Funnel Diagnostics */}
+            <section
+              style={{
+                background: "#1e222d",
+                border: "1px solid #2a2e39",
+                borderRadius: "6px",
+                padding: "10px 14px",
+                fontSize: "12px",
+              }}
+            >
+              <strong style={{ display: "block", marginBottom: "6px" }}>
+                Filter Funnel Diagnostics (Baseline)
+              </strong>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
+                  gap: "6px 12px",
+                  color: "#d1d4dc",
+                }}
+              >
+                <div>Total Bars: <strong>{String(result.dcaOff.funnel.totalBars)}</strong></div>
+                <div>No Major Trend: <strong>{String(result.dcaOff.funnel.noMajorTrend)}</strong></div>
+                <div>Not in P/D Zone: <strong>{String(result.dcaOff.funnel.notInPdZone)}</strong></div>
+                <div>No Recent Trigger: <strong>{String(result.dcaOff.funnel.noRecentTrigger)}</strong></div>
+                <div>No Touched POI: <strong>{String(result.dcaOff.funnel.noTouchedPoi)}</strong></div>
+                <div>Failed Rejection: <strong>{String(result.dcaOff.funnel.failedRejection)}</strong></div>
+                <div>Risk Too Small: <strong>{String(result.dcaOff.funnel.riskTooSmall)}</strong></div>
+                <div>Risk Too Large: <strong>{String(result.dcaOff.funnel.riskTooLarge)}</strong></div>
+                <div>No Target / Low R:R: <strong>{String(result.dcaOff.funnel.noTargetOrLowRr)}</strong></div>
+                <div>Failed Kill Zone: <strong>{String(result.dcaOff.funnel.failedKillZone)}</strong></div>
+                <div>Failed HTF: <strong>{String(result.dcaOff.funnel.failedHtf)}</strong></div>
+                <div>Expired on Open: <strong>{String(result.dcaOff.funnel.expiredOnOpen)}</strong></div>
+                <div>Filled Trades: <strong className="is-bullish">{String(result.dcaOff.funnel.filled)}</strong></div>
+              </div>
+            </section>
 
             {/* Equity Curve Chart */}
             <section

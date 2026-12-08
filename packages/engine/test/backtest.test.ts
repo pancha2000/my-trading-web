@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  aggregateMatrixRows,
   DEFAULT_ENGINE_CONFIG,
+  DEFAULT_MATRIX_VARIANTS,
   evaluateSetupsMetrics,
   runBacktest,
   runBacktestSuite,
   type Candle,
+  type MatrixComparisonRow,
   type TradeSetup,
 } from "../src/index.js";
 
@@ -251,5 +254,88 @@ describe("headless backtest runner, sweep & walk-forward (Phase 7)", () => {
           }))
       );
     }
+  });
+
+  it("exposes TradeSetupFunnel on runBacktest and aggregates Phase 8b matrix variants", () => {
+    const candles = generateBacktestSeries(260);
+    const bt = runBacktest(candles, { minRr: 2, entryMode: "midpoint" });
+    expect(bt.funnel.totalBars).toBe(260);
+    expect(bt.funnel.filled).toBeGreaterThanOrEqual(0);
+
+    expect(DEFAULT_MATRIX_VARIANTS.map((v) => v.label)).toEqual([
+      "Strict ON | Single TP | HTF Score",
+      "Strict ON | Single TP | HTF Required",
+      "Strict ON | Partial BE | HTF Score",
+      "Strict OFF | Single TP | HTF Score",
+    ]);
+
+    const dummyMetrics = evaluateSetupsMetrics([]).metrics;
+    const rows: MatrixComparisonRow[] = [
+      {
+        symbol: "BTCUSDT",
+        timeframe: "15m",
+        variant: "Strict ON | Single TP | HTF Score",
+        candleCount: 1000,
+        trainCandles: 700,
+        testCandles: 300,
+        train: {
+          ...dummyMetrics,
+          totalTrades: 10,
+          wins: 6,
+          losses: 4,
+          totalR: 8,
+          grossProfitR: 12,
+          grossLossR: 4,
+        },
+        test: {
+          ...dummyMetrics,
+          totalTrades: 5,
+          wins: 3,
+          losses: 2,
+          totalR: 4,
+          grossProfitR: 6,
+          grossLossR: 2,
+        },
+        remainsProfitable: true,
+      },
+      {
+        symbol: "ETHUSDT",
+        timeframe: "15m",
+        variant: "Strict ON | Single TP | HTF Score",
+        candleCount: 1000,
+        trainCandles: 700,
+        testCandles: 300,
+        train: {
+          ...dummyMetrics,
+          totalTrades: 10,
+          wins: 4,
+          losses: 6,
+          totalR: -2,
+          grossProfitR: 4,
+          grossLossR: 6,
+        },
+        test: {
+          ...dummyMetrics,
+          totalTrades: 5,
+          wins: 2,
+          losses: 3,
+          totalR: 1,
+          grossProfitR: 4,
+          grossLossR: 3,
+        },
+        remainsProfitable: true,
+      },
+    ];
+    const agg = aggregateMatrixRows(rows);
+    expect(agg).toHaveLength(1);
+    expect(agg[0]?.trainTrades).toBe(20);
+    expect(agg[0]?.trainWinRate).toBeCloseTo(0.5);
+    expect(agg[0]?.trainTotalR).toBeCloseTo(6);
+    expect(agg[0]?.trainAvgR).toBeCloseTo(0.3);
+    expect(agg[0]?.trainProfitFactor).toBeCloseTo(16 / 10);
+    expect(agg[0]?.testTrades).toBe(10);
+    expect(agg[0]?.testWinRate).toBeCloseTo(0.5);
+    expect(agg[0]?.testAvgR).toBeCloseTo(0.5);
+    expect(agg[0]?.testProfitFactor).toBeCloseTo(10 / 5);
   });
 });

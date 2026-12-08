@@ -12,6 +12,7 @@ import {
   type SwingScope,
   type Timeframe,
   type TradeEntryMode,
+  type TradeExitMode,
   type TradeHtfMode,
 } from "@trading-app/engine";
 import {
@@ -2252,6 +2253,23 @@ export function AnalysisPanel() {
               </label>
 
               <label className="tv-setting-field">
+                <span>Exit Mode</span>
+                <select
+                  value={layers.tradeSetup.exitMode}
+                  onChange={(e) => {
+                    const exitMode = e.target.value as TradeExitMode;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, exitMode },
+                    }));
+                  }}
+                >
+                  <option value="singleTp">Single TP</option>
+                  <option value="partialBe">Partial + BE</option>
+                </select>
+              </label>
+
+              <label className="tv-setting-field">
                 <span>HTF Mode</span>
                 <select
                   value={layers.tradeSetup.htfMode}
@@ -2279,7 +2297,7 @@ export function AnalysisPanel() {
                   onChange={(e) => {
                     const val = Math.max(
                       1,
-                      Math.min(50, Number(e.target.value) || 5)
+                      Math.min(50, Number(e.target.value) || 15)
                     );
                     updateLayers((prev) => ({
                       ...prev,
@@ -2305,6 +2323,27 @@ export function AnalysisPanel() {
                     updateLayers((prev) => ({
                       ...prev,
                       tradeSetup: { ...prev.tradeSetup, maxRiskAtr: val },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Min Risk (%)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={5}
+                  step={0.1}
+                  value={Number((layers.tradeSetup.minRiskPct * 100).toFixed(2))}
+                  onChange={(e) => {
+                    const pct = Math.max(
+                      0,
+                      Math.min(5, Number(e.target.value) || 0)
+                    );
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, minRiskPct: pct / 100 },
                     }));
                   }}
                 />

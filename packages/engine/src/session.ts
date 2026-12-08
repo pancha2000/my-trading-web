@@ -350,12 +350,14 @@ export class IncrementalEngineSession {
 
     const setupFlagsChanged =
       config.setupStrictMode !== prev.setupStrictMode ||
+      config.setupExitMode !== prev.setupExitMode ||
       config.triggerLookbackBars !== prev.triggerLookbackBars ||
       config.setupHtfMode !== prev.setupHtfMode ||
       config.setupEntryMode !== prev.setupEntryMode ||
       config.setupMinRr !== prev.setupMinRr ||
       config.setupSlAtrBuffer !== prev.setupSlAtrBuffer ||
       config.setupMaxRiskAtr !== prev.setupMaxRiskAtr ||
+      config.setupMinRiskPct !== prev.setupMinRiskPct ||
       config.setupRequireRejectionBody !== prev.setupRequireRejectionBody ||
       config.setupRequireKillZone !== prev.setupRequireKillZone ||
       config.setupDcaEnabled !== prev.setupDcaEnabled;
@@ -600,12 +602,14 @@ function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
     a.liquidityAtrTolerance === b.liquidityAtrTolerance &&
     a.displacementOnlyWithFvg === b.displacementOnlyWithFvg &&
     a.setupStrictMode === b.setupStrictMode &&
+    a.setupExitMode === b.setupExitMode &&
     a.triggerLookbackBars === b.triggerLookbackBars &&
     a.setupHtfMode === b.setupHtfMode &&
     a.setupEntryMode === b.setupEntryMode &&
     a.setupMinRr === b.setupMinRr &&
     a.setupSlAtrBuffer === b.setupSlAtrBuffer &&
     a.setupMaxRiskAtr === b.setupMaxRiskAtr &&
+    a.setupMinRiskPct === b.setupMinRiskPct &&
     a.setupRequireRejectionBody === b.setupRequireRejectionBody &&
     a.setupRequireHtf === b.setupRequireHtf &&
     a.setupRequireKillZone === b.setupRequireKillZone &&

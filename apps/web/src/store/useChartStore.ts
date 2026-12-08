@@ -11,6 +11,7 @@ import {
   type SwingScope,
   type Timeframe,
   type TradeEntryMode,
+  type TradeExitMode,
   type TradeHtfMode,
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
@@ -159,12 +160,14 @@ export interface LayerSettings {
   tradeSetup: {
     enabled: boolean;
     strictMode: boolean;
+    exitMode: TradeExitMode;
     triggerLookbackBars: number;
     htfMode: TradeHtfMode;
     entryMode: TradeEntryMode;
     minRr: number;
     slAtrBuffer: number;
     maxRiskAtr: number;
+    minRiskPct: number;
     requireRejectionBody: boolean;
     dcaEnabled: boolean;
     maxItems: number;
@@ -300,12 +303,14 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
   tradeSetup: {
     enabled: true,
     strictMode: DEFAULT_ENGINE_CONFIG.setupStrictMode,
+    exitMode: DEFAULT_ENGINE_CONFIG.setupExitMode,
     triggerLookbackBars: DEFAULT_ENGINE_CONFIG.triggerLookbackBars,
     htfMode: DEFAULT_ENGINE_CONFIG.setupHtfMode,
     entryMode: DEFAULT_ENGINE_CONFIG.setupEntryMode,
     minRr: DEFAULT_ENGINE_CONFIG.setupMinRr,
     slAtrBuffer: DEFAULT_ENGINE_CONFIG.setupSlAtrBuffer,
     maxRiskAtr: DEFAULT_ENGINE_CONFIG.setupMaxRiskAtr,
+    minRiskPct: DEFAULT_ENGINE_CONFIG.setupMinRiskPct,
     requireRejectionBody: DEFAULT_ENGINE_CONFIG.setupRequireRejectionBody,
     dcaEnabled: DEFAULT_ENGINE_CONFIG.setupDcaEnabled,
     maxItems: 5,
@@ -820,6 +825,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         typeof setup?.strictMode === "boolean"
           ? setup.strictMode
           : DEFAULT_LAYER_SETTINGS.tradeSetup.strictMode,
+      exitMode:
+        setup?.exitMode === "singleTp" || setup?.exitMode === "partialBe"
+          ? setup.exitMode
+          : DEFAULT_LAYER_SETTINGS.tradeSetup.exitMode,
       triggerLookbackBars: clampInt(
         setup?.triggerLookbackBars,
         1,
@@ -851,6 +860,12 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         0.5,
         10.0,
         DEFAULT_LAYER_SETTINGS.tradeSetup.maxRiskAtr
+      ),
+      minRiskPct: clampFloat(
+        setup?.minRiskPct,
+        0.0,
+        0.05,
+        DEFAULT_LAYER_SETTINGS.tradeSetup.minRiskPct
       ),
       requireRejectionBody:
         typeof setup?.requireRejectionBody === "boolean"
@@ -1058,12 +1073,14 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     liquidityAtrTolerance: layers.liquidity.atrTolerance,
     displacementOnlyWithFvg: layers.displacement.onlyWithFvg,
     setupStrictMode: layers.tradeSetup.strictMode,
+    setupExitMode: layers.tradeSetup.exitMode,
     triggerLookbackBars: layers.tradeSetup.triggerLookbackBars,
     setupHtfMode: layers.tradeSetup.htfMode,
     setupEntryMode: layers.tradeSetup.entryMode,
     setupMinRr: layers.tradeSetup.minRr,
     setupSlAtrBuffer: layers.tradeSetup.slAtrBuffer,
     setupMaxRiskAtr: layers.tradeSetup.maxRiskAtr,
+    setupMinRiskPct: layers.tradeSetup.minRiskPct,
     setupRequireRejectionBody: layers.tradeSetup.requireRejectionBody,
     setupRequireHtf: layers.tradeSetup.htfMode === "required",
     setupRequireKillZone: DEFAULT_ENGINE_CONFIG.setupRequireKillZone,
