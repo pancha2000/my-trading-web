@@ -103,6 +103,7 @@ interface RawBinanceKlineFields {
   l?: unknown;
   c?: unknown;
   v?: unknown;
+  V?: unknown;
   x?: unknown;
 }
 
@@ -149,6 +150,8 @@ export function parseWsKlineMessage(rawJson: string): ParsedWsKline | null {
     return null;
   }
 
+  const takerBuyVolume = k.V !== undefined ? Number(k.V) : NaN;
+
   return {
     symbol,
     interval,
@@ -159,6 +162,9 @@ export function parseWsKlineMessage(rawJson: string): ParsedWsKline | null {
       low,
       close,
       volume,
+      ...(Number.isFinite(takerBuyVolume) && takerBuyVolume >= 0
+        ? { takerBuyVolume }
+        : {}),
     },
     isClosed: k.x === true,
   };

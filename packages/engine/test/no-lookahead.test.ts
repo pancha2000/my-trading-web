@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { analyze, DEFAULT_ENGINE_CONFIG, type Candle } from "../src/index.js";
+import {
+  analyze,
+  computeVolumeProfileWindow,
+  DEFAULT_ENGINE_CONFIG,
+  type Candle,
+} from "../src/index.js";
 
 function generateSyntheticSeries(length: number): Candle[] {
   const out: Candle[] = [];
@@ -467,6 +472,49 @@ describe("no look-ahead property", () => {
         const curr = activePrefix[i];
         expect((prev?.high ?? 0) < (curr?.low ?? 0)).toBe(true);
       }
+
+      // Order flow (deltas, absorptions, shocks) & Volume Profile & Estimated Liquidations invariance
+      expect(prefix.orderFlow.deltas).toEqual(full.orderFlow.deltas.slice(0, k + 1));
+      expect(prefix.orderFlow.absorptions).toEqual(
+        full.orderFlow.absorptions.filter((a) => a.formedAt <= cutoff)
+      );
+      expect(prefix.orderFlow.shocks).toEqual(
+        full.orderFlow.shocks.filter((s) => s.formedAt <= cutoff)
+      );
+      expect(prefix.volumeProfile).toEqual(
+        computeVolumeProfileWindow(
+          candles,
+          k,
+          DEFAULT_ENGINE_CONFIG.vpLookbackCandles,
+          DEFAULT_ENGINE_CONFIG.vpBins
+        )
+      );
+      const expectedLiq = full.estimatedLiquidations
+        .filter((l) => l.formedAt <= cutoff)
+        .map((l) => ({
+          id: l.id,
+          side: l.side,
+          leverageTier: l.leverageTier,
+          price: l.price,
+          sourceSwingTime: l.sourceSwingTime,
+          formedAt: l.formedAt,
+          estimated: l.estimated,
+          status:
+            l.consumedAt !== undefined && l.consumedAt <= cutoff
+              ? ("consumed" as const)
+              : ("active" as const),
+        }));
+      const actualLiq = prefix.estimatedLiquidations.map((l) => ({
+        id: l.id,
+        side: l.side,
+        leverageTier: l.leverageTier,
+        price: l.price,
+        sourceSwingTime: l.sourceSwingTime,
+        formedAt: l.formedAt,
+        estimated: l.estimated,
+        status: l.status,
+      }));
+      expect(actualLiq).toEqual(expectedLiq);
     }
   });
 

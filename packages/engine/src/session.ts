@@ -17,6 +17,9 @@ import { detectSrZones } from "./sr.js";
 import { detectMarketStructure } from "./structure.js";
 import { detectSwingAt, detectSwings } from "./swings.js";
 import { detectTradeSetups } from "./tradeSetup.js";
+import { detectOrderFlow } from "./orderFlow.js";
+import { detectVolumeProfile } from "./volumeProfile.js";
+import { detectEstimatedLiquidations } from "./liquidations.js";
 import {
   DEFAULT_ENGINE_CONFIG,
   type AnalysisResult,
@@ -24,6 +27,7 @@ import {
   type Candle,
   type DisplacementCandle,
   type EngineConfig,
+  type EstimatedLiqCluster,
   type FvgZone,
   type IfvgZone,
   type InducementPoint,
@@ -31,6 +35,7 @@ import {
   type LiquidityLevelSweep,
   type LiquiditySweepRecord,
   type OrderBlock,
+  type OrderFlowResult,
   type PremiumDiscountRange,
   type SessionsResult,
   type SrZone,
@@ -39,6 +44,7 @@ import {
   type SwingPoint,
   type TradeSetup,
   type TrendDirection,
+  type VolumeProfileResult,
 } from "./types.js";
 
 const ATR_PERIOD = 14;
@@ -105,6 +111,13 @@ export class IncrementalEngineSession {
   private displacements: DisplacementCandle[] = [];
   private inducements: InducementPoint[] = [];
   private tradeSetups: TradeSetup[] = [];
+  private orderFlow: OrderFlowResult = {
+    deltas: [],
+    absorptions: [],
+    shocks: [],
+  };
+  private volumeProfile: VolumeProfileResult | null = null;
+  private estimatedLiquidations: EstimatedLiqCluster[] = [];
 
   constructor(
     maxCandles = DEFAULT_MAX_CANDLES,
@@ -203,6 +216,13 @@ export class IncrementalEngineSession {
       this.internalSwings
     );
     this.tradeSetups = this.computeTradeSetups();
+    this.orderFlow = detectOrderFlow(this.candles, this.atr, config);
+    this.volumeProfile = detectVolumeProfile(this.candles, config);
+    this.estimatedLiquidations = detectEstimatedLiquidations(
+      this.candles,
+      this.majorSwings,
+      this.atr
+    );
     this.hasState = true;
 
     return this.buildResult();
@@ -374,6 +394,29 @@ export class IncrementalEngineSession {
       this.tradeSetups = this.computeTradeSetups();
     }
 
+    const orderFlowChanged =
+      config.shockAtrMultiple !== prev.shockAtrMultiple ||
+      config.shockVolMultiple !== prev.shockVolMultiple ||
+      config.shockCooldownBars !== prev.shockCooldownBars;
+    if (orderFlowChanged) {
+      this.orderFlow = detectOrderFlow(this.candles, this.atr, config);
+    }
+
+    const vpChanged =
+      config.vpLookbackCandles !== prev.vpLookbackCandles ||
+      config.vpBins !== prev.vpBins;
+    if (vpChanged) {
+      this.volumeProfile = detectVolumeProfile(this.candles, config);
+    }
+
+    if (majorSwingChanged) {
+      this.estimatedLiquidations = detectEstimatedLiquidations(
+        this.candles,
+        this.majorSwings,
+        this.atr
+      );
+    }
+
     return this.buildResult();
   }
 
@@ -509,6 +552,13 @@ export class IncrementalEngineSession {
       this.internalSwings
     );
     this.tradeSetups = this.computeTradeSetups();
+    this.orderFlow = detectOrderFlow(this.candles, this.atr, this.config);
+    this.volumeProfile = detectVolumeProfile(this.candles, this.config);
+    this.estimatedLiquidations = detectEstimatedLiquidations(
+      this.candles,
+      this.majorSwings,
+      this.atr
+    );
 
     return this.buildResult();
   }
@@ -582,6 +632,9 @@ export class IncrementalEngineSession {
       displacements: this.displacements,
       inducements: this.inducements,
       tradeSetups: this.tradeSetups,
+      orderFlow: this.orderFlow,
+      volumeProfile: this.volumeProfile,
+      estimatedLiquidations: this.estimatedLiquidations,
       lastClosedTime: lastCandle ? lastCandle.time : null,
     };
   }
@@ -615,6 +668,11 @@ function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
     a.setupRequireHtf === b.setupRequireHtf &&
     a.setupRequireKillZone === b.setupRequireKillZone &&
     a.setupDcaEnabled === b.setupDcaEnabled &&
-    a.setupMaxConcurrentTrades === b.setupMaxConcurrentTrades
+    a.setupMaxConcurrentTrades === b.setupMaxConcurrentTrades &&
+    a.vpLookbackCandles === b.vpLookbackCandles &&
+    a.vpBins === b.vpBins &&
+    a.shockAtrMultiple === b.shockAtrMultiple &&
+    a.shockVolMultiple === b.shockVolMultiple &&
+    a.shockCooldownBars === b.shockCooldownBars
   );
 }

@@ -20,13 +20,17 @@ import {
 } from "@trading-app/engine";
 import {
   BINANCE_FAPI_BASE,
+  DERIVATIVES_TTL_MS,
   EXCHANGE_INFO_TTL_MS,
   computeKlineCacheTtlMs,
   parseExchangeInfo,
   parseKlines,
+  parseOpenInterest,
+  parseOpenInterestHist,
+  parsePremiumIndex,
 } from "./binance.js";
 import { TtlCache } from "./cache.js";
-import type { SymbolInfo } from "./types.js";
+import type { DerivativesSnapshot, SymbolInfo } from "./types.js";
 
 export type FetchLike = (url: string) => Promise<{
   ok: boolean;
@@ -79,8 +83,13 @@ export function createApp(options: ServerOptions = {}) {
 
   const symbolsCache = new TtlCache<SymbolsPayload>({ maxEntries: 2, now });
   const klinesCache = new TtlCache<Candle[]>({ maxEntries: 500, now });
+  const derivativesCache = new TtlCache<DerivativesSnapshot>({
+    maxEntries: 100,
+    now,
+  });
   const inFlightSymbols = new Map<string, Promise<SymbolsPayload>>();
   const inFlightKlines = new Map<string, Promise<Candle[]>>();
+  const inFlightDerivatives = new Map<string, Promise<DerivativesSnapshot>>();
   let timeOffset: TimeOffsetState | null = null;
 
   const app = express();
@@ -645,6 +654,141 @@ export function createApp(options: ServerOptions = {}) {
           err instanceof Error
             ? err.message
             : "Matrix backtest execution failed",
+      });
+    }
+  });
+
+  app.get("/api/derivatives", async (req, res) => {
+    const rawSymbol =
+      typeof req.query["symbol"] === "string"
+        ? req.query["symbol"].trim().toUpperCase()
+        : "";
+    if (!SYMBOL_RE.test(rawSymbol)) {
+      res.status(400).json({ error: "Invalid symbol" });
+      return;
+    }
+
+    const cached = derivativesCache.get(rawSymbol);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    try {
+      let pending = inFlightDerivatives.get(rawSymbol);
+      if (!pending) {
+        pending = (async () => {
+          const [premResp, oiResp, histResp] = await Promise.all([
+            fetcher(
+              `${BINANCE_FAPI_BASE}/fapi/v1/premiumIndex?symbol=${encodeURIComponent(rawSymbol)}`
+            ),
+            fetcher(
+              `${BINANCE_FAPI_BASE}/fapi/v1/openInterest?symbol=${encodeURIComponent(rawSymbol)}`
+            ),
+            fetcher(
+              `${BINANCE_FAPI_BASE}/futures/data/openInterestHist?symbol=${encodeURIComponent(rawSymbol)}&period=1h&limit=25`
+            ).catch(() => null),
+          ]);
+
+          if (!premResp.ok) {
+            const err = new Error(
+              `Upstream premiumIndex failed: ${String(premResp.status)}`
+            );
+            (err as Error & { statusCode?: number }).statusCode =
+              premResp.status === 429 || premResp.status === 418 ? 429 : 502;
+            throw err;
+          }
+          if (!oiResp.ok) {
+            const err = new Error(
+              `Upstream openInterest failed: ${String(oiResp.status)}`
+            );
+            (err as Error & { statusCode?: number }).statusCode =
+              oiResp.status === 429 || oiResp.status === 418 ? 429 : 502;
+            throw err;
+          }
+
+          const [premRaw, oiRaw, histRaw] = await Promise.all([
+            premResp.json(),
+            oiResp.json(),
+            histResp && histResp.ok
+              ? histResp.json().catch(() => [])
+              : Promise.resolve([]),
+          ]);
+
+          const prem = parsePremiumIndex(premRaw);
+          const openInterest = parseOpenInterest(oiRaw);
+          const hist = parseOpenInterestHist(histRaw);
+
+          let openInterestValue: number | null =
+            Number.isFinite(openInterest * prem.markPrice)
+              ? openInterest * prem.markPrice
+              : null;
+          let oiChange1hPct: number | null = null;
+          let oiChange24hPct: number | null = null;
+
+          if (hist.length > 0) {
+            const latestHist = hist[hist.length - 1];
+            if (latestHist && latestHist.sumOpenInterestValue > 0) {
+              openInterestValue = latestHist.sumOpenInterestValue;
+            }
+            if (hist.length >= 2) {
+              const prev1h = hist[hist.length - 2];
+              if (prev1h && prev1h.sumOpenInterest > 0) {
+                oiChange1hPct =
+                  ((openInterest - prev1h.sumOpenInterest) /
+                    prev1h.sumOpenInterest) *
+                  100;
+              }
+              const oldest = hist[0];
+              const latestTs = latestHist?.timestamp ?? 0;
+              if (
+                oldest &&
+                oldest.sumOpenInterest > 0 &&
+                latestTs - oldest.timestamp >= 12 * 3600_000
+              ) {
+                oiChange24hPct =
+                  ((openInterest - oldest.sumOpenInterest) /
+                    oldest.sumOpenInterest) *
+                  100;
+              }
+            }
+          }
+
+          const snapshot: DerivativesSnapshot = {
+            symbol: rawSymbol,
+            markPrice: prem.markPrice,
+            indexPrice: prem.indexPrice,
+            fundingRate: prem.fundingRate,
+            nextFundingTime: prem.nextFundingTime,
+            fundingExtreme: Math.abs(prem.fundingRate) >= 0.0005,
+            openInterest,
+            openInterestValue,
+            oiChange1hPct,
+            oiChange24hPct,
+            fetchedAt: now(),
+          };
+          derivativesCache.set(rawSymbol, snapshot, DERIVATIVES_TTL_MS);
+          return snapshot;
+        })().finally(() => {
+          inFlightDerivatives.delete(rawSymbol);
+        });
+        inFlightDerivatives.set(rawSymbol, pending);
+      }
+
+      const snapshot = await pending;
+      res.json(snapshot);
+    } catch (err) {
+      const statusCode =
+        err instanceof Error &&
+        "statusCode" in err &&
+        typeof err.statusCode === "number"
+          ? err.statusCode
+          : 502;
+      res.status(statusCode).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : "Failed to load derivatives data",
       });
     }
   });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   TIMEFRAMES,
   TIMEFRAME_SECONDS,
@@ -6,6 +6,7 @@ import {
   computeTradeSetupStats,
   evaluateSetupsMetrics,
   getCurrentMarketTrend,
+  isInShockCooldown,
   resolveHtfTimeframes,
   type HtfMode,
   type ObInvalidateMode,
@@ -16,6 +17,7 @@ import {
   type TradeExitMode,
   type TradeHtfMode,
 } from "@trading-app/engine";
+import { fetchDerivatives, type DerivativesSnapshot } from "../lib/api.js";
 import {
   detectLayerPreset,
   useChartStore,
@@ -37,7 +39,9 @@ type LayerId =
   | "sr"
   | "sessions"
   | "htf"
-  | "tradeSetup";
+  | "tradeSetup"
+  | "volumeProfile"
+  | "orderFlow";
 
 const TREND_LABELS = {
   bullish: "Bullish",
@@ -46,6 +50,7 @@ const TREND_LABELS = {
 } as const;
 
 export function AnalysisPanel() {
+  const symbol = useChartStore((s) => s.symbol);
   const timeframe = useChartStore((s) => s.timeframe);
   const layers = useChartStore((s) => s.layers);
   const updateLayers = useChartStore((s) => s.updateLayers);
@@ -53,6 +58,41 @@ export function AnalysisPanel() {
   const analysisResult = useChartStore((s) => s.analysisResult);
   const htfOverlays = useChartStore((s) => s.htfOverlays);
   const activePreset = detectLayerPreset(layers);
+  const [derivatives, setDerivatives] = useState<DerivativesSnapshot | null>(
+    null
+  );
+  const [derivativesErr, setDerivativesErr] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+
+    const loadDerivatives = async () => {
+      try {
+        const snap = await fetchDerivatives(symbol, controller.signal);
+        if (!cancelled) {
+          setDerivatives(snap);
+          setDerivativesErr(false);
+        }
+      } catch {
+        if (!cancelled && !controller.signal.aborted) {
+          setDerivativesErr(true);
+        }
+      }
+    };
+
+    void loadDerivatives();
+    const timer = window.setInterval(() => {
+      void loadDerivatives();
+    }, 60_000);
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [symbol]);
+
   const [expanded, setExpanded] = useState<Record<LayerId, boolean>>({
     swings: false,
     structure: false,
@@ -69,6 +109,8 @@ export function AnalysisPanel() {
     sessions: false,
     htf: false,
     tradeSetup: false,
+    volumeProfile: false,
+    orderFlow: false,
   });
 
   const resolvedHtfs = resolveHtfTimeframes(timeframe, layers.htf);
@@ -166,6 +208,25 @@ export function AnalysisPanel() {
     slippageRatePerSide: 0,
   }).metrics;
 
+  const latestDelta =
+    analysisResult && analysisResult.orderFlow.deltas.length > 0
+      ? analysisResult.orderFlow.deltas[
+          analysisResult.orderFlow.deltas.length - 1
+        ]
+      : undefined;
+  const shockActive =
+    analysisResult && analysisResult.orderFlow.deltas.length > 0
+      ? isInShockCooldown(
+          analysisResult.orderFlow.shocks,
+          analysisResult.orderFlow.deltas.length - 1
+        )
+      : false;
+  const absorptionCount = analysisResult?.orderFlow.absorptions.length ?? 0;
+  const shockCount = analysisResult?.orderFlow.shocks.length ?? 0;
+  const activeEstLiqCount =
+    analysisResult?.estimatedLiquidations.filter((c) => c.status === "active")
+      .length ?? 0;
+
   return (
     <aside className="tv-analysis-panel" aria-label="Analysis">
       <div className="tv-panel-header">
@@ -202,6 +263,68 @@ export function AnalysisPanel() {
               {preset.label}
             </button>
           ))}
+        </div>
+      </div>
+
+      <div
+        style={{
+          padding: "6px 10px",
+          borderBottom: "1px solid #2a2e39",
+          fontSize: "11px",
+          display: "grid",
+          gridTemplateColumns: "1fr 1fr",
+          gap: "4px 8px",
+        }}
+        aria-label="Derivatives status"
+      >
+        <div>
+          <span style={{ color: "#9598a1" }}>Funding: </span>
+          <strong
+            style={{
+              color: derivatives?.fundingExtreme
+                ? "#ef5350"
+                : derivatives && derivatives.fundingRate >= 0
+                  ? "#26a69a"
+                  : "#ef5350",
+            }}
+          >
+            {derivatives
+              ? `${(derivatives.fundingRate * 100).toFixed(4)}%`
+              : derivativesErr
+                ? "Unavailable"
+                : "..."}
+          </strong>
+        </div>
+        <div>
+          <span style={{ color: "#9598a1" }}>OI: </span>
+          <strong>
+            {derivatives
+              ? `${(derivatives.openInterest / 1000).toFixed(1)}k${
+                  derivatives.oiChange24hPct !== null
+                    ? ` (${derivatives.oiChange24hPct >= 0 ? "+" : ""}${derivatives.oiChange24hPct.toFixed(1)}%)`
+                    : ""
+                }`
+              : "..."}
+          </strong>
+        </div>
+        <div>
+          <span style={{ color: "#9598a1" }}>Delta: </span>
+          <strong
+            style={{
+              color:
+                latestDelta && latestDelta.delta >= 0 ? "#26a69a" : "#ef5350",
+            }}
+          >
+            {latestDelta
+              ? `${latestDelta.delta >= 0 ? "+" : ""}${latestDelta.delta.toFixed(1)}`
+              : "—"}
+          </strong>
+        </div>
+        <div>
+          <span style={{ color: "#9598a1" }}>Shock: </span>
+          <strong style={{ color: shockActive ? "#ffb74d" : "#26a69a" }}>
+            {shockActive ? "Shock Cooldown" : "Normal"}
+          </strong>
         </div>
       </div>
 
@@ -2540,6 +2663,210 @@ export function AnalysisPanel() {
                 {String(tradeSetupStats.stopped)} · Exp{" "}
                 {String(tradeSetupStats.expired)}
               </div>
+            </div>
+          )}
+        </div>
+
+        {/* Volume Profile Layer */}
+        <div className="tv-layer-item">
+          <div className="tv-layer-row">
+            <label className="tv-layer-toggle">
+              <input
+                type="checkbox"
+                checked={layers.volumeProfile.enabled}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  updateLayers((prev) => ({
+                    ...prev,
+                    volumeProfile: { ...prev.volumeProfile, enabled: checked },
+                  }));
+                }}
+              />
+              <span>Volume Profile</span>
+            </label>
+            <span className="tv-layer-count">
+              {analysisResult?.volumeProfile
+                ? String(analysisResult.volumeProfile.bins.length)
+                : "0"}
+            </span>
+            <button
+              type="button"
+              className="tv-expander-btn"
+              aria-label="Volume Profile settings"
+              aria-expanded={expanded.volumeProfile}
+              onClick={() => {
+                toggleExpand("volumeProfile");
+              }}
+            >
+              {expanded.volumeProfile ? "▴" : "▾"}
+            </button>
+          </div>
+
+          {expanded.volumeProfile && (
+            <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>Lookback</span>
+                <input
+                  type="number"
+                  min={20}
+                  max={2000}
+                  step={10}
+                  value={layers.volumeProfile.lookbackCandles}
+                  onChange={(e) => {
+                    const val = Math.max(
+                      20,
+                      Math.min(2000, Number(e.target.value) || 200)
+                    );
+                    updateLayers((prev) => ({
+                      ...prev,
+                      volumeProfile: {
+                        ...prev.volumeProfile,
+                        lookbackCandles: val,
+                      },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Bins</span>
+                <input
+                  type="number"
+                  min={12}
+                  max={120}
+                  step={4}
+                  value={layers.volumeProfile.bins}
+                  onChange={(e) => {
+                    const val = Math.max(
+                      12,
+                      Math.min(120, Number(e.target.value) || 48)
+                    );
+                    updateLayers((prev) => ({
+                      ...prev,
+                      volumeProfile: { ...prev.volumeProfile, bins: val },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Show histogram</span>
+                <input
+                  type="checkbox"
+                  checked={layers.volumeProfile.showHistogram}
+                  onChange={(e) => {
+                    const showHistogram = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      volumeProfile: {
+                        ...prev.volumeProfile,
+                        showHistogram,
+                      },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Show POC/VA</span>
+                <input
+                  type="checkbox"
+                  checked={layers.volumeProfile.showValueArea}
+                  onChange={(e) => {
+                    const showValueArea = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      volumeProfile: {
+                        ...prev.volumeProfile,
+                        showValueArea,
+                      },
+                    }));
+                  }}
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {/* Order Flow Layer */}
+        <div className="tv-layer-item">
+          <div className="tv-layer-row">
+            <label className="tv-layer-toggle">
+              <input
+                type="checkbox"
+                checked={layers.orderFlow.enabled}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  updateLayers((prev) => ({
+                    ...prev,
+                    orderFlow: { ...prev.orderFlow, enabled: checked },
+                  }));
+                }}
+              />
+              <span>Order Flow</span>
+            </label>
+            <span className="tv-layer-count">
+              {absorptionCount}/{shockCount}/{activeEstLiqCount}
+            </span>
+            <button
+              type="button"
+              className="tv-expander-btn"
+              aria-label="Order Flow settings"
+              aria-expanded={expanded.orderFlow}
+              onClick={() => {
+                toggleExpand("orderFlow");
+              }}
+            >
+              {expanded.orderFlow ? "▴" : "▾"}
+            </button>
+          </div>
+
+          {expanded.orderFlow && (
+            <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>Absorption</span>
+                <input
+                  type="checkbox"
+                  checked={layers.orderFlow.showAbsorption}
+                  onChange={(e) => {
+                    const showAbsorption = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      orderFlow: { ...prev.orderFlow, showAbsorption },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Shock guard</span>
+                <input
+                  type="checkbox"
+                  checked={layers.orderFlow.showShocks}
+                  onChange={(e) => {
+                    const showShocks = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      orderFlow: { ...prev.orderFlow, showShocks },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Est. Liq (10-50x)</span>
+                <input
+                  type="checkbox"
+                  checked={layers.orderFlow.showEstLiq}
+                  onChange={(e) => {
+                    const showEstLiq = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      orderFlow: { ...prev.orderFlow, showEstLiq },
+                    }));
+                  }}
+                />
+              </label>
             </div>
           )}
         </div>

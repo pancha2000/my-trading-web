@@ -77,5 +77,25 @@ describe("candle merge helpers", () => {
 
     expect(parseWsKlineMessage("not json")).toBeNull();
     expect(parseWsKlineMessage(JSON.stringify({ e: "aggTrade" }))).toBeNull();
+
+    const withTaker = parseWsKlineMessage(
+      JSON.stringify({
+        e: "kline",
+        s: "ETHUSDT",
+        k: {
+          t: 1_700_000_000_000,
+          i: "15m",
+          o: "2000",
+          h: "2020",
+          l: "1990",
+          c: "2010",
+          v: "100",
+          V: "62.5",
+          x: true,
+        },
+      })
+    );
+    expect(withTaker?.candle.takerBuyVolume).toBe(62.5);
+    expect(withTaker?.isClosed).toBe(true);
   });
 });

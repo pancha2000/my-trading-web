@@ -108,6 +108,21 @@ export {
   type NyLocalTime,
   type NyTimeResolver,
 } from "./sessions.js";
+export {
+  detectOrderFlow,
+  isInShockCooldown,
+  splitCandleBuySellVolume,
+  type OrderFlowConfig,
+} from "./orderFlow.js";
+export {
+  computeVolumeProfileWindow,
+  detectVolumeProfile,
+  type VolumeProfileConfig,
+} from "./volumeProfile.js";
+export {
+  detectEstimatedLiquidations,
+  selectEstimatedLiquidations,
+} from "./liquidations.js";
 export { detectSrZones, selectTopSrZones } from "./sr.js";
 export { analyze } from "./analyze.js";
 export { IncrementalEngineSession } from "./session.js";

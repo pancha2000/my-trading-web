@@ -369,4 +369,96 @@ describe("server routes", () => {
     const body = matrix.json() as { rows: { timeframe: string }[] };
     expect(body.rows).toHaveLength(12);
   });
+
+  it("serves GET /api/derivatives with 60s caching and graceful openInterestHist degradation", async () => {
+    let clockMs = 1_700_000_000_000;
+    let histOk = true;
+    const fetcher = vi.fn<FetchLike>((url) => {
+      if (url.includes("/fapi/v1/premiumIndex")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              symbol: "BTCUSDT",
+              markPrice: "50000",
+              indexPrice: "49990",
+              lastFundingRate: "0.0006",
+              nextFundingTime: clockMs + 3_600_000,
+            }),
+        });
+      }
+      if (url.includes("/fapi/v1/openInterest")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              symbol: "BTCUSDT",
+              openInterest: "120000",
+            }),
+        });
+      }
+      if (url.includes("/futures/data/openInterestHist")) {
+        if (!histOk) {
+          return Promise.resolve({
+            ok: false,
+            status: 503,
+            json: () => Promise.resolve({}),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve([
+              { timestamp: clockMs - 24 * 3600_000, sumOpenInterest: "100000", sumOpenInterestValue: "5000000000" },
+              { timestamp: clockMs - 3600_000, sumOpenInterest: "115000", sumOpenInterestValue: "5750000000" },
+              { timestamp: clockMs, sumOpenInterest: "120000", sumOpenInterestValue: "6000000000" },
+            ]),
+        });
+      }
+      return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });
+    });
+
+    const app = createApp({
+      fetcher,
+      now: () => clockMs,
+      disableRateLimit: true,
+    });
+
+    const r1 = await invokeApp(app, "GET", "/api/derivatives?symbol=BTCUSDT");
+    expect(r1.status).toBe(200);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(r1.json()).toMatchObject({
+      symbol: "BTCUSDT",
+      markPrice: 50000,
+      indexPrice: 49990,
+      fundingRate: 0.0006,
+      fundingExtreme: true,
+      openInterest: 120000,
+      openInterestValue: 6_000_000_000,
+    });
+    const d1 = r1.json() as { oiChange1hPct: number; oiChange24hPct: number };
+    expect(d1.oiChange1hPct).toBeCloseTo(((120000 - 115000) / 115000) * 100, 4);
+    expect(d1.oiChange24hPct).toBeCloseTo(20, 4);
+
+    // Cached within 60s
+    clockMs += 30_000;
+    const r2 = await invokeApp(app, "GET", "/api/derivatives?symbol=BTCUSDT");
+    expect(r2.status).toBe(200);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+
+    // After 60s + openInterestHist failing -> degrades gracefully without 500
+    clockMs += 61_000;
+    histOk = false;
+    const r3 = await invokeApp(app, "GET", "/api/derivatives?symbol=BTCUSDT");
+    expect(r3.status).toBe(200);
+    expect(r3.json()).toMatchObject({
+      symbol: "BTCUSDT",
+      openInterest: 120000,
+      oiChange1hPct: null,
+      oiChange24hPct: null,
+    });
+  });
 });

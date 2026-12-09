@@ -17,6 +17,9 @@ import { detectSrZones } from "./sr.js";
 import { detectMarketStructure } from "./structure.js";
 import { detectSwings } from "./swings.js";
 import { detectTradeSetups } from "./tradeSetup.js";
+import { detectOrderFlow } from "./orderFlow.js";
+import { detectVolumeProfile } from "./volumeProfile.js";
+import { detectEstimatedLiquidations } from "./liquidations.js";
 import {
   DEFAULT_ENGINE_CONFIG,
   type AnalysisResult,
@@ -72,6 +75,13 @@ export function analyze(
     candles,
     majorBreaks.breaks,
     internalSwings
+  );
+  const orderFlow = detectOrderFlow(candles, atr, config);
+  const volumeProfile = detectVolumeProfile(candles, config);
+  const estimatedLiquidations = detectEstimatedLiquidations(
+    candles,
+    majorSwings,
+    atr
   );
   const tradeSetups = detectTradeSetups(
     {
@@ -135,6 +145,9 @@ export function analyze(
     displacements,
     inducements,
     tradeSetups,
+    orderFlow,
+    volumeProfile,
+    estimatedLiquidations,
     lastClosedTime: lastCandle ? lastCandle.time : null,
   };
 }

@@ -113,6 +113,34 @@ describe("parseKlines", () => {
       },
     ]);
   });
+
+  it("parses row[9] takerBuyVolume when present", () => {
+    const withTakerBuy = [
+      [
+        1_700_000_000_000,
+        "100",
+        "105",
+        "98",
+        "104",
+        "20",
+        1_700_000_899_999,
+        "2000",
+        50,
+        "13.5",
+      ],
+    ];
+    expect(parseKlines(withTakerBuy)).toEqual([
+      {
+        time: 1_700_000_000,
+        open: 100,
+        high: 105,
+        low: 98,
+        close: 104,
+        volume: 20,
+        takerBuyVolume: 13.5,
+      },
+    ]);
+  });
 });
 
 describe("computeKlineCacheTtlMs", () => {

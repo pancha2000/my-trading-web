@@ -4,6 +4,7 @@ import type { SymbolInfo } from "./types.js";
 export const BINANCE_FAPI_BASE = "https://fapi.binance.com";
 export const EXCHANGE_INFO_TTL_MS = 60 * 60 * 1000;
 export const HISTORICAL_KLINES_TTL_MS = 24 * 60 * 60 * 1000;
+export const DERIVATIVES_TTL_MS = 60 * 1000;
 
 interface RawFilter {
   filterType?: unknown;
@@ -117,6 +118,9 @@ export function parseKlines(raw: unknown): Candle[] {
       low,
       close,
       volume,
+      ...(row.length >= 10 && Number.isFinite(Number(row[9])) && Number(row[9]) >= 0
+        ? { takerBuyVolume: Number(row[9]) }
+        : {}),
     });
   }
 
@@ -134,4 +138,80 @@ export function computeKlineCacheTtlMs(
     return HISTORICAL_KLINES_TTL_MS;
   }
   return Math.min(10_000, Math.max(2_000, Math.floor(intervalMs / 12)));
+}
+
+export interface ParsedPremiumIndex {
+  readonly markPrice: number;
+  readonly indexPrice: number;
+  readonly fundingRate: number;
+  readonly nextFundingTime: number;
+}
+
+export function parsePremiumIndex(raw: unknown): ParsedPremiumIndex {
+  if (typeof raw !== "object" || raw === null) {
+    throw new Error("Invalid premiumIndex payload");
+  }
+  const r = raw as Record<string, unknown>;
+  const markPrice = Number(r["markPrice"]);
+  const indexPrice = Number(r["indexPrice"]);
+  const fundingRate = Number(r["lastFundingRate"]);
+  const nextFundingTime = Number(r["nextFundingTime"]);
+  if (
+    !Number.isFinite(markPrice) ||
+    !Number.isFinite(indexPrice) ||
+    !Number.isFinite(fundingRate)
+  ) {
+    throw new Error("Missing numeric fields in premiumIndex payload");
+  }
+  return {
+    markPrice,
+    indexPrice,
+    fundingRate,
+    nextFundingTime: Number.isFinite(nextFundingTime) ? nextFundingTime : 0,
+  };
+}
+
+export function parseOpenInterest(raw: unknown): number {
+  if (typeof raw !== "object" || raw === null) {
+    throw new Error("Invalid openInterest payload");
+  }
+  const oi = Number((raw as Record<string, unknown>)["openInterest"]);
+  if (!Number.isFinite(oi) || oi < 0) {
+    throw new Error("Missing numeric openInterest in payload");
+  }
+  return oi;
+}
+
+export interface OpenInterestHistPoint {
+  readonly timestamp: number;
+  readonly sumOpenInterest: number;
+  readonly sumOpenInterestValue: number;
+}
+
+export function parseOpenInterestHist(raw: unknown): OpenInterestHistPoint[] {
+  if (!Array.isArray(raw)) return [];
+  const points: OpenInterestHistPoint[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const timestamp = Number(r["timestamp"]);
+    const sumOpenInterest = Number(r["sumOpenInterest"]);
+    const sumOpenInterestValue = Number(r["sumOpenInterestValue"]);
+    if (
+      !Number.isFinite(timestamp) ||
+      !Number.isFinite(sumOpenInterest) ||
+      sumOpenInterest < 0
+    ) {
+      continue;
+    }
+    points.push({
+      timestamp,
+      sumOpenInterest,
+      sumOpenInterestValue: Number.isFinite(sumOpenInterestValue)
+        ? sumOpenInterestValue
+        : 0,
+    });
+  }
+  points.sort((a, b) => a.timestamp - b.timestamp);
+  return points;
 }

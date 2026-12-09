@@ -164,6 +164,19 @@ describe("useChartStore persistence and presets", () => {
         slColor: "#666666",
         tpColor: "#777777",
       },
+      volumeProfile: {
+        enabled: true,
+        lookbackCandles: 300,
+        bins: 60,
+        showHistogram: false,
+        showValueArea: true,
+      },
+      orderFlow: {
+        enabled: true,
+        showAbsorption: false,
+        showShocks: true,
+        showEstLiq: true,
+      },
     };
 
     savePersistedSettings(
@@ -199,6 +212,8 @@ describe("useChartStore persistence and presets", () => {
     expect(DEFAULT_LAYER_SETTINGS.sr.maxZones).toBe(4);
     expect(DEFAULT_LAYER_SETTINGS.htf.enabled).toBe(false);
     expect(DEFAULT_LAYER_SETTINGS.tradeSetup.showHistory).toBe(false);
+    expect(DEFAULT_LAYER_SETTINGS.volumeProfile.enabled).toBe(false);
+    expect(DEFAULT_LAYER_SETTINGS.orderFlow.enabled).toBe(false);
 
     const clean = applyLayerPreset(base, "clean");
     expect(detectLayerPreset(clean)).toBe("clean");
@@ -243,6 +258,8 @@ describe("useChartStore persistence and presets", () => {
         full.displacement,
         full.inducement,
         full.tradeSetup,
+        full.volumeProfile,
+        full.orderFlow,
       ].every((layer) => layer.enabled)
     ).toBe(true);
     expect(full.liquidity.showPdhPdl).toBe(false);

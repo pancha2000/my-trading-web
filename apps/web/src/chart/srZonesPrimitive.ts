@@ -51,6 +51,8 @@ class SrZonesRenderer implements IPrimitivePaneRenderer {
         "600 10px -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, sans-serif";
       context.textBaseline = "middle";
 
+      const placedLabelYs: number[] = [];
+
       for (const box of this.boxes) {
         const x = Math.max(0, Math.min(box.x1, mediaSize.width));
         const right = Math.min(mediaSize.width, box.x2);
@@ -87,9 +89,29 @@ class SrZonesRenderer implements IPrimitivePaneRenderer {
         }
 
         if (width > 56) {
-          context.fillStyle = box.labelColor;
-          context.textAlign = "right";
-          context.fillText(box.label, right - 6, box.yMid ?? top + height / 2);
+          const baseY = Math.max(
+            8,
+            Math.min(mediaSize.height - 8, box.yMid ?? top + height / 2)
+          );
+          const candidateOffsets = [0, -12, 12];
+          let chosenY: number | null = null;
+          for (const offset of candidateOffsets) {
+            const candidateY = baseY + offset;
+            if (candidateY < 8 || candidateY > mediaSize.height - 8) continue;
+            const overlaps = placedLabelYs.some(
+              (prevY) => Math.abs(prevY - candidateY) < 12
+            );
+            if (!overlaps) {
+              chosenY = candidateY;
+              break;
+            }
+          }
+          if (chosenY !== null) {
+            placedLabelYs.push(chosenY);
+            context.fillStyle = box.labelColor;
+            context.textAlign = "right";
+            context.fillText(box.label, right - 6, chosenY);
+          }
         }
       }
 

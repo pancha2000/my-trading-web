@@ -8,6 +8,7 @@ export interface Candle {
   readonly low: number;
   readonly close: number;
   readonly volume: number;
+  readonly takerBuyVolume?: number;
 }
 
 export type SwingScope = "internal" | "major";
@@ -229,6 +230,11 @@ export interface EngineConfig {
   readonly setupRequireKillZone: boolean;
   readonly setupDcaEnabled: boolean;
   readonly setupMaxConcurrentTrades: number;
+  readonly vpLookbackCandles: number;
+  readonly vpBins: number;
+  readonly shockAtrMultiple: number;
+  readonly shockVolMultiple: number;
+  readonly shockCooldownBars: number;
 }
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
@@ -259,6 +265,11 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   setupRequireKillZone: false,
   setupDcaEnabled: false,
   setupMaxConcurrentTrades: 1,
+  vpLookbackCandles: 200,
+  vpBins: 48,
+  shockAtrMultiple: 3.5,
+  shockVolMultiple: 3.0,
+  shockCooldownBars: 4,
 };
 
 export type StructureBreakType = "BOS" | "CHoCH";
@@ -486,6 +497,79 @@ export interface TradeSetupFunnel {
   readonly filled: number;
 }
 
+export interface CandleDeltaPoint {
+  readonly time: number;
+  readonly buyVolume: number;
+  readonly sellVolume: number;
+  readonly delta: number;
+  readonly cvd: number;
+  readonly deltaRatio: number;
+  readonly isExact: boolean;
+}
+
+export interface AbsorptionSignal {
+  readonly id: string;
+  readonly direction: "bullish" | "bearish";
+  readonly time: number;
+  readonly candleIndex: number;
+  readonly price: number;
+  readonly volumeRatio: number;
+  readonly delta: number;
+  readonly formedAt: number;
+}
+
+export interface VolatilityShock {
+  readonly id: string;
+  readonly direction: "up" | "down" | "whipsaw";
+  readonly time: number;
+  readonly candleIndex: number;
+  readonly rangeAtrMultiple: number;
+  readonly volumeRatio: number;
+  readonly cooldownUntilIndex: number;
+  readonly formedAt: number;
+}
+
+export interface OrderFlowResult {
+  readonly deltas: readonly CandleDeltaPoint[];
+  readonly absorptions: readonly AbsorptionSignal[];
+  readonly shocks: readonly VolatilityShock[];
+}
+
+export interface VolumeProfileBin {
+  readonly low: number;
+  readonly high: number;
+  readonly mid: number;
+  readonly volume: number;
+  readonly buyVolume: number;
+  readonly sellVolume: number;
+}
+
+export interface VolumeProfileResult {
+  readonly startTime: number;
+  readonly endTime: number;
+  readonly formedAt: number;
+  readonly lookbackUsed: number;
+  readonly totalVolume: number;
+  readonly poc: number;
+  readonly vah: number;
+  readonly val: number;
+  readonly lvns: readonly number[];
+  readonly bins: readonly VolumeProfileBin[];
+}
+
+export interface EstimatedLiqCluster {
+  readonly id: string;
+  readonly side: "long_liq" | "short_liq";
+  readonly leverageTier: 10 | 25 | 50;
+  readonly price: number;
+  readonly weight: number;
+  readonly sourceSwingTime: number;
+  readonly formedAt: number;
+  readonly status: "active" | "consumed";
+  readonly consumedAt?: number;
+  readonly estimated: true;
+}
+
 export interface AnalysisResult {
   readonly atr: readonly number[];
   readonly swings: {
@@ -524,5 +608,8 @@ export interface AnalysisResult {
   readonly displacements: readonly DisplacementCandle[];
   readonly inducements: readonly InducementPoint[];
   readonly tradeSetups: readonly TradeSetup[];
+  readonly orderFlow: OrderFlowResult;
+  readonly volumeProfile: VolumeProfileResult | null;
+  readonly estimatedLiquidations: readonly EstimatedLiqCluster[];
   readonly lastClosedTime: number | null;
 }

@@ -196,6 +196,9 @@ function buildMinimalHtfAnalysis(
     displacements: [],
     inducements: [],
     tradeSetups: [],
+    orderFlow: { deltas: [], absorptions: [], shocks: [] },
+    volumeProfile: null,
+    estimatedLiquidations: [],
     lastClosedTime: lastCandle ? lastCandle.time : null,
   };
 }

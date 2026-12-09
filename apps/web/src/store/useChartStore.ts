@@ -16,8 +16,9 @@ import {
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v18";
+const STORAGE_KEY = "trading-app:settings:v19";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v18",
   "trading-app:settings:v17",
   "trading-app:settings:v16",
   "trading-app:settings:v15",
@@ -178,6 +179,19 @@ export interface LayerSettings {
     slColor: string;
     tpColor: string;
   };
+  volumeProfile: {
+    enabled: boolean;
+    lookbackCandles: number;
+    bins: number;
+    showHistogram: boolean;
+    showValueArea: boolean;
+  };
+  orderFlow: {
+    enabled: boolean;
+    showAbsorption: boolean;
+    showShocks: boolean;
+    showEstLiq: boolean;
+  };
 }
 
 export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
@@ -322,6 +336,19 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     slColor: "#ef5350",
     tpColor: "#26a69a",
   },
+  volumeProfile: {
+    enabled: false,
+    lookbackCandles: DEFAULT_ENGINE_CONFIG.vpLookbackCandles,
+    bins: DEFAULT_ENGINE_CONFIG.vpBins,
+    showHistogram: true,
+    showValueArea: true,
+  },
+  orderFlow: {
+    enabled: false,
+    showAbsorption: true,
+    showShocks: true,
+    showEstLiq: false,
+  },
 };
 
 interface PersistedSettings {
@@ -396,6 +423,8 @@ function mergeLayerSettings(
   const disp = r.displacement;
   const idm = r.inducement;
   const setup = r.tradeSetup;
+  const vp = r.volumeProfile;
+  const of = r.orderFlow;
   return {
     swings: {
       enabled: pickEnabled(
@@ -912,6 +941,50 @@ function mergeLayerSettings(
         DEFAULT_LAYER_SETTINGS.tradeSetup.tpColor
       ),
     },
+    volumeProfile: {
+      enabled: pickEnabled(
+        vp?.enabled,
+        DEFAULT_LAYER_SETTINGS.volumeProfile.enabled
+      ),
+      lookbackCandles: clampInt(
+        vp?.lookbackCandles,
+        20,
+        2000,
+        DEFAULT_LAYER_SETTINGS.volumeProfile.lookbackCandles
+      ),
+      bins: clampInt(
+        vp?.bins,
+        12,
+        120,
+        DEFAULT_LAYER_SETTINGS.volumeProfile.bins
+      ),
+      showHistogram:
+        typeof vp?.showHistogram === "boolean"
+          ? vp.showHistogram
+          : DEFAULT_LAYER_SETTINGS.volumeProfile.showHistogram,
+      showValueArea:
+        typeof vp?.showValueArea === "boolean"
+          ? vp.showValueArea
+          : DEFAULT_LAYER_SETTINGS.volumeProfile.showValueArea,
+    },
+    orderFlow: {
+      enabled: pickEnabled(
+        of?.enabled,
+        DEFAULT_LAYER_SETTINGS.orderFlow.enabled
+      ),
+      showAbsorption:
+        typeof of?.showAbsorption === "boolean"
+          ? of.showAbsorption
+          : DEFAULT_LAYER_SETTINGS.orderFlow.showAbsorption,
+      showShocks:
+        typeof of?.showShocks === "boolean"
+          ? of.showShocks
+          : DEFAULT_LAYER_SETTINGS.orderFlow.showShocks,
+      showEstLiq:
+        typeof of?.showEstLiq === "boolean"
+          ? of.showEstLiq
+          : DEFAULT_LAYER_SETTINGS.orderFlow.showEstLiq,
+    },
   };
 }
 
@@ -925,11 +998,13 @@ export function loadPersistedSettings(
     let preserveVisibility = true;
     let migrateLegacySrDefaults = false;
     if (!raw) {
-      migrateLegacySrDefaults = true;
       for (const legacyKey of LEGACY_STORAGE_KEYS) {
         raw = storage.getItem(legacyKey);
         if (raw) {
-          preserveVisibility = legacyKey === "trading-app:settings:v17";
+          preserveVisibility =
+            legacyKey === "trading-app:settings:v18" ||
+            legacyKey === "trading-app:settings:v17";
+          migrateLegacySrDefaults = legacyKey !== "trading-app:settings:v18";
           break;
         }
       }
@@ -995,6 +1070,8 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     displacement: false,
     inducement: false,
     tradeSetup: true,
+    volumeProfile: false,
+    orderFlow: false,
   },
   full: {
     swings: true,
@@ -1012,6 +1089,8 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     displacement: true,
     inducement: true,
     tradeSetup: true,
+    volumeProfile: true,
+    orderFlow: true,
   },
   minimal: {
     swings: false,
@@ -1029,6 +1108,8 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     displacement: false,
     inducement: false,
     tradeSetup: false,
+    volumeProfile: false,
+    orderFlow: false,
   },
 };
 
@@ -1056,6 +1137,8 @@ export function applyLayerPreset(
     displacement: { ...prev.displacement, enabled: flags.displacement },
     inducement: { ...prev.inducement, enabled: flags.inducement },
     tradeSetup: { ...prev.tradeSetup, enabled: flags.tradeSetup },
+    volumeProfile: { ...prev.volumeProfile, enabled: flags.volumeProfile },
+    orderFlow: { ...prev.orderFlow, enabled: flags.orderFlow },
   };
 }
 
@@ -1077,7 +1160,9 @@ export function detectLayerPreset(layers: LayerSettings): LayerPreset | null {
       layers.sessions.enabled === flags.sessions &&
       layers.displacement.enabled === flags.displacement &&
       layers.inducement.enabled === flags.inducement &&
-      layers.tradeSetup.enabled === flags.tradeSetup
+      layers.tradeSetup.enabled === flags.tradeSetup &&
+      layers.volumeProfile.enabled === flags.volumeProfile &&
+      layers.orderFlow.enabled === flags.orderFlow
     ) {
       return preset;
     }
@@ -1114,6 +1199,11 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     setupRequireKillZone: DEFAULT_ENGINE_CONFIG.setupRequireKillZone,
     setupDcaEnabled: layers.tradeSetup.dcaEnabled,
     setupMaxConcurrentTrades: DEFAULT_ENGINE_CONFIG.setupMaxConcurrentTrades,
+    vpLookbackCandles: layers.volumeProfile.lookbackCandles,
+    vpBins: layers.volumeProfile.bins,
+    shockAtrMultiple: DEFAULT_ENGINE_CONFIG.shockAtrMultiple,
+    shockVolMultiple: DEFAULT_ENGINE_CONFIG.shockVolMultiple,
+    shockCooldownBars: DEFAULT_ENGINE_CONFIG.shockCooldownBars,
   };
 }
 

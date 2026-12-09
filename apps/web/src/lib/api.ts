@@ -121,3 +121,29 @@ export async function runServerBacktestMatrix(
   }
   return body as BacktestMatrixApiResponse;
 }
+
+export interface DerivativesSnapshot {
+  readonly symbol: string;
+  readonly markPrice: number;
+  readonly indexPrice: number;
+  readonly fundingRate: number;
+  readonly nextFundingTime: number;
+  readonly fundingExtreme: boolean;
+  readonly openInterest: number;
+  readonly openInterestValue: number | null;
+  readonly oiChange1hPct: number | null;
+  readonly oiChange24hPct: number | null;
+  readonly fetchedAt: number;
+}
+
+export async function fetchDerivatives(
+  symbol: string,
+  signal?: AbortSignal
+): Promise<DerivativesSnapshot> {
+  const params = new URLSearchParams({ symbol });
+  const resp = await fetch(`/api/derivatives?${params.toString()}`, { signal });
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch derivatives (${String(resp.status)})`);
+  }
+  return (await resp.json()) as DerivativesSnapshot;
+}
