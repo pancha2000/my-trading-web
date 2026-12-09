@@ -4,9 +4,11 @@ import {
   isTimeframe,
   type AnalysisResult,
   type EngineConfig,
+  type EvaluatedPinnedItem,
   type HtfMode,
   type HtfOverlayResult,
   type ObInvalidateMode,
+  type PinnedItem,
   type StructureBreakScopeSetting,
   type SwingScope,
   type Timeframe,
@@ -14,10 +16,22 @@ import {
   type TradeExitMode,
   type TradeHtfMode,
 } from "@trading-app/engine";
+import {
+  deletePinById,
+  deletePinsBySymbol,
+  fetchAuthStatus,
+  fetchPins,
+  loginOwner as apiLoginOwner,
+  logoutOwner as apiLogoutOwner,
+  upsertPin,
+  type AuthStatusResponse,
+  type PinUpsertInput,
+} from "../lib/api.js";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v20";
+const STORAGE_KEY = "trading-app:settings:v21";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v20",
   "trading-app:settings:v19",
   "trading-app:settings:v18",
   "trading-app:settings:v17",
@@ -197,6 +211,13 @@ export interface LayerSettings {
     showShocks: boolean;
     showEstLiq: boolean;
   };
+  trendlines: {
+    enabled: boolean;
+    supportColor: string;
+    resistanceColor: string;
+    maxLines: number;
+    showBroken: boolean;
+  };
 }
 
 export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
@@ -358,6 +379,13 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     showShocks: true,
     showEstLiq: false,
   },
+  trendlines: {
+    enabled: false,
+    supportColor: "#f7a600",
+    resistanceColor: "#ef5350",
+    maxLines: DEFAULT_ENGINE_CONFIG.trendlineMaxLines,
+    showBroken: false,
+  },
 };
 
 interface PersistedSettings {
@@ -435,6 +463,7 @@ function mergeLayerSettings(
   const setup = r.tradeSetup;
   const vp = r.volumeProfile;
   const of = r.orderFlow;
+  const tl = r.trendlines;
   return {
     swings: {
       enabled: pickEnabled(
@@ -1017,6 +1046,30 @@ function mergeLayerSettings(
           ? of.showEstLiq
           : DEFAULT_LAYER_SETTINGS.orderFlow.showEstLiq,
     },
+    trendlines: {
+      enabled: pickEnabled(
+        tl?.enabled,
+        DEFAULT_LAYER_SETTINGS.trendlines.enabled
+      ),
+      supportColor: pickColor(
+        tl?.supportColor,
+        DEFAULT_LAYER_SETTINGS.trendlines.supportColor
+      ),
+      resistanceColor: pickColor(
+        tl?.resistanceColor,
+        DEFAULT_LAYER_SETTINGS.trendlines.resistanceColor
+      ),
+      maxLines: clampInt(
+        tl?.maxLines,
+        1,
+        10,
+        DEFAULT_LAYER_SETTINGS.trendlines.maxLines
+      ),
+      showBroken:
+        typeof tl?.showBroken === "boolean"
+          ? tl.showBroken
+          : DEFAULT_LAYER_SETTINGS.trendlines.showBroken,
+    },
   };
 }
 
@@ -1031,17 +1084,19 @@ export function loadPersistedSettings(
     let migrateLegacySrDefaults = false;
     let resetTradeSetupEnabled = false;
     if (!raw) {
-      resetTradeSetupEnabled = true;
       for (const legacyKey of LEGACY_STORAGE_KEYS) {
         raw = storage.getItem(legacyKey);
         if (raw) {
           preserveVisibility =
+            legacyKey === "trading-app:settings:v20" ||
             legacyKey === "trading-app:settings:v19" ||
             legacyKey === "trading-app:settings:v18" ||
             legacyKey === "trading-app:settings:v17";
           migrateLegacySrDefaults =
+            legacyKey !== "trading-app:settings:v20" &&
             legacyKey !== "trading-app:settings:v19" &&
             legacyKey !== "trading-app:settings:v18";
+          resetTradeSetupEnabled = legacyKey !== "trading-app:settings:v20";
           break;
         }
       }
@@ -1110,6 +1165,7 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     tradeSetup: false,
     volumeProfile: false,
     orderFlow: false,
+    trendlines: false,
   },
   full: {
     swings: true,
@@ -1129,6 +1185,7 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     tradeSetup: true,
     volumeProfile: true,
     orderFlow: true,
+    trendlines: true,
   },
   minimal: {
     swings: false,
@@ -1148,6 +1205,7 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     tradeSetup: false,
     volumeProfile: false,
     orderFlow: false,
+    trendlines: false,
   },
 };
 
@@ -1177,6 +1235,7 @@ export function applyLayerPreset(
     tradeSetup: { ...prev.tradeSetup, enabled: flags.tradeSetup },
     volumeProfile: { ...prev.volumeProfile, enabled: flags.volumeProfile },
     orderFlow: { ...prev.orderFlow, enabled: flags.orderFlow },
+    trendlines: { ...prev.trendlines, enabled: flags.trendlines },
   };
 }
 
@@ -1200,7 +1259,8 @@ export function detectLayerPreset(layers: LayerSettings): LayerPreset | null {
       layers.inducement.enabled === flags.inducement &&
       layers.tradeSetup.enabled === flags.tradeSetup &&
       layers.volumeProfile.enabled === flags.volumeProfile &&
-      layers.orderFlow.enabled === flags.orderFlow
+      layers.orderFlow.enabled === flags.orderFlow &&
+      layers.trendlines.enabled === flags.trendlines
     ) {
       return preset;
     }
@@ -1246,6 +1306,7 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     shockAtrMultiple: DEFAULT_ENGINE_CONFIG.shockAtrMultiple,
     shockVolMultiple: DEFAULT_ENGINE_CONFIG.shockVolMultiple,
     shockCooldownBars: DEFAULT_ENGINE_CONFIG.shockCooldownBars,
+    trendlineMaxLines: layers.trendlines.maxLines,
   };
 }
 
@@ -1257,6 +1318,11 @@ interface ChartState extends PersistedSettings {
   serverTimeOffsetMs: number;
   analysisResult: AnalysisResult | null;
   htfOverlays: readonly HtfOverlayResult[];
+  showPinned: boolean;
+  pinnedItems: readonly PinnedItem[];
+  evaluatedPinnedItems: readonly EvaluatedPinnedItem[];
+  pinError: string | null;
+  authStatus: AuthStatusResponse;
   setSymbol: (symbol: string) => void;
   setTimeframe: (timeframe: Timeframe) => void;
   toggleLogScale: () => void;
@@ -1271,6 +1337,16 @@ interface ChartState extends PersistedSettings {
   setServerTimeOffsetMs: (offsetMs: number) => void;
   setAnalysisResult: (result: AnalysisResult | null) => void;
   setHtfOverlays: (overlays: readonly HtfOverlayResult[]) => void;
+  setShowPinned: (showPinned: boolean) => void;
+  setEvaluatedPinnedItems: (items: readonly EvaluatedPinnedItem[]) => void;
+  clearPinError: () => void;
+  loadAuthStatus: () => Promise<void>;
+  loginOwner: (password: string) => Promise<boolean>;
+  logoutOwner: () => Promise<void>;
+  loadPins: (symbol?: string) => Promise<void>;
+  pinItem: (input: PinUpsertInput) => Promise<boolean>;
+  unpinItem: (id: string) => Promise<void>;
+  clearPins: (symbol?: string, ids?: readonly string[]) => Promise<void>;
 }
 
 const initial = loadPersistedSettings();
@@ -1294,10 +1370,22 @@ export const useChartStore = create<ChartState>((set, get) => ({
   serverTimeOffsetMs: 0,
   analysisResult: null,
   htfOverlays: [],
+  showPinned: true,
+  pinnedItems: [],
+  evaluatedPinnedItems: [],
+  pinError: null,
+  authStatus: { authRequired: false, authenticated: true },
 
   setSymbol: (symbol) => {
     const nextSymbol = symbol.toUpperCase();
-    set({ symbol: nextSymbol, analysisResult: null, htfOverlays: [] });
+    set({
+      symbol: nextSymbol,
+      analysisResult: null,
+      htfOverlays: [],
+      pinnedItems: [],
+      evaluatedPinnedItems: [],
+      pinError: null,
+    });
     persistFromState(get());
   },
 
@@ -1352,5 +1440,102 @@ export const useChartStore = create<ChartState>((set, get) => ({
   },
   setHtfOverlays: (htfOverlays) => {
     set({ htfOverlays });
+  },
+  setShowPinned: (showPinned) => {
+    set({ showPinned });
+  },
+  setEvaluatedPinnedItems: (evaluatedPinnedItems) => {
+    set({ evaluatedPinnedItems });
+  },
+  clearPinError: () => {
+    set({ pinError: null });
+  },
+  loadAuthStatus: async () => {
+    try {
+      const authStatus = await fetchAuthStatus();
+      set({ authStatus });
+    } catch {
+      // Preserve existing auth state if status endpoint unavailable
+    }
+  },
+  loginOwner: async (password) => {
+    const ok = await apiLoginOwner(password);
+    if (ok) {
+      set({
+        authStatus: { authRequired: true, authenticated: true },
+        pinError: null,
+      });
+    }
+    return ok;
+  },
+  logoutOwner: async () => {
+    try {
+      const authStatus = await apiLogoutOwner();
+      set({ authStatus });
+    } catch {
+      // Ignore transient error
+    }
+  },
+  loadPins: async (symbolArg) => {
+    const targetSymbol = (symbolArg ?? get().symbol).toUpperCase();
+    try {
+      const pins = await fetchPins(targetSymbol);
+      if (get().symbol === targetSymbol) {
+        set({ pinnedItems: pins, pinError: null });
+      }
+    } catch (err) {
+      set({
+        pinError: err instanceof Error ? err.message : "Failed to load pins",
+      });
+    }
+  },
+  pinItem: async (input) => {
+    try {
+      const saved = await upsertPin(input);
+      if (get().symbol === saved.symbol) {
+        const filtered = get().pinnedItems.filter((p) => p.id !== saved.id);
+        set({ pinnedItems: [saved, ...filtered], pinError: null });
+      }
+      return true;
+    } catch (err) {
+      set({
+        pinError: err instanceof Error ? err.message : "Failed to save pin",
+      });
+      return false;
+    }
+  },
+  unpinItem: async (id) => {
+    try {
+      await deletePinById(id);
+      set({
+        pinnedItems: get().pinnedItems.filter((p) => p.id !== id),
+        pinError: null,
+      });
+    } catch (err) {
+      set({
+        pinError: err instanceof Error ? err.message : "Failed to remove pin",
+      });
+    }
+  },
+  clearPins: async (symbolArg, ids) => {
+    const targetSymbol = (symbolArg ?? get().symbol).toUpperCase();
+    try {
+      await deletePinsBySymbol(targetSymbol, ids);
+      if (get().symbol === targetSymbol) {
+        if (ids && ids.length > 0) {
+          const dropSet = new Set(ids);
+          set({
+            pinnedItems: get().pinnedItems.filter((p) => !dropSet.has(p.id)),
+            pinError: null,
+          });
+        } else {
+          set({ pinnedItems: [], pinError: null });
+        }
+      }
+    } catch (err) {
+      set({
+        pinError: err instanceof Error ? err.message : "Failed to clear pins",
+      });
+    }
   },
 }));

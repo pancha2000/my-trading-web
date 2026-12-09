@@ -20,6 +20,7 @@ import { detectTradeSetups } from "./tradeSetup.js";
 import { detectOrderFlow } from "./orderFlow.js";
 import { detectVolumeProfile } from "./volumeProfile.js";
 import { detectEstimatedLiquidations } from "./liquidations.js";
+import { detectTrendlines } from "./trendlines.js";
 import {
   DEFAULT_ENGINE_CONFIG,
   type AnalysisResult,
@@ -44,6 +45,7 @@ import {
   type SwingPoint,
   type TradeSetup,
   type TrendDirection,
+  type Trendline,
   type VolumeProfileResult,
 } from "./types.js";
 
@@ -118,6 +120,7 @@ export class IncrementalEngineSession {
   };
   private volumeProfile: VolumeProfileResult | null = null;
   private estimatedLiquidations: EstimatedLiqCluster[] = [];
+  private trendlines: Trendline[] = [];
 
   constructor(
     maxCandles = DEFAULT_MAX_CANDLES,
@@ -218,6 +221,11 @@ export class IncrementalEngineSession {
     this.orderFlow = detectOrderFlow(this.candles, this.atr, config);
     this.volumeProfile = detectVolumeProfile(this.candles, config);
     this.estimatedLiquidations = detectEstimatedLiquidations(
+      this.candles,
+      this.majorSwings,
+      this.atr
+    );
+    this.trendlines = detectTrendlines(
       this.candles,
       this.majorSwings,
       this.atr
@@ -422,6 +430,11 @@ export class IncrementalEngineSession {
         this.majorSwings,
         this.atr
       );
+      this.trendlines = detectTrendlines(
+        this.candles,
+        this.majorSwings,
+        this.atr
+      );
     }
 
     return this.buildResult();
@@ -565,6 +578,11 @@ export class IncrementalEngineSession {
       this.majorSwings,
       this.atr
     );
+    this.trendlines = detectTrendlines(
+      this.candles,
+      this.majorSwings,
+      this.atr
+    );
     this.tradeSetups = this.computeTradeSetups();
 
     return this.buildResult();
@@ -644,6 +662,7 @@ export class IncrementalEngineSession {
       orderFlow: this.orderFlow,
       volumeProfile: this.volumeProfile,
       estimatedLiquidations: this.estimatedLiquidations,
+      trendlines: this.trendlines,
       lastClosedTime: lastCandle ? lastCandle.time : null,
     };
   }
@@ -686,6 +705,7 @@ function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
     a.vpBins === b.vpBins &&
     a.shockAtrMultiple === b.shockAtrMultiple &&
     a.shockVolMultiple === b.shockVolMultiple &&
-    a.shockCooldownBars === b.shockCooldownBars
+    a.shockCooldownBars === b.shockCooldownBars &&
+    a.trendlineMaxLines === b.trendlineMaxLines
   );
 }

@@ -22,10 +22,17 @@ export function TopBar({ onOpenReplay, onOpenBacktest }: TopBarProps) {
   const setTimeframe = useChartStore((s) => s.setTimeframe);
   const toggleLogScale = useChartStore((s) => s.toggleLogScale);
   const toggleAutoScale = useChartStore((s) => s.toggleAutoScale);
+  const authStatus = useChartStore((s) => s.authStatus);
+  const loginOwner = useChartStore((s) => s.loginOwner);
+  const logoutOwner = useChartStore((s) => s.logoutOwner);
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [passwordInput, setPasswordInput] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -227,7 +234,125 @@ export function TopBar({ onOpenReplay, onOpenBacktest }: TopBarProps) {
         >
           Auto
         </button>
+        {authStatus.authRequired && (
+          <button
+            type="button"
+            className={`tv-scale-btn ${authStatus.authenticated ? "is-active" : ""}`}
+            style={
+              authStatus.authenticated
+                ? { color: "#26a69a", borderColor: "#26a69a" }
+                : { color: "#ffb74d", borderColor: "#ffb74d" }
+            }
+            onClick={() => {
+              if (authStatus.authenticated) {
+                void logoutOwner();
+              } else {
+                setAuthError(null);
+                setPasswordInput("");
+                setAuthModalOpen(true);
+              }
+            }}
+            title={
+              authStatus.authenticated
+                ? "Owner session unlocked (click to lock / sign out)"
+                : "Owner Sign-in (required to pin/unpin levels)"
+            }
+          >
+            {authStatus.authenticated ? "🔓 Owner" : "🔒 Sign in"}
+          </button>
+        )}
       </div>
+
+      {authModalOpen && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0, 0, 0, 0.6)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1000,
+          }}
+          role="dialog"
+          aria-label="Owner Sign-in"
+        >
+          <form
+            style={{
+              background: "#1e222d",
+              border: "1px solid #363a45",
+              borderRadius: "6px",
+              padding: "16px",
+              width: "300px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "10px",
+              color: "#d1d4dc",
+              fontSize: "12px",
+            }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void (async () => {
+                setAuthSubmitting(true);
+                setAuthError(null);
+                const ok = await loginOwner(passwordInput);
+                setAuthSubmitting(false);
+                if (ok) {
+                  setAuthModalOpen(false);
+                  setPasswordInput("");
+                } else {
+                  setAuthError("Invalid owner password");
+                }
+              })();
+            }}
+          >
+            <strong style={{ fontSize: "13px", color: "#f0f3fa" }}>
+              Owner Sign-in
+            </strong>
+            <span style={{ fontSize: "11px", color: "#9598a1" }}>
+              Enter the owner password to lock or modify pinned levels.
+            </span>
+            <input
+              type="password"
+              autoFocus
+              value={passwordInput}
+              onChange={(e) => {
+                setPasswordInput(e.target.value);
+              }}
+              placeholder="Owner password"
+              style={{
+                background: "#131722",
+                color: "#f0f3fa",
+                border: "1px solid #363a45",
+                borderRadius: "4px",
+                padding: "6px 8px",
+              }}
+            />
+            {authError && (
+              <div style={{ color: "#ef5350", fontSize: "11px" }}>{authError}</div>
+            )}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+              <button
+                type="button"
+                className="tv-scale-btn"
+                onClick={() => {
+                  setAuthModalOpen(false);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={authSubmitting}
+                className="tv-scale-btn is-active"
+                style={{ background: "#2962ff", color: "#ffffff", borderColor: "#2962ff" }}
+              >
+                {authSubmitting ? "Signing in…" : "Unlock"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </header>
   );
 }

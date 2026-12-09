@@ -20,6 +20,7 @@ import { detectTradeSetups } from "./tradeSetup.js";
 import { detectOrderFlow } from "./orderFlow.js";
 import { detectVolumeProfile } from "./volumeProfile.js";
 import { detectEstimatedLiquidations } from "./liquidations.js";
+import { detectTrendlines } from "./trendlines.js";
 import {
   DEFAULT_ENGINE_CONFIG,
   type AnalysisResult,
@@ -83,6 +84,7 @@ export function analyze(
     majorSwings,
     atr
   );
+  const trendlines = detectTrendlines(candles, majorSwings, atr);
   const tradeSetups = detectTradeSetups(
     {
       candles,
@@ -150,6 +152,7 @@ export function analyze(
     orderFlow,
     volumeProfile,
     estimatedLiquidations,
+    trendlines,
     lastClosedTime: lastCandle ? lastCandle.time : null,
   };
 }

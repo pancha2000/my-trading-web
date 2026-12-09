@@ -125,6 +125,12 @@ export {
   detectEstimatedLiquidations,
   selectEstimatedLiquidations,
 } from "./liquidations.js";
+export {
+  detectTrendlines,
+  projectTrendlinePriceAtTime,
+  selectTopTrendlines,
+} from "./trendlines.js";
+export { evaluatePinnedItems, isPinVisibleOnTimeframe } from "./pins.js";
 export { detectSrZones, selectTopSrZones } from "./sr.js";
 export { analyze } from "./analyze.js";
 export { IncrementalEngineSession } from "./session.js";

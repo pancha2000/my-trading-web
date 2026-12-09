@@ -8,6 +8,10 @@ import {
   getCurrentMarketTrend,
   isInShockCooldown,
   resolveHtfTimeframes,
+  selectFvgs,
+  selectOrderBlocks,
+  selectTopSrZones,
+  selectTopTrendlines,
   type HtfMode,
   type ObInvalidateMode,
   type StructureBreakScopeSetting,
@@ -17,7 +21,11 @@ import {
   type TradeExitMode,
   type TradeHtfMode,
 } from "@trading-app/engine";
-import { fetchDerivatives, type DerivativesSnapshot } from "../lib/api.js";
+import {
+  fetchDerivatives,
+  type DerivativesSnapshot,
+  type PinUpsertInput,
+} from "../lib/api.js";
 import {
   detectLayerPreset,
   useChartStore,
@@ -41,7 +49,8 @@ type LayerId =
   | "htf"
   | "tradeSetup"
   | "volumeProfile"
-  | "orderFlow";
+  | "orderFlow"
+  | "trendlines";
 
 const TREND_LABELS = {
   bullish: "Bullish",
@@ -57,6 +66,15 @@ export function AnalysisPanel() {
   const applyPreset = useChartStore((s) => s.applyPreset);
   const analysisResult = useChartStore((s) => s.analysisResult);
   const htfOverlays = useChartStore((s) => s.htfOverlays);
+  const showPinned = useChartStore((s) => s.showPinned);
+  const setShowPinned = useChartStore((s) => s.setShowPinned);
+  const pinnedItems = useChartStore((s) => s.pinnedItems);
+  const evaluatedPinnedItems = useChartStore((s) => s.evaluatedPinnedItems);
+  const pinError = useChartStore((s) => s.pinError);
+  const clearPinError = useChartStore((s) => s.clearPinError);
+  const pinItem = useChartStore((s) => s.pinItem);
+  const unpinItem = useChartStore((s) => s.unpinItem);
+  const clearPins = useChartStore((s) => s.clearPins);
   const activePreset = detectLayerPreset(layers);
   const [derivatives, setDerivatives] = useState<DerivativesSnapshot | null>(
     null
@@ -111,6 +129,7 @@ export function AnalysisPanel() {
     tradeSetup: false,
     volumeProfile: false,
     orderFlow: false,
+    trendlines: false,
   });
 
   const resolvedHtfs = resolveHtfTimeframes(timeframe, layers.htf);
@@ -227,6 +246,80 @@ export function AnalysisPanel() {
   const activeEstLiqCount =
     analysisResult?.estimatedLiquidations.filter((c) => c.status === "active")
       .length ?? 0;
+  const activeTrendlineCount =
+    analysisResult?.trendlines.filter((t) => t.status === "active").length ?? 0;
+
+  const refPrice =
+    analysisResult?.volumeProfile?.poc ??
+    analysisResult?.premiumDiscount[analysisResult.premiumDiscount.length - 1]
+      ?.equilibrium ??
+    analysisResult?.srZones.find((z) => z.status === "active")?.mid ??
+    0;
+  const lastClosedTime = analysisResult?.lastClosedTime ?? 0;
+
+  const topSrForPin = analysisResult
+    ? selectTopSrZones(analysisResult.srZones, refPrice, layers.sr.maxZones)
+    : [];
+  const topFvgForPin = analysisResult
+    ? selectFvgs(
+        analysisResult.fvgs,
+        refPrice,
+        layers.fvg.hideFilled,
+        Math.min(layers.fvg.maxItems, 6)
+      )
+    : [];
+  const topObForPin = analysisResult
+    ? selectOrderBlocks(
+        [...analysisResult.orderBlocks.major, ...analysisResult.orderBlocks.internal],
+        refPrice,
+        layers.ob.hideWeak,
+        Math.min(layers.ob.maxItems, 6)
+      )
+    : [];
+  const topTrendlinesForPin = analysisResult
+    ? selectTopTrendlines(
+        analysisResult.trendlines,
+        lastClosedTime,
+        refPrice,
+        layers.trendlines.maxLines,
+        layers.trendlines.showBroken
+      )
+    : [];
+
+  const pinnedIdSet = new Set(pinnedItems.map((p) => p.id));
+  const brokenPinSet = new Set(
+    evaluatedPinnedItems.filter((p) => p.broken).map((p) => p.id)
+  );
+  const brokenPinIds = [...brokenPinSet];
+  const tfTag = timeframe === "1d" ? "1D" : timeframe;
+
+  const renderPinBtn = (input: PinUpsertInput) => {
+    const isPinned = pinnedIdSet.has(input.id);
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          if (isPinned) {
+            void unpinItem(input.id);
+          } else {
+            void pinItem(input);
+          }
+        }}
+        style={{
+          fontSize: "10px",
+          padding: "1px 6px",
+          borderRadius: "3px",
+          border: `1px solid ${isPinned ? "#f7a600" : "#363a45"}`,
+          background: isPinned ? "rgba(247, 166, 0, 0.16)" : "#131722",
+          color: isPinned ? "#f7a600" : "#d1d4dc",
+          cursor: "pointer",
+        }}
+        title={isPinned ? "Unpin from cross-timeframe overlay" : "Lock & pin across lower timeframes"}
+      >
+        {isPinned ? "📌 Pinned" : "Pin"}
+      </button>
+    );
+  };
 
   return (
     <aside className="tv-analysis-panel" aria-label="Analysis">
@@ -327,6 +420,192 @@ export function AnalysisPanel() {
             {shockActive ? "Shock Cooldown" : "Normal"}
           </strong>
         </div>
+      </div>
+
+      {/* Pinned (Locked) Items */}
+      <div
+        style={{
+          padding: "6px 10px",
+          borderBottom: "1px solid #2a2e39",
+          fontSize: "11px",
+        }}
+        aria-label="Pinned items"
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "6px",
+            marginBottom: pinnedItems.length > 0 || pinError ? "6px" : "0",
+          }}
+        >
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "5px",
+              cursor: "pointer",
+              fontWeight: 600,
+              color: "#d1d4dc",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={showPinned}
+              onChange={(e) => {
+                setShowPinned(e.target.checked);
+              }}
+            />
+            <span>
+              📌 Pinned ({String(evaluatedPinnedItems.length)}/{String(pinnedItems.length)})
+            </span>
+          </label>
+          <div style={{ display: "flex", gap: "4px" }}>
+            <button
+              type="button"
+              disabled={brokenPinIds.length === 0}
+              onClick={() => {
+                void clearPins(symbol, brokenPinIds);
+              }}
+              style={{
+                fontSize: "10px",
+                padding: "1px 5px",
+                borderRadius: "3px",
+                border: "1px solid #363a45",
+                background: "#131722",
+                color: brokenPinIds.length > 0 ? "#ffb74d" : "#5d606b",
+                cursor: brokenPinIds.length > 0 ? "pointer" : "default",
+              }}
+              title="Remove broken pins for this symbol"
+            >
+              Clear Broken
+            </button>
+            <button
+              type="button"
+              disabled={pinnedItems.length === 0}
+              onClick={() => {
+                void clearPins(symbol);
+              }}
+              style={{
+                fontSize: "10px",
+                padding: "1px 5px",
+                borderRadius: "3px",
+                border: "1px solid #363a45",
+                background: "#131722",
+                color: pinnedItems.length > 0 ? "#ef5350" : "#5d606b",
+                cursor: pinnedItems.length > 0 ? "pointer" : "default",
+              }}
+              title="Clear all pins for this symbol"
+            >
+              Clear All
+            </button>
+          </div>
+        </div>
+
+        {pinError && (
+          <div
+            style={{
+              background: "rgba(239, 83, 80, 0.14)",
+              color: "#ef5350",
+              padding: "3px 6px",
+              borderRadius: "3px",
+              marginBottom: "4px",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              fontSize: "10px",
+            }}
+          >
+            <span>{pinError}</span>
+            <button
+              type="button"
+              onClick={clearPinError}
+              style={{
+                background: "transparent",
+                border: "none",
+                color: "#ef5350",
+                cursor: "pointer",
+                fontWeight: 700,
+              }}
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        {pinnedItems.length > 0 && (
+          <div
+            style={{
+              maxHeight: "120px",
+              overflowY: "auto",
+              display: "flex",
+              flexDirection: "column",
+              gap: "3px",
+            }}
+          >
+            {pinnedItems.map((p) => {
+              const isBroken = brokenPinSet.has(p.id);
+              const badgeTf = p.sourceTf === "1d" ? "1D" : p.sourceTf;
+              return (
+                <div
+                  key={p.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "4px",
+                    padding: "2px 4px",
+                    borderRadius: "3px",
+                    background: "#131722",
+                    fontSize: "10px",
+                    opacity: isBroken ? 0.65 : 1,
+                  }}
+                >
+                  <span
+                    style={{
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    <strong style={{ color: "#2962ff" }}>[{badgeTf}]</strong>{" "}
+                    {p.label}
+                  </span>
+                  <span style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                    {isBroken && (
+                      <span
+                        style={{
+                          color: "#ef5350",
+                          fontWeight: 600,
+                          fontSize: "9px",
+                        }}
+                      >
+                        BROKEN
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void unpinItem(p.id);
+                      }}
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        color: "#9598a1",
+                        cursor: "pointer",
+                        padding: "0 2px",
+                      }}
+                      title="Unpin"
+                    >
+                      ×
+                    </button>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <div className="tv-panel-list">
@@ -796,6 +1075,43 @@ export function AnalysisPanel() {
                   }}
                 />
               </label>
+
+              {topFvgForPin.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "3px", marginTop: "4px" }}>
+                  {topFvgForPin.map((f) => (
+                    <div
+                      key={f.id}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        fontSize: "10px",
+                      }}
+                    >
+                      <span>
+                        {f.direction === "bullish" ? "Bull FVG" : "Bear FVG"}{" "}
+                        {f.low.toFixed(1)}-{f.high.toFixed(1)}
+                      </span>
+                      {renderPinBtn({
+                        id: `pin:fvg:${symbol}:${timeframe}:${f.id}`,
+                        symbol,
+                        sourceTf: timeframe,
+                        kind: "fvg",
+                        label: `${tfTag} ${f.direction === "bullish" ? "Bull" : "Bear"} FVG`,
+                        direction: f.direction,
+                        payload: {
+                          shape: "band",
+                          low: f.low,
+                          high: f.high,
+                          mid: (f.low + f.high) / 2,
+                          startTime: f.startTime,
+                          formedAt: f.formedAt,
+                        },
+                      })}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1072,6 +1388,43 @@ export function AnalysisPanel() {
                   }}
                 />
               </label>
+
+              {topObForPin.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "3px", marginTop: "4px" }}>
+                  {topObForPin.map((ob) => (
+                    <div
+                      key={ob.id}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        fontSize: "10px",
+                      }}
+                    >
+                      <span>
+                        {ob.direction === "bullish" ? "Bull OB" : "Bear OB"}{" "}
+                        {ob.low.toFixed(1)}-{ob.high.toFixed(1)}
+                      </span>
+                      {renderPinBtn({
+                        id: `pin:ob:${symbol}:${timeframe}:${ob.id}`,
+                        symbol,
+                        sourceTf: timeframe,
+                        kind: "ob",
+                        label: `${tfTag} ${ob.direction === "bullish" ? "Bull" : "Bear"} OB`,
+                        direction: ob.direction,
+                        payload: {
+                          shape: "band",
+                          low: ob.low,
+                          high: ob.high,
+                          mid: (ob.low + ob.high) / 2,
+                          startTime: ob.startTime,
+                          formedAt: ob.formedAt,
+                        },
+                      })}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1636,6 +1989,42 @@ export function AnalysisPanel() {
                   }}
                 />
               </label>
+
+              {topSrForPin.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "3px", marginTop: "4px" }}>
+                  {topSrForPin.map((z) => (
+                    <div
+                      key={z.id}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        fontSize: "10px",
+                      }}
+                    >
+                      <span>
+                        {z.role === "support" ? "BUY" : "SELL"} {z.low.toFixed(1)}-{z.high.toFixed(1)}
+                      </span>
+                      {renderPinBtn({
+                        id: `pin:sr:${symbol}:${timeframe}:${z.id}`,
+                        symbol,
+                        sourceTf: timeframe,
+                        kind: "sr",
+                        label: z.role === "support" ? "BUY ZONE" : "SELL ZONE",
+                        direction: z.role === "support" ? "bullish" : "bearish",
+                        payload: {
+                          shape: "band",
+                          low: z.low,
+                          high: z.high,
+                          mid: z.mid,
+                          startTime: z.startTime,
+                          formedAt: z.formedAt,
+                        },
+                      })}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -2852,6 +3241,201 @@ export function AnalysisPanel() {
                   }}
                 />
               </label>
+
+              {analysisResult?.volumeProfile && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "3px", marginTop: "4px" }}>
+                  {(
+                    [
+                      { key: "poc", label: "POC", price: analysisResult.volumeProfile.poc },
+                      { key: "vah", label: "VAH", price: analysisResult.volumeProfile.vah },
+                      { key: "val", label: "VAL", price: analysisResult.volumeProfile.val },
+                    ] as const
+                  ).map((lv) => (
+                    <div
+                      key={lv.key}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        fontSize: "10px",
+                      }}
+                    >
+                      <span>
+                        {lv.label} {lv.price.toFixed(1)}
+                      </span>
+                      {renderPinBtn({
+                        id: `pin:vp:${symbol}:${timeframe}:${lv.key}`,
+                        symbol,
+                        sourceTf: timeframe,
+                        kind: "vp",
+                        label: `${tfTag} ${lv.label}`,
+                        direction: "neutral",
+                        payload: {
+                          shape: "line",
+                          price: lv.price,
+                          startTime: analysisResult.volumeProfile?.startTime ?? lastClosedTime,
+                          formedAt: analysisResult.volumeProfile?.formedAt ?? lastClosedTime,
+                        },
+                      })}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Trendlines Layer */}
+        <div className="tv-layer-item">
+          <div className="tv-layer-row">
+            <label className="tv-layer-toggle">
+              <input
+                type="checkbox"
+                checked={layers.trendlines.enabled}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  updateLayers((prev) => ({
+                    ...prev,
+                    trendlines: { ...prev.trendlines, enabled: checked },
+                  }));
+                }}
+              />
+              <span>Trendlines</span>
+            </label>
+            <span className="tv-layer-count">{activeTrendlineCount}</span>
+            <input
+              type="color"
+              className="tv-color-swatch"
+              aria-label="Trendline support color"
+              value={layers.trendlines.supportColor}
+              onChange={(e) => {
+                const color = e.target.value;
+                updateLayers((prev) => ({
+                  ...prev,
+                  trendlines: { ...prev.trendlines, supportColor: color },
+                }));
+              }}
+            />
+            <button
+              type="button"
+              className="tv-expander-btn"
+              aria-label="Trendlines settings"
+              aria-expanded={expanded.trendlines}
+              onClick={() => {
+                toggleExpand("trendlines");
+              }}
+            >
+              {expanded.trendlines ? "▴" : "▾"}
+            </button>
+          </div>
+
+          {expanded.trendlines && (
+            <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>Max lines</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  step={1}
+                  value={layers.trendlines.maxLines}
+                  onChange={(e) => {
+                    const val = Math.max(
+                      1,
+                      Math.min(10, Number(e.target.value) || 3)
+                    );
+                    updateLayers((prev) => ({
+                      ...prev,
+                      trendlines: { ...prev.trendlines, maxLines: val },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Show broken</span>
+                <input
+                  type="checkbox"
+                  checked={layers.trendlines.showBroken}
+                  onChange={(e) => {
+                    const showBroken = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      trendlines: { ...prev.trendlines, showBroken },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Support Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.trendlines.supportColor}
+                  onChange={(e) => {
+                    const supportColor = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      trendlines: { ...prev.trendlines, supportColor },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Resistance Color</span>
+                <input
+                  type="color"
+                  className="tv-color-swatch"
+                  value={layers.trendlines.resistanceColor}
+                  onChange={(e) => {
+                    const resistanceColor = e.target.value;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      trendlines: { ...prev.trendlines, resistanceColor },
+                    }));
+                  }}
+                />
+              </label>
+
+              {topTrendlinesForPin.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "3px", marginTop: "4px" }}>
+                  {topTrendlinesForPin.map((tl) => (
+                    <div
+                      key={tl.id}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        fontSize: "10px",
+                      }}
+                    >
+                      <span>
+                        {tl.side === "support" ? "TL SUP" : "TL RES"} ({String(tl.touchCount)})
+                      </span>
+                      {renderPinBtn({
+                        id: `pin:tl:${symbol}:${timeframe}:${tl.id}`,
+                        symbol,
+                        sourceTf: timeframe,
+                        kind: "trendline",
+                        label: `${tl.side === "support" ? "TL SUP" : "TL RES"} (${String(tl.touchCount)})`,
+                        direction: tl.side === "support" ? "bullish" : "bearish",
+                        payload: {
+                          shape: "trendline",
+                          side: tl.side,
+                          startTime: tl.startTime,
+                          startPrice: tl.startPrice,
+                          anchorTime: tl.anchorTime,
+                          anchorPrice: tl.anchorPrice,
+                          slopePerSec: tl.slopePerSec,
+                          formedAt: tl.formedAt,
+                        },
+                      })}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -18,6 +18,7 @@ import {
 import {
   TIMEFRAME_SECONDS,
   applyHtfAlignmentToTradeSetups,
+  evaluatePinnedItems,
   getActivePremiumDiscount,
   resolveHtfTimeframes,
   selectBreakers,
@@ -30,6 +31,7 @@ import {
   selectOrderBlocks,
   selectStructureBreaks,
   selectTopSrZones,
+  selectTopTrendlines,
   selectTradeSetups,
   type Candle,
   type EngineConfig,
@@ -54,6 +56,7 @@ import {
 } from "../chart/navigation.js";
 import { OrderBlocksPrimitive } from "../chart/orderBlocksPrimitive.js";
 import { OrderFlowPrimitive } from "../chart/orderFlowPrimitive.js";
+import { PinnedItemsPrimitive } from "../chart/pinnedItemsPrimitive.js";
 import { PremiumDiscountPrimitive } from "../chart/premiumDiscountPrimitive.js";
 import {
   SessionsPrimitive,
@@ -62,6 +65,7 @@ import {
 import { SrZonesPrimitive } from "../chart/srZonesPrimitive.js";
 import { StructureBreaksPrimitive } from "../chart/structureBreaksPrimitive.js";
 import { TradeSetupPrimitive } from "../chart/tradeSetupPrimitive.js";
+import { TrendlinesPrimitive } from "../chart/trendlinesPrimitive.js";
 import { VolumeProfilePrimitive } from "../chart/volumeProfilePrimitive.js";
 import { AnalysisWorkerClient } from "../lib/analysisClient.js";
 import type { HtfSeriesPayload } from "../workers/analysis.worker.js";
@@ -114,6 +118,12 @@ export function ChartCanvas() {
   const layers = useChartStore((s) => s.layers);
   const analysisResult = useChartStore((s) => s.analysisResult);
   const htfOverlays = useChartStore((s) => s.htfOverlays);
+  const showPinned = useChartStore((s) => s.showPinned);
+  const pinnedItems = useChartStore((s) => s.pinnedItems);
+  const loadPins = useChartStore((s) => s.loadPins);
+  const setEvaluatedPinnedItems = useChartStore(
+    (s) => s.setEvaluatedPinnedItems
+  );
   const setConnectionStatus = useChartStore((s) => s.setConnectionStatus);
   const setAnalysisResult = useChartStore((s) => s.setAnalysisResult);
   const setHtfOverlays = useChartStore((s) => s.setHtfOverlays);
@@ -180,6 +190,8 @@ export function ChartCanvas() {
   const tradeSetupPrimitiveRef = useRef<TradeSetupPrimitive | null>(null);
   const volumeProfilePrimitiveRef = useRef<VolumeProfilePrimitive | null>(null);
   const orderFlowPrimitiveRef = useRef<OrderFlowPrimitive | null>(null);
+  const trendlinesPrimitiveRef = useRef<TrendlinesPrimitive | null>(null);
+  const pinnedItemsPrimitiveRef = useRef<PinnedItemsPrimitive | null>(null);
   const workerClientRef = useRef<AnalysisWorkerClient | null>(null);
 
   const candlesRef = useRef<Candle[]>([]);
@@ -462,6 +474,8 @@ export function ChartCanvas() {
     const tradeSetupPrimitive = new TradeSetupPrimitive();
     const volumeProfilePrimitive = new VolumeProfilePrimitive();
     const orderFlowPrimitive = new OrderFlowPrimitive();
+    const trendlinesPrimitive = new TrendlinesPrimitive();
+    const pinnedItemsPrimitive = new PinnedItemsPrimitive();
     candleSeries.attachPrimitive(volumeProfilePrimitive);
     candleSeries.attachPrimitive(sessionsPrimitive);
     candleSeries.attachPrimitive(pdPrimitive);
@@ -474,6 +488,8 @@ export function ChartCanvas() {
     candleSeries.attachPrimitive(inducementPrimitive);
     candleSeries.attachPrimitive(bosChochPrimitive);
     candleSeries.attachPrimitive(orderFlowPrimitive);
+    candleSeries.attachPrimitive(trendlinesPrimitive);
+    candleSeries.attachPrimitive(pinnedItemsPrimitive);
     candleSeries.attachPrimitive(tradeSetupPrimitive);
     const markersPlugin = createSeriesMarkers(candleSeries, []);
 
@@ -493,6 +509,8 @@ export function ChartCanvas() {
     tradeSetupPrimitiveRef.current = tradeSetupPrimitive;
     volumeProfilePrimitiveRef.current = volumeProfilePrimitive;
     orderFlowPrimitiveRef.current = orderFlowPrimitive;
+    trendlinesPrimitiveRef.current = trendlinesPrimitive;
+    pinnedItemsPrimitiveRef.current = pinnedItemsPrimitive;
     markersPluginRef.current = markersPlugin;
 
     const resizeObserver = new ResizeObserver((entries) => {
@@ -687,6 +705,8 @@ export function ChartCanvas() {
       candleSeries.detachPrimitive(inducementPrimitive);
       candleSeries.detachPrimitive(bosChochPrimitive);
       candleSeries.detachPrimitive(orderFlowPrimitive);
+      candleSeries.detachPrimitive(trendlinesPrimitive);
+      candleSeries.detachPrimitive(pinnedItemsPrimitive);
       candleSeries.detachPrimitive(tradeSetupPrimitive);
       chart.remove();
       chartRef.current = null;
@@ -705,6 +725,8 @@ export function ChartCanvas() {
       tradeSetupPrimitiveRef.current = null;
       volumeProfilePrimitiveRef.current = null;
       orderFlowPrimitiveRef.current = null;
+      trendlinesPrimitiveRef.current = null;
+      pinnedItemsPrimitiveRef.current = null;
       markersPluginRef.current = null;
     };
   }, [applyAllCandlesToChart, triggerAnalysis, triggerHtfAnalysis]);
@@ -1098,7 +1120,48 @@ export function ChartCanvas() {
       showShocks: layers.orderFlow.showShocks,
       showEstLiq: layers.orderFlow.showEstLiq,
     });
-  }, [analysisResult, htfOverlays, layers, timeframe]);
+
+    const lastClosedTime =
+      analysisResult?.lastClosedTime ?? lastCandle?.time ?? 0;
+    const visibleTrendlines =
+      layers.trendlines.enabled && analysisResult
+        ? selectTopTrendlines(
+            analysisResult.trendlines,
+            lastClosedTime,
+            currentPrice,
+            layers.trendlines.maxLines,
+            layers.trendlines.showBroken
+          )
+        : [];
+    trendlinesPrimitiveRef.current?.setTrendlines({
+      lines: visibleTrendlines,
+      supportColor: layers.trendlines.supportColor,
+      resistanceColor: layers.trendlines.resistanceColor,
+    });
+
+    const closedCandles = getClosedCandles();
+    const evaluatedPins = evaluatePinnedItems(
+      pinnedItems,
+      timeframe,
+      closedCandles,
+      analysisResult ? analysisResult.atr : []
+    );
+    pinnedItemsPrimitiveRef.current?.setPinnedItems(evaluatedPins, showPinned);
+    setEvaluatedPinnedItems(evaluatedPins);
+  }, [
+    analysisResult,
+    htfOverlays,
+    layers,
+    timeframe,
+    pinnedItems,
+    showPinned,
+    getClosedCandles,
+    setEvaluatedPinnedItems,
+  ]);
+
+  useEffect(() => {
+    void loadPins(symbol);
+  }, [symbol, loadPins]);
 
   useEffect(() => {
     generationRef.current += 1;
@@ -1179,6 +1242,12 @@ export function ChartCanvas() {
       showShocks: layers.orderFlow.showShocks,
       showEstLiq: layers.orderFlow.showEstLiq,
     });
+    trendlinesPrimitiveRef.current?.setTrendlines({
+      lines: [],
+      supportColor: layers.trendlines.supportColor,
+      resistanceColor: layers.trendlines.resistanceColor,
+    });
+    pinnedItemsPrimitiveRef.current?.setPinnedItems([], showPinned);
     setAnalysisResult(null);
     setHtfOverlays([]);
     setReadout(null);

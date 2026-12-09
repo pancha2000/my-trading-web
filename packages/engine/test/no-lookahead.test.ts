@@ -515,6 +515,42 @@ describe("no look-ahead property", () => {
         status: l.status,
       }));
       expect(actualLiq).toEqual(expectedLiq);
+
+      // Trendlines invariance (immutable anchor + causal touchCount, broken status, retestedAt as of cutoff)
+      const expectedTrendlines = full.trendlines
+        .filter((t) => t.formedAt <= cutoff)
+        .map((t) => {
+          const isBroken = t.brokenAt !== undefined && t.brokenAt <= cutoff;
+          const retested =
+            isBroken && t.retestedAt !== undefined && t.retestedAt <= cutoff;
+          return {
+            id: t.id,
+            side: t.side,
+            startTime: t.startTime,
+            startPrice: t.startPrice,
+            anchorTime: t.anchorTime,
+            anchorPrice: t.anchorPrice,
+            formedAt: t.formedAt,
+            touchTimes: t.touchTimes.filter((tt) => tt <= cutoff),
+            status: isBroken ? ("broken" as const) : ("active" as const),
+            ...(isBroken ? { brokenAt: t.brokenAt } : {}),
+            ...(retested ? { retestedAt: t.retestedAt } : {}),
+          };
+        });
+      const actualTrendlines = prefix.trendlines.map((t) => ({
+        id: t.id,
+        side: t.side,
+        startTime: t.startTime,
+        startPrice: t.startPrice,
+        anchorTime: t.anchorTime,
+        anchorPrice: t.anchorPrice,
+        formedAt: t.formedAt,
+        touchTimes: t.touchTimes,
+        status: t.status,
+        ...(t.brokenAt !== undefined ? { brokenAt: t.brokenAt } : {}),
+        ...(t.retestedAt !== undefined ? { retestedAt: t.retestedAt } : {}),
+      }));
+      expect(actualTrendlines).toEqual(expectedTrendlines);
     }
   });
 

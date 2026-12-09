@@ -204,6 +204,7 @@ function buildMinimalHtfAnalysis(
     orderFlow: { deltas: [], absorptions: [], shocks: [] },
     volumeProfile: null,
     estimatedLiquidations: [],
+    trendlines: [],
     lastClosedTime: lastCandle ? lastCandle.time : null,
   };
 }

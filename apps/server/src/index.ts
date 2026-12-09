@@ -32,6 +32,9 @@ import {
   parsePremiumIndex,
 } from "./binance.js";
 import { TtlCache } from "./cache.js";
+import { createOwnerAuth } from "./auth.js";
+import { createAppDatabase } from "./db.js";
+import { PinValidationError, createPinsStore } from "./pins.js";
 import type { DerivativesSnapshot, SymbolInfo } from "./types.js";
 
 export type FetchLike = (url: string) => Promise<{
@@ -45,6 +48,9 @@ export interface ServerOptions {
   readonly now?: () => number;
   readonly allowedOrigins?: readonly string[];
   readonly disableRateLimit?: boolean;
+  readonly dbPath?: string;
+  readonly ownerPassword?: string;
+  readonly authSecret?: string;
 }
 
 interface SymbolsPayload {
@@ -94,6 +100,14 @@ export function createApp(options: ServerOptions = {}) {
   const inFlightDerivatives = new Map<string, Promise<DerivativesSnapshot>>();
   let timeOffset: TimeOffsetState | null = null;
 
+  const db = createAppDatabase(options.dbPath);
+  const pinsStore = createPinsStore(db);
+  const ownerAuth = createOwnerAuth({
+    ownerPassword: options.ownerPassword,
+    authSecret: options.authSecret,
+    now,
+  });
+
   const app = express();
   app.set("trust proxy", 1);
   app.disable("x-powered-by");
@@ -113,8 +127,15 @@ export function createApp(options: ServerOptions = {}) {
     }
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    res.setHeader(
+      "Access-Control-Allow-Methods",
+      "GET, POST, DELETE, OPTIONS"
+    );
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type, Authorization"
+    );
+    res.setHeader("Access-Control-Allow-Credentials", "true");
     if (req.method === "OPTIONS") {
       res.status(204).end();
       return;
@@ -812,6 +833,109 @@ export function createApp(options: ServerOptions = {}) {
             : "Failed to load derivatives data",
       });
     }
+  });
+
+  app.get("/api/auth/status", (req, res) => {
+    res.json(ownerAuth.getStatus(req));
+  });
+
+  const loginLimiter = options.disableRateLimit
+    ? (_req: Request, _res: Response, next: NextFunction) => {
+        next();
+      }
+    : rateLimit({
+        windowMs: 15 * 60_000,
+        limit: 10,
+        standardHeaders: "draft-7",
+        legacyHeaders: false,
+      });
+
+  app.post("/api/auth/login", loginLimiter, (req, res) => {
+    const body = (typeof req.body === "object" && req.body !== null
+      ? req.body
+      : {}) as Record<string, unknown>;
+    const password =
+      typeof body["password"] === "string" ? body["password"] : "";
+
+    if (!ownerAuth.verifyPassword(password)) {
+      res.status(401).json({ error: "Invalid owner password" });
+      return;
+    }
+    if (ownerAuth.authRequired) {
+      const token = ownerAuth.issueToken();
+      ownerAuth.setSessionCookie(req, res, token);
+    }
+    res.json({ authenticated: true });
+  });
+
+  app.post("/api/auth/logout", (req, res) => {
+    ownerAuth.clearSessionCookie(req, res);
+    res.json({ authenticated: !ownerAuth.authRequired });
+  });
+
+  app.get("/api/pins", (req, res) => {
+    const rawSymbol =
+      typeof req.query["symbol"] === "string"
+        ? req.query["symbol"].trim().toUpperCase()
+        : "";
+    if (!SYMBOL_RE.test(rawSymbol)) {
+      res.status(400).json({ error: "Invalid symbol" });
+      return;
+    }
+    res.json({ pins: pinsStore.listPins(rawSymbol) });
+  });
+
+  app.post("/api/pins", ownerAuth.requireOwnerAuth, (req, res) => {
+    try {
+      const pin = pinsStore.upsertPin(req.body, now());
+      res.status(201).json({ pin });
+    } catch (err) {
+      if (err instanceof PinValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: "Failed to save pin" });
+    }
+  });
+
+  app.delete("/api/pins/:id", ownerAuth.requireOwnerAuth, (req, res) => {
+    const rawId = req.params["id"];
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id) {
+      res.status(400).json({ error: "Missing pin id" });
+      return;
+    }
+    const deleted = pinsStore.deletePin(id);
+    if (!deleted) {
+      res.status(404).json({ error: "Pin not found" });
+      return;
+    }
+    res.json({ deleted: true });
+  });
+
+  app.delete("/api/pins", ownerAuth.requireOwnerAuth, (req, res) => {
+    const rawSymbol =
+      typeof req.query["symbol"] === "string"
+        ? req.query["symbol"].trim().toUpperCase()
+        : "";
+    if (!SYMBOL_RE.test(rawSymbol)) {
+      res.status(400).json({ error: "Invalid symbol" });
+      return;
+    }
+    const body = (typeof req.body === "object" && req.body !== null
+      ? req.body
+      : {}) as Record<string, unknown>;
+    let ids: string[] | undefined;
+    if (Array.isArray(body["ids"])) {
+      ids = body["ids"].filter((v): v is string => typeof v === "string" && v.length > 0);
+    } else if (typeof req.query["ids"] === "string" && req.query["ids"].length > 0) {
+      ids = req.query["ids"]
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+    }
+    const deletedCount = pinsStore.deletePins(rawSymbol, ids);
+    res.json({ deletedCount });
   });
 
   return app;

@@ -1,3 +1,5 @@
+import type { Timeframe } from "./index.js";
+
 /**
  * Pure closed-candle OHLCV representation stored with UTC seconds timestamps.
  */
@@ -239,6 +241,7 @@ export interface EngineConfig {
   readonly shockAtrMultiple: number;
   readonly shockVolMultiple: number;
   readonly shockCooldownBars: number;
+  readonly trendlineMaxLines: number;
 }
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
@@ -278,6 +281,7 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   shockAtrMultiple: 3.5,
   shockVolMultiple: 3.0,
   shockCooldownBars: 4,
+  trendlineMaxLines: 3,
 };
 
 export type StructureBreakType = "BOS" | "CHoCH";
@@ -588,6 +592,84 @@ export interface EstimatedLiqCluster {
   readonly estimated: true;
 }
 
+export type TrendlineSide = "support" | "resistance";
+export type TrendlineStatus = "active" | "broken";
+
+export interface Trendline {
+  readonly id: string;
+  readonly side: TrendlineSide;
+  readonly startTime: number;
+  readonly startPrice: number;
+  readonly startIndex: number;
+  readonly anchorTime: number;
+  readonly anchorPrice: number;
+  readonly anchorIndex: number;
+  readonly slopePerSec: number;
+  readonly slopePerBar: number;
+  readonly touchCount: number;
+  readonly touchTimes: readonly number[];
+  readonly formedAt: number;
+  readonly formIndex: number;
+  readonly status: TrendlineStatus;
+  readonly brokenAt?: number;
+  readonly brokenIndex?: number;
+  readonly brokenPrice?: number;
+  readonly retestedAt?: number;
+}
+
+export type PinnedItemKind = "sr" | "trendline" | "ob" | "fvg" | "vp";
+export type PinnedDirection = "bullish" | "bearish" | "neutral";
+
+export interface PinnedBandPayload {
+  readonly shape: "band";
+  readonly low: number;
+  readonly high: number;
+  readonly mid: number;
+  readonly startTime: number;
+  readonly formedAt: number;
+}
+
+export interface PinnedTrendlinePayload {
+  readonly shape: "trendline";
+  readonly side: TrendlineSide;
+  readonly startTime: number;
+  readonly startPrice: number;
+  readonly anchorTime: number;
+  readonly anchorPrice: number;
+  readonly slopePerSec: number;
+  readonly formedAt: number;
+}
+
+export interface PinnedLinePayload {
+  readonly shape: "line";
+  readonly price: number;
+  readonly startTime: number;
+  readonly formedAt: number;
+}
+
+export type PinnedItemPayload =
+  | PinnedBandPayload
+  | PinnedTrendlinePayload
+  | PinnedLinePayload;
+
+export interface PinnedItem {
+  readonly id: string;
+  readonly symbol: string;
+  readonly sourceTf: Timeframe;
+  readonly kind: PinnedItemKind;
+  readonly label: string;
+  readonly direction: PinnedDirection;
+  readonly payload: PinnedItemPayload;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface EvaluatedPinnedItem extends PinnedItem {
+  readonly broken: boolean;
+  readonly brokenAt?: number;
+  readonly tested: boolean;
+}
+
 export interface AnalysisResult {
   readonly atr: readonly number[];
   readonly swings: {
@@ -629,5 +711,6 @@ export interface AnalysisResult {
   readonly orderFlow: OrderFlowResult;
   readonly volumeProfile: VolumeProfileResult | null;
   readonly estimatedLiquidations: readonly EstimatedLiqCluster[];
+  readonly trendlines: readonly Trendline[];
   readonly lastClosedTime: number | null;
 }

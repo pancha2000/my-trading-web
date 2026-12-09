@@ -19,6 +19,7 @@ export function App() {
   const setSymbolsLoading = useChartStore((s) => s.setSymbolsLoading);
   const setSymbolsError = useChartStore((s) => s.setSymbolsError);
   const setServerTimeOffsetMs = useChartStore((s) => s.setServerTimeOffsetMs);
+  const loadAuthStatus = useChartStore((s) => s.loadAuthStatus);
 
   useEffect(() => {
     const onPopState = () => {
@@ -77,6 +78,7 @@ export function App() {
 
     void loadSymbols();
     void syncServerTime();
+    void loadAuthStatus();
 
     const symbolTimer = window.setInterval(() => {
       void loadSymbols();
@@ -91,7 +93,13 @@ export function App() {
       window.clearInterval(symbolTimer);
       window.clearInterval(timeTimer);
     };
-  }, [setSymbols, setSymbolsLoading, setSymbolsError, setServerTimeOffsetMs]);
+  }, [
+    setSymbols,
+    setSymbolsLoading,
+    setSymbolsError,
+    setServerTimeOffsetMs,
+    loadAuthStatus,
+  ]);
 
   if (pathname === "/dev/replay") {
     return (

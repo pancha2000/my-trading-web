@@ -3,6 +3,10 @@ import type {
   BacktestSuiteResult,
   Candle,
   MatrixComparisonRow,
+  PinnedDirection,
+  PinnedItem,
+  PinnedItemKind,
+  PinnedItemPayload,
   Timeframe,
   TradeEntryMode,
 } from "@trading-app/engine";
@@ -147,4 +151,127 @@ export async function fetchDerivatives(
     throw new Error(`Failed to fetch derivatives (${String(resp.status)})`);
   }
   return (await resp.json()) as DerivativesSnapshot;
+}
+
+export interface AuthStatusResponse {
+  readonly authRequired: boolean;
+  readonly authenticated: boolean;
+}
+
+export async function fetchAuthStatus(
+  signal?: AbortSignal
+): Promise<AuthStatusResponse> {
+  const resp = await fetch("/api/auth/status", {
+    credentials: "include",
+    signal,
+  });
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch auth status (${String(resp.status)})`);
+  }
+  return (await resp.json()) as AuthStatusResponse;
+}
+
+export async function loginOwner(password: string): Promise<boolean> {
+  const resp = await fetch("/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ password }),
+  });
+  if (!resp.ok) {
+    return false;
+  }
+  const data = (await resp.json()) as { authenticated?: boolean };
+  return data.authenticated === true;
+}
+
+export async function logoutOwner(): Promise<AuthStatusResponse> {
+  const resp = await fetch("/api/auth/logout", {
+    method: "POST",
+    credentials: "include",
+  });
+  if (!resp.ok) {
+    throw new Error(`Logout failed (${String(resp.status)})`);
+  }
+  const data = (await resp.json()) as { authenticated?: boolean };
+  return {
+    authRequired: data.authenticated === false,
+    authenticated: data.authenticated === true,
+  };
+}
+
+export interface PinUpsertInput {
+  readonly id: string;
+  readonly symbol: string;
+  readonly sourceTf: Timeframe;
+  readonly kind: PinnedItemKind;
+  readonly label: string;
+  readonly direction: PinnedDirection;
+  readonly payload: PinnedItemPayload;
+}
+
+export async function fetchPins(
+  symbol: string,
+  signal?: AbortSignal
+): Promise<PinnedItem[]> {
+  const params = new URLSearchParams({ symbol });
+  const resp = await fetch(`/api/pins?${params.toString()}`, {
+    credentials: "include",
+    signal,
+  });
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch pins (${String(resp.status)})`);
+  }
+  const data = (await resp.json()) as { pins?: PinnedItem[] };
+  return Array.isArray(data.pins) ? data.pins : [];
+}
+
+export async function upsertPin(input: PinUpsertInput): Promise<PinnedItem> {
+  const resp = await fetch("/api/pins", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(input),
+  });
+  const data = (await resp.json()) as { pin?: PinnedItem; error?: string };
+  if (!resp.ok || !data.pin) {
+    throw new Error(data.error ?? `Failed to save pin (${String(resp.status)})`);
+  }
+  return data.pin;
+}
+
+export async function deletePinById(id: string): Promise<void> {
+  const resp = await fetch(`/api/pins/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!resp.ok && resp.status !== 404) {
+    const data = (await resp.json().catch(() => ({}))) as { error?: string };
+    throw new Error(
+      data.error ?? `Failed to delete pin (${String(resp.status)})`
+    );
+  }
+}
+
+export async function deletePinsBySymbol(
+  symbol: string,
+  ids?: readonly string[]
+): Promise<number> {
+  const params = new URLSearchParams({ symbol });
+  const resp = await fetch(`/api/pins?${params.toString()}`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(ids ? { ids } : {}),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    deletedCount?: number;
+    error?: string;
+  };
+  if (!resp.ok) {
+    throw new Error(
+      data.error ?? `Failed to clear pins (${String(resp.status)})`
+    );
+  }
+  return data.deletedCount ?? 0;
 }

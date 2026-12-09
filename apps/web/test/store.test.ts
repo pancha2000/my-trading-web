@@ -181,6 +181,13 @@ describe("useChartStore persistence and presets", () => {
         showShocks: true,
         showEstLiq: true,
       },
+      trendlines: {
+        enabled: true,
+        supportColor: "#123456",
+        resistanceColor: "#654321",
+        maxLines: 5,
+        showBroken: true,
+      },
     };
 
     savePersistedSettings(
@@ -223,6 +230,9 @@ describe("useChartStore persistence and presets", () => {
     expect(DEFAULT_LAYER_SETTINGS.tradeSetup.showHistory).toBe(false);
     expect(DEFAULT_LAYER_SETTINGS.volumeProfile.enabled).toBe(false);
     expect(DEFAULT_LAYER_SETTINGS.orderFlow.enabled).toBe(false);
+    expect(DEFAULT_LAYER_SETTINGS.trendlines.enabled).toBe(false);
+    expect(DEFAULT_LAYER_SETTINGS.trendlines.maxLines).toBe(3);
+    expect(DEFAULT_LAYER_SETTINGS.trendlines.showBroken).toBe(false);
 
     const clean = applyLayerPreset(base, "clean");
     expect(detectLayerPreset(clean)).toBe("clean");
@@ -269,6 +279,7 @@ describe("useChartStore persistence and presets", () => {
         full.tradeSetup,
         full.volumeProfile,
         full.orderFlow,
+        full.trendlines,
       ].every((layer) => layer.enabled)
     ).toBe(true);
     expect(full.liquidity.showPdhPdl).toBe(false);
