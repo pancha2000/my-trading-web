@@ -51,6 +51,7 @@ export interface BacktestParams {
   readonly slAtrBuffer: number;
   readonly maxRiskAtr?: number;
   readonly minRiskPct?: number;
+  readonly minScore?: number;
   readonly requireRejectionBody?: boolean;
   readonly requireHtf: boolean;
   readonly requireKillZone: boolean;
@@ -512,6 +513,7 @@ export function evaluateBacktestParams(
     setupSlAtrBuffer: params.slAtrBuffer,
     setupMaxRiskAtr: params.maxRiskAtr,
     setupMinRiskPct: params.minRiskPct,
+    setupMinScore: params.minScore,
     setupRequireRejectionBody: params.requireRejectionBody,
     setupRequireKillZone: params.requireKillZone,
     setupDcaEnabled: params.dcaEnabled,
@@ -568,6 +570,7 @@ export function runBacktest(
     slAtrBuffer: params.slAtrBuffer ?? baseConfig.setupSlAtrBuffer,
     maxRiskAtr: params.maxRiskAtr ?? baseConfig.setupMaxRiskAtr,
     minRiskPct: params.minRiskPct ?? baseConfig.setupMinRiskPct,
+    minScore: params.minScore ?? baseConfig.setupMinScore,
     requireRejectionBody:
       params.requireRejectionBody ?? baseConfig.setupRequireRejectionBody,
     requireHtf: params.requireHtf ?? effectiveHtfMode === "required",
@@ -630,6 +633,8 @@ function buildSweepGrid(options: BacktestSuiteOptions): BacktestParams[] {
     options.baselineParams?.maxRiskAtr ?? DEFAULT_ENGINE_CONFIG.setupMaxRiskAtr;
   const minRiskPct =
     options.baselineParams?.minRiskPct ?? DEFAULT_ENGINE_CONFIG.setupMinRiskPct;
+  const minScore =
+    options.baselineParams?.minScore ?? DEFAULT_ENGINE_CONFIG.setupMinScore;
   const requireRejectionBody =
     options.baselineParams?.requireRejectionBody ??
     DEFAULT_ENGINE_CONFIG.setupRequireRejectionBody;
@@ -664,6 +669,7 @@ function buildSweepGrid(options: BacktestSuiteOptions): BacktestParams[] {
                 slAtrBuffer,
                 maxRiskAtr,
                 minRiskPct,
+                minScore,
                 requireRejectionBody,
                 requireHtf,
                 requireKillZone,
@@ -737,6 +743,7 @@ export function runBacktestSuite(
       options.baselineParams?.maxRiskAtr ?? baseConfig.setupMaxRiskAtr,
     minRiskPct:
       options.baselineParams?.minRiskPct ?? baseConfig.setupMinRiskPct,
+    minScore: options.baselineParams?.minScore ?? baseConfig.setupMinScore,
     requireRejectionBody:
       options.baselineParams?.requireRejectionBody ??
       baseConfig.setupRequireRejectionBody,
@@ -1031,6 +1038,105 @@ export const PHASE_93_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
       minRiskPct: 0.004,
       requireRejectionBody: false,
       requireHtf: false,
+      requireKillZone: false,
+      dcaEnabled: false,
+      shockGuard: true,
+      useHybridConfluence: true,
+      twoZoneSplit: true,
+      feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
+      slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+    },
+  },
+];
+
+export const PHASE_93B_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
+  {
+    label: "9.3b HTF+TwoZone (Score ≥ 0, 0.1 ATR)",
+    params: {
+      strictMode: true,
+      exitMode: "singleTp",
+      triggerLookbackBars: 15,
+      htfMode: "required",
+      minRr: 2,
+      entryMode: "midpoint",
+      slAtrBuffer: 0.1,
+      maxRiskAtr: 3.0,
+      minRiskPct: 0.004,
+      minScore: 0,
+      requireRejectionBody: false,
+      requireHtf: true,
+      requireKillZone: false,
+      dcaEnabled: false,
+      shockGuard: true,
+      useHybridConfluence: true,
+      twoZoneSplit: true,
+      feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
+      slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+    },
+  },
+  {
+    label: "9.3b Quality (Score ≥ 60, 0.25 ATR)",
+    params: {
+      strictMode: true,
+      exitMode: "singleTp",
+      triggerLookbackBars: 15,
+      htfMode: "required",
+      minRr: 2,
+      entryMode: "midpoint",
+      slAtrBuffer: 0.25,
+      maxRiskAtr: 3.0,
+      minRiskPct: 0.004,
+      minScore: 60,
+      requireRejectionBody: true,
+      requireHtf: true,
+      requireKillZone: false,
+      dcaEnabled: false,
+      shockGuard: true,
+      useHybridConfluence: true,
+      twoZoneSplit: true,
+      feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
+      slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+    },
+  },
+  {
+    label: "9.3b Strict (Score ≥ 70, 0.25 ATR)",
+    params: {
+      strictMode: true,
+      exitMode: "singleTp",
+      triggerLookbackBars: 15,
+      htfMode: "required",
+      minRr: 2,
+      entryMode: "midpoint",
+      slAtrBuffer: 0.25,
+      maxRiskAtr: 3.0,
+      minRiskPct: 0.004,
+      minScore: 70,
+      requireRejectionBody: true,
+      requireHtf: true,
+      requireKillZone: false,
+      dcaEnabled: false,
+      shockGuard: true,
+      useHybridConfluence: true,
+      twoZoneSplit: true,
+      feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
+      slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+    },
+  },
+  {
+    label: "9.3b Swing 1.5R (Score ≥ 60, 0.25 ATR)",
+    params: {
+      strictMode: true,
+      exitMode: "singleTp",
+      triggerLookbackBars: 15,
+      htfMode: "required",
+      minRr: 1.5,
+      entryMode: "midpoint",
+      slAtrBuffer: 0.25,
+      maxRiskAtr: 3.0,
+      minRiskPct: 0.004,
+      minScore: 60,
+      requireRejectionBody: true,
+      requireHtf: true,
       requireKillZone: false,
       dcaEnabled: false,
       shockGuard: true,

@@ -1566,6 +1566,7 @@ describe("trade setups Phase 8b fixes & diagnostics", () => {
       failedKillZone: 0,
       failedHtf: 0,
       blockedByShock: 0,
+      lowScore: 0,
       alreadyInTrade: 0,
       expiredOnOpen: 0,
       filled: 0,
@@ -2501,5 +2502,292 @@ describe("trade setups Phase 8c concurrent limit & causal HTF gate", () => {
     expect(aligned[0]?.score).toBeGreaterThanOrEqual(75);
     expect(aligned[0]?.riskTier).toBe("full");
     expect(aligned[0]?.riskMultiplier).toBe(1);
+  });
+
+  it("filters low-score setups via setupMinScore without occupying the concurrent trade slot", () => {
+    // Bar 2: FVG-only setup in discount (no sweep, not in OTE, no KZ): base score = 15 (+20 HTF = 35 < 60) -> rejected by minScore=60
+    // Bar 3: Valid OB setup with sweep + Discount + OTE + HTF -> score = 75 >= 60 -> NOT blocked by bar 2, arms & fills on bar 4!
+    const candles = [
+      bar(0, 120, 122, 118, 120),
+      bar(1, 118, 120, 115, 118),
+      bar(2, 117.5, 121, 117, 120.5), // touches FVG [117, 121] above OTE (oteHigh=116.6)
+      bar(3, 108, 111, 104, 110), // sweep happened on bar 3 -> touches OB [104, 110] in OTE [104.7, 116.6]
+      bar(4, 110, 140, 109, 138), // fills at 110 & hits TP1 135
+    ];
+
+    const inputs: TradeSetupEngineInputs = {
+      ...buildBaseInputs(candles),
+      majorBreaks: [
+        {
+          id: "brk:minsc",
+          type: "BOS",
+          direction: "bullish",
+          level: 130,
+          pivotTime: at(candles, 0).time,
+          breakTime: at(candles, 0).time,
+          scope: "major",
+          trendBefore: "none",
+          trendAfter: "bullish",
+          formedAt: at(candles, 0).time,
+          status: "active",
+        },
+      ],
+      internalBreaks: [
+        {
+          id: "ichoch:minsc",
+          type: "CHoCH",
+          direction: "bullish",
+          level: 120,
+          pivotTime: at(candles, 0).time,
+          breakTime: at(candles, 1).time,
+          scope: "internal",
+          trendBefore: "bearish",
+          trendAfter: "bullish",
+          formedAt: at(candles, 1).time,
+          status: "active",
+        },
+      ],
+      liquiditySweeps: [
+        {
+          id: "swp:minsc:ob",
+          levelId: "lvl:minsc",
+          kind: "EQL",
+          side: "low",
+          level: 105,
+          sweepPrice: 104,
+          levelStartTime: at(candles, 0).time,
+          levelFormedAt: at(candles, 0).time,
+          time: at(candles, 3).time,
+          formedAt: at(candles, 3).time,
+        },
+      ],
+      fvgs: [
+        {
+          id: "fvg:minsc",
+          direction: "bullish",
+          initialLow: 117,
+          initialHigh: 121,
+          low: 117,
+          high: 121,
+          formedAt: at(candles, 0).time,
+          formIndex: 0,
+          startTime: at(candles, 0).time,
+          status: "open",
+        },
+      ],
+      orderBlocks: [
+        {
+          id: "ob:minsc",
+          direction: "bullish",
+          scope: "major",
+          originTime: at(candles, 0).time,
+          obTime: at(candles, 0).time,
+          startTime: at(candles, 0).time,
+          bodyLow: 105,
+          bodyHigh: 110,
+          wickLow: 104,
+          wickHigh: 111,
+          low: 104,
+          high: 110,
+          quality: "valid",
+          status: "active",
+          testCount: 0,
+          formedAt: at(candles, 0).time,
+          formIndex: 0,
+        },
+      ],
+      internalSwings: [
+        {
+          id: "sw:minsc:tp",
+          scope: "internal",
+          type: "high",
+          price: 135,
+          pivotTime: at(candles, 0).time,
+          pivotIndex: 0,
+          formedAt: at(candles, 1).time,
+          confirmIndex: 1,
+          status: "active",
+        },
+      ],
+    };
+
+    const htfAnalysis: AnalysisResult = {
+      ...analyze([], DEFAULT_ENGINE_CONFIG),
+      structureBreaks: {
+        internal: [],
+        major: [
+          {
+            id: "htf:minsc",
+            type: "BOS",
+            direction: "bullish",
+            level: 120,
+            pivotTime: at(candles, 0).time - 7200,
+            breakTime: at(candles, 0).time - 3600,
+            scope: "major",
+            trendBefore: "none",
+            trendAfter: "bullish",
+            formedAt: at(candles, 0).time - 3600,
+            status: "active",
+          },
+        ],
+      },
+    };
+
+    const diag = detectTradeSetupsWithDiagnostics(inputs, {
+      setupStrictMode: true,
+      setupExitMode: "singleTp",
+      setupUseHybridConfluence: false,
+      setupMinRr: 2,
+      setupMaxRiskAtr: 3,
+      setupMaxConcurrentTrades: 1,
+      setupMinScore: 60,
+      htfContext: {
+        overlays: [{ htf: "1h", rawAnalysis: htfAnalysis }],
+        enabled: true,
+        mode: "required",
+      },
+    });
+
+    expect(diag.funnel.lowScore).toBe(1);
+    expect(diag.funnel.alreadyInTrade).toBe(0);
+    expect(diag.setups).toHaveLength(1);
+    expect(diag.setups[0]?.poiId).toBe("ob:minsc");
+    expect(diag.setups[0]?.score).toBeGreaterThanOrEqual(60);
+
+    // applyHtfAlignmentToTradeSetups also enforces minScore
+    const allBase = detectTradeSetups(inputs, {
+      setupStrictMode: true,
+      setupExitMode: "singleTp",
+      setupUseHybridConfluence: false,
+      setupMinRr: 2,
+      setupMaxRiskAtr: 3,
+      setupMaxConcurrentTrades: 5,
+    });
+    expect(allBase).toHaveLength(2);
+    const filteredAfterHtf = applyHtfAlignmentToTradeSetups(
+      allBase,
+      [{ htf: "1h", rawAnalysis: htfAnalysis }],
+      true,
+      "required",
+      60
+    );
+    expect(filteredAfterHtf).toHaveLength(1);
+    expect(filteredAfterHtf[0]?.poiId).toBe("ob:minsc");
+  });
+
+  it("uses VP magnets only as fallback TP1/TP2 without shortening an existing farther structural TP1", () => {
+    const candles = Array.from({ length: 12 }, (_, idx) => {
+      if (idx === 10) return bar(idx, 103, 108, 100, 106); // entry=106, SL=99, risk=7 -> 2R=120
+      if (idx === 11) return bar(idx, 106, 130, 105, 128);
+      if (idx <= 8) {
+        // Concentrate heavy volume at [119.5, 121.5] (~2.1R) while swing high sits farther at 128 (3.14R)
+        return {
+          time: 1_700_000_000 + idx * 900,
+          open: 120,
+          high: 121.5,
+          low: 119.5,
+          close: 120.5,
+          volume: 800,
+        };
+      }
+      return bar(idx, 102, 122, 100, 108);
+    });
+
+    const baseInputs: TradeSetupEngineInputs = {
+      ...buildBaseInputs(candles),
+      majorBreaks: [
+        {
+          id: "brk:vp",
+          type: "BOS",
+          direction: "bullish",
+          level: 135,
+          pivotTime: at(candles, 0).time,
+          breakTime: at(candles, 0).time,
+          scope: "major",
+          trendBefore: "none",
+          trendAfter: "bullish",
+          formedAt: at(candles, 0).time,
+          status: "active",
+        },
+      ],
+      liquiditySweeps: [
+        {
+          id: "swp:vp",
+          levelId: "lvl:vp",
+          kind: "EQL",
+          side: "low",
+          level: 102,
+          sweepPrice: 100,
+          levelStartTime: at(candles, 0).time,
+          levelFormedAt: at(candles, 0).time,
+          time: at(candles, 9).time,
+          formedAt: at(candles, 9).time,
+        },
+      ],
+      orderBlocks: [
+        {
+          id: "ob:vp",
+          direction: "bullish",
+          scope: "major",
+          originTime: at(candles, 0).time,
+          obTime: at(candles, 0).time,
+          startTime: at(candles, 0).time,
+          bodyLow: 101,
+          bodyHigh: 106,
+          wickLow: 100,
+          wickHigh: 107,
+          low: 100,
+          high: 107,
+          quality: "valid",
+          status: "active",
+          testCount: 0,
+          formedAt: at(candles, 0).time,
+          formIndex: 0,
+        },
+      ],
+      internalSwings: [
+        {
+          id: "sw:vp:tp1",
+          scope: "internal",
+          type: "high",
+          price: 128,
+          pivotTime: at(candles, 0).time,
+          pivotIndex: 0,
+          formedAt: at(candles, 1).time,
+          confirmIndex: 1,
+          status: "active",
+        },
+      ],
+    };
+
+    // Structural target 128 MUST win over closer VP POC (~120.5)
+    const withStructural = detectTradeSetups(baseInputs, {
+      setupStrictMode: true,
+      setupExitMode: "singleTp",
+      setupUseHybridConfluence: true,
+      setupMinRr: 2,
+      setupMaxRiskAtr: 3,
+      vpLookbackCandles: 50,
+      vpBins: 24,
+    });
+    expect(withStructural).toHaveLength(1);
+    expect(withStructural[0]?.tp1).toBe(128);
+
+    // Without any structural target, VP magnet serves cleanly as fallback TP1
+    const vpFallbackOnly = detectTradeSetups(
+      { ...baseInputs, internalSwings: [] },
+      {
+        setupStrictMode: true,
+        setupExitMode: "singleTp",
+        setupUseHybridConfluence: true,
+        setupMinRr: 2,
+        setupMaxRiskAtr: 3,
+        vpLookbackCandles: 50,
+        vpBins: 24,
+      }
+    );
+    expect(vpFallbackOnly).toHaveLength(1);
+    expect(vpFallbackOnly[0]?.tp1).toBeLessThan(125);
+    expect(vpFallbackOnly[0]?.tp1).toBeGreaterThanOrEqual(120);
   });
 });

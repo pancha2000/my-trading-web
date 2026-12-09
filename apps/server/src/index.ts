@@ -8,6 +8,7 @@ import {
   DEFAULT_MATRIX_VARIANTS,
   DEFAULT_SLIPPAGE_RATE_PER_SIDE,
   PHASE_93_MATRIX_VARIANTS,
+  PHASE_93B_MATRIX_VARIANTS,
   TIMEFRAME_SECONDS,
   evaluateWalkForwardComparisonMatrix,
   isTimeframe,
@@ -511,6 +512,9 @@ export function createApp(options: ServerOptions = {}) {
             ...(typeof rawBase["minRiskPct"] === "number"
               ? { minRiskPct: rawBase["minRiskPct"] }
               : {}),
+            ...(typeof rawBase["minScore"] === "number"
+              ? { minScore: rawBase["minScore"] }
+              : {}),
             ...(typeof rawBase["requireRejectionBody"] === "boolean"
               ? { requireRejectionBody: rawBase["requireRejectionBody"] }
               : {}),
@@ -595,9 +599,11 @@ export function createApp(options: ServerOptions = {}) {
         : 10_000;
     const candleLimit = Math.max(200, Math.min(25_000, rawLimit));
     const variants =
-      body["preset"] === "phase93"
-        ? PHASE_93_MATRIX_VARIANTS
-        : DEFAULT_MATRIX_VARIANTS;
+      body["preset"] === "phase93b"
+        ? PHASE_93B_MATRIX_VARIANTS
+        : body["preset"] === "phase93"
+          ? PHASE_93_MATRIX_VARIANTS
+          : DEFAULT_MATRIX_VARIANTS;
 
     try {
       const rows: MatrixComparisonRow[] = [];

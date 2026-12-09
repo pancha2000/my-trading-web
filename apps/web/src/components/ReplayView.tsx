@@ -599,7 +599,8 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
           analysis.tradeSetups,
           htfOverlays,
           layers.htf.enabled || layers.tradeSetup.enabled,
-          layers.tradeSetup.htfMode
+          layers.tradeSetup.htfMode,
+          layers.tradeSetup.minScore
         )
       : [];
     const visibleSetups =
@@ -682,7 +683,8 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       analysis.tradeSetups,
       htfOverlays,
       layers.htf.enabled || layers.tradeSetup.enabled,
-      layers.tradeSetup.htfMode
+      layers.tradeSetup.htfMode,
+      layers.tradeSetup.minScore
     );
     return [...aligned].reverse();
   }, [
@@ -691,6 +693,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     layers.htf.enabled,
     layers.tradeSetup.enabled,
     layers.tradeSetup.htfMode,
+    layers.tradeSetup.minScore,
   ]);
 
   const setupStats = useMemo(

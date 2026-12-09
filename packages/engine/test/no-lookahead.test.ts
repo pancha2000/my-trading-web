@@ -600,4 +600,52 @@ describe("no look-ahead property", () => {
       ).toEqual(expectedSetups);
     }
   });
+
+  it("satisfies no-look-ahead with setupMinScore = 60 and setupTwoZoneSplit = true", () => {
+    const candles = generateSyntheticSeries(220);
+    const config = {
+      ...DEFAULT_ENGINE_CONFIG,
+      setupStrictMode: true,
+      setupHtfMode: "score" as const,
+      setupMinRr: 1.5,
+      setupMinScore: 60,
+      setupShockGuard: true,
+      setupUseHybridConfluence: true,
+      setupTwoZoneSplit: true,
+    };
+    const full = analyze(candles, config);
+    for (const k of [40, 80, 120, 160, 200]) {
+      const cutoff = candles[k]?.time ?? 0;
+      const prefix = analyze(candles.slice(0, k + 1), config);
+      const expectedSetups = full.tradeSetups
+        .filter((s) => s.formedAt <= cutoff)
+        .map((s) => ({
+          id: s.id,
+          formedAt: s.formedAt,
+          score: s.score,
+          zone2Entry: s.zone2Entry,
+          status:
+            s.expiredAt !== undefined && s.expiredAt <= cutoff
+              ? "expired"
+              : s.stoppedAt !== undefined && s.stoppedAt <= cutoff
+                ? "stopped"
+                : s.tp2At !== undefined && s.tp2At <= cutoff
+                  ? "tp2"
+                  : s.tp1At !== undefined && s.tp1At <= cutoff
+                    ? "tp1"
+                    : s.filledAt !== undefined && s.filledAt <= cutoff
+                      ? "active"
+                      : "pending",
+        }));
+      expect(
+        prefix.tradeSetups.map((s) => ({
+          id: s.id,
+          formedAt: s.formedAt,
+          score: s.score,
+          zone2Entry: s.zone2Entry,
+          status: s.status,
+        }))
+      ).toEqual(expectedSetups);
+    }
+  });
 });

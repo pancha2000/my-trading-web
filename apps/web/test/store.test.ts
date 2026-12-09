@@ -158,6 +158,7 @@ describe("useChartStore persistence and presets", () => {
         minRiskPct: 0.006,
         requireRejectionBody: false,
         dcaEnabled: true,
+        minScore: 65,
         shockGuard: false,
         useHybridConfluence: false,
         twoZoneSplit: true,
@@ -215,6 +216,7 @@ describe("useChartStore persistence and presets", () => {
     expect(DEFAULT_LAYER_SETTINGS.sr.maxZones).toBe(4);
     expect(DEFAULT_LAYER_SETTINGS.htf.enabled).toBe(false);
     expect(DEFAULT_LAYER_SETTINGS.tradeSetup.enabled).toBe(false);
+    expect(DEFAULT_LAYER_SETTINGS.tradeSetup.minScore).toBe(0);
     expect(DEFAULT_LAYER_SETTINGS.tradeSetup.shockGuard).toBe(true);
     expect(DEFAULT_LAYER_SETTINGS.tradeSetup.useHybridConfluence).toBe(true);
     expect(DEFAULT_LAYER_SETTINGS.tradeSetup.twoZoneSplit).toBe(false);

@@ -57,6 +57,7 @@ export interface TradeSetupConfig {
   readonly setupSlAtrBuffer?: number;
   readonly setupMaxRiskAtr?: number;
   readonly setupMinRiskPct?: number;
+  readonly setupMinScore?: number;
   readonly setupRequireRejectionBody?: boolean;
   readonly setupRequireKillZone?: boolean;
   readonly setupDcaEnabled?: boolean;
@@ -640,6 +641,7 @@ export function detectTradeSetupsWithDiagnostics(
     failedKillZone: 0,
     failedHtf: 0,
     blockedByShock: 0,
+    lowScore: 0,
     alreadyInTrade: 0,
     expiredOnOpen: 0,
     filled: 0,
@@ -661,6 +663,10 @@ export function detectTradeSetupsWithDiagnostics(
   const slAtrBuffer = Math.max(0, config.setupSlAtrBuffer ?? 0.1);
   const maxRiskAtr = Math.max(0.5, config.setupMaxRiskAtr ?? 3.0);
   const minRiskPct = Math.max(0, config.setupMinRiskPct ?? 0.004);
+  const minScore = Math.max(
+    0,
+    config.setupMinScore ?? DEFAULT_ENGINE_CONFIG.setupMinScore
+  );
   const requireRejectionBody = config.setupRequireRejectionBody ?? false;
   const requireKillZone = config.setupRequireKillZone ?? false;
   const dcaEnabled = config.setupDcaEnabled ?? false;
@@ -1471,16 +1477,18 @@ export function detectTradeSetupsWithDiagnostics(
       }
     }
 
-    // Find unconsumed opposing targets (and untouched causal VP magnets) meeting exitMode R:R thresholds
+    // Find unconsumed opposing structural targets first; keep untouched causal VP magnets
+    // strictly as fallback TP1 (when no structural TP1 qualifies) or extended TP2 beyond TP1.
     const targetSide = tradeDir === "long" ? "high" : "low";
-    const candidatePrices: number[] = [];
+    const structuralPrices: number[] = [];
     for (const tgt of activeTargets) {
       if (tgt.side !== targetSide) continue;
       const dist = tradeDir === "long" ? tgt.price - entry : entry - tgt.price;
       if (dist >= risk) {
-        candidatePrices.push(tgt.price);
+        structuralPrices.push(tgt.price);
       }
     }
+    const vpMagnetPrices: number[] = [];
     if (useHybridConfluence && vp !== null) {
       const vpTargets =
         tradeDir === "long" ? [vp.poc, vp.vah] : [vp.poc, vp.val];
@@ -1489,44 +1497,49 @@ export function detectTradeSetupsWithDiagnostics(
           tradeDir === "long" ? p > candle.high : p < candle.low;
         const dist = tradeDir === "long" ? p - entry : entry - p;
         if (untouched && dist >= risk) {
-          candidatePrices.push(p);
+          vpMagnetPrices.push(p);
         }
       }
     }
-    if (candidatePrices.length === 0) {
+    if (structuralPrices.length === 0 && vpMagnetPrices.length === 0) {
       funnel.noTargetOrLowRr += 1;
       continue;
     }
 
-    candidatePrices.sort((a, b) => (tradeDir === "long" ? a - b : b - a));
+    structuralPrices.sort((a, b) => (tradeDir === "long" ? a - b : b - a));
+    vpMagnetPrices.sort((a, b) => (tradeDir === "long" ? a - b : b - a));
 
     let tp1: number | undefined;
     let tp2: number | null = null;
 
     if (exitMode === "singleTp") {
-      tp1 = candidatePrices.find((p) => Math.abs(p - entry) / risk >= minRr);
+      tp1 =
+        structuralPrices.find((p) => Math.abs(p - entry) / risk >= minRr) ??
+        vpMagnetPrices.find((p) => Math.abs(p - entry) / risk >= minRr);
       if (tp1 === undefined) {
         funnel.noTargetOrLowRr += 1;
         continue;
       }
     } else {
-      const tp1Idx = candidatePrices.findIndex(
+      const structTp1 = structuralPrices.find(
         (p) => Math.abs(p - entry) / risk >= 1.5
       );
-      if (tp1Idx < 0) {
-        funnel.noTargetOrLowRr += 1;
-        continue;
-      }
-      tp1 = candidatePrices[tp1Idx];
+      tp1 =
+        structTp1 ??
+        vpMagnetPrices.find((p) => Math.abs(p - entry) / risk >= 1.5);
       if (tp1 === undefined) {
         funnel.noTargetOrLowRr += 1;
         continue;
       }
       const firstRr = Math.abs(tp1 - entry) / risk;
+      const tp1Dist = Math.abs(tp1 - entry);
       const minTp2Rr = Math.max(minRr, firstRr + 0.75);
-      for (let tIdx = tp1Idx + 1; tIdx < candidatePrices.length; tIdx++) {
-        const p = candidatePrices[tIdx];
-        if (p !== undefined && Math.abs(p - entry) / risk >= minTp2Rr) {
+      const combinedTargets = [...structuralPrices, ...vpMagnetPrices].sort(
+        (a, b) => (tradeDir === "long" ? a - b : b - a)
+      );
+      for (const p of combinedTargets) {
+        const pDist = Math.abs(p - entry);
+        if (pDist > tp1Dist + 1e-9 && pDist / risk >= minTp2Rr) {
           tp2 = p;
           break;
         }
@@ -1591,6 +1604,14 @@ export function detectTradeSetupsWithDiagnostics(
       hasSrConfluence,
       hasAbsorption,
     });
+
+    const potentialMaxScore = htfContext
+      ? scored.score
+      : Math.min(100, scored.score + SCORE_HTF);
+    if (minScore > 0 && potentialMaxScore < minScore) {
+      funnel.lowScore += 1;
+      continue;
+    }
 
     let zone2Entry: number | undefined;
     if (twoZoneSplit) {
@@ -1740,9 +1761,11 @@ export function applyHtfAlignmentToTradeSetups(
   setups: readonly TradeSetup[],
   htfOverlays: readonly TradeSetupHtfInput[],
   htfEnabled: boolean,
-  htfModeOrRequire: TradeHtfMode | boolean = "score"
+  htfModeOrRequire: TradeHtfMode | boolean = "score",
+  minScore: number = 0
 ): TradeSetup[] {
   if (setups.length === 0) return [];
+  const safeMinScore = Math.max(0, minScore);
   const htfMode: TradeHtfMode =
     typeof htfModeOrRequire === "boolean"
       ? htfModeOrRequire
@@ -1760,8 +1783,11 @@ export function applyHtfAlignmentToTradeSetups(
     : [];
 
   if (activeOverlays.length === 0) {
-    return htfMode === "required" && htfEnabled && htfOverlays.length > 0
-      ? []
+    if (htfMode === "required" && htfEnabled && htfOverlays.length > 0) {
+      return [];
+    }
+    return safeMinScore > 0
+      ? setups.filter((s) => s.score >= safeMinScore)
       : [...setups];
   }
 
@@ -1778,6 +1804,7 @@ export function applyHtfAlignmentToTradeSetups(
     if (!htfEval.passed) continue;
 
     if (htfEval.htfAligned === setup.htfAligned) {
+      if (safeMinScore > 0 && setup.score < safeMinScore) continue;
       const tier = computeRiskTier(
         setup.htfAligned,
         setup.score,
@@ -1810,6 +1837,7 @@ export function applyHtfAlignmentToTradeSetups(
       hasSrConfluence: setup.hasSrConfluence,
       hasAbsorption: setup.hasAbsorption,
     });
+    if (safeMinScore > 0 && scored.score < safeMinScore) continue;
     const tier = computeRiskTier(
       htfEval.htfAligned,
       scored.score,

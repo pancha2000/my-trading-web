@@ -174,10 +174,14 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
   const [triggerLookbackBars, setTriggerLookbackBars] = useState(15);
   const [maxRiskAtr, setMaxRiskAtr] = useState(3.0);
   const [minRiskPct, setMinRiskPct] = useState(0.004);
+  const [minScore, setMinScore] = useState(0);
   const [requireRejectionBody, setRequireRejectionBody] = useState(false);
   const [shockGuard, setShockGuard] = useState(true);
   const [useHybridConfluence, setUseHybridConfluence] = useState(true);
   const [twoZoneSplit, setTwoZoneSplit] = useState(false);
+  const [matrixTfFilter, setMatrixTfFilter] = useState<
+    "all" | "4h" | "1h" | "15m"
+  >("all");
 
   const [loading, setLoading] = useState(false);
   const [matrixLoading, setMatrixLoading] = useState(false);
@@ -217,6 +221,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
           htfMode: requireHtfOptions.includes(true) ? "required" : "score",
           maxRiskAtr,
           minRiskPct,
+          minScore,
           requireRejectionBody,
           shockGuard,
           useHybridConfluence,
@@ -240,7 +245,9 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
     }
   };
 
-  const handleRunMatrix = async (preset: "default" | "phase93" = "default") => {
+  const handleRunMatrix = async (
+    preset: "default" | "phase93" | "phase93b" = "default"
+  ) => {
     setMatrixLoading(true);
     setErrorMsg(null);
     try {
@@ -278,9 +285,15 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
     };
   }, [result]);
 
+  const filteredMatrixRows = useMemo(() => {
+    if (!matrixResult) return [];
+    if (matrixTfFilter === "all") return matrixResult.rows;
+    return matrixResult.rows.filter((r) => r.timeframe === matrixTfFilter);
+  }, [matrixResult, matrixTfFilter]);
+
   const matrixAggregates = useMemo(
-    () => (matrixResult ? aggregateMatrixRows(matrixResult.rows) : []),
-    [matrixResult]
+    () => aggregateMatrixRows(filteredMatrixRows),
+    [filteredMatrixRows]
   );
 
   const symbolList = useMemo(() => {
@@ -511,6 +524,26 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
             >
               {matrixLoading ? "Running Matrix…" : "Run Phase 9.3 Matrix"}
             </button>
+
+            <button
+              type="button"
+              disabled={loading || matrixLoading}
+              onClick={() => {
+                void handleRunMatrix("phase93b");
+              }}
+              style={{
+                background: "#ab47bc",
+                color: "#ffffff",
+                border: "none",
+                borderRadius: "4px",
+                padding: "7px 14px",
+                fontWeight: 600,
+                cursor: matrixLoading ? "wait" : "pointer",
+              }}
+              title="Run Phase 9.3b Quality Matrix (HTF Required + Two-Zone Split + Min Score gates)"
+            >
+              {matrixLoading ? "Running Matrix…" : "Run Phase 9.3b Quality Matrix"}
+            </button>
           </div>
 
           <div
@@ -620,6 +653,32 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                 onChange={(e) => {
                   const pct = Math.max(0, Math.min(5, Number(e.target.value) || 0));
                   setMinRiskPct(pct / 100);
+                }}
+                style={{
+                  background: "#131722",
+                  color: "#f0f3fa",
+                  border: "1px solid #363a45",
+                  borderRadius: "4px",
+                  padding: "2px 6px",
+                  width: "56px",
+                }}
+              />
+            </label>
+            <label style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+              <span>Min Score</span>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step={5}
+                value={minScore}
+                onChange={(e) => {
+                  const raw = Number(e.target.value);
+                  setMinScore(
+                    Number.isFinite(raw)
+                      ? Math.max(0, Math.min(100, Math.round(raw)))
+                      : 0
+                  );
                 }}
                 style={{
                   background: "#131722",
@@ -837,8 +896,48 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                 {(matrixResult.slippageRatePerSide * 100).toFixed(2)}% slippage / side)
               </strong>
               <span style={{ color: "#9598a1" }}>
-                {String(matrixResult.rows.length)} evaluated rows
+                {String(filteredMatrixRows.length)} / {String(matrixResult.rows.length)} evaluated rows
               </span>
+            </div>
+            <div
+              style={{
+                display: "flex",
+                gap: "6px",
+                alignItems: "center",
+                marginBottom: "10px",
+                fontSize: "11px",
+              }}
+              role="group"
+              aria-label="Matrix timeframe filter"
+            >
+              {(
+                [
+                  { id: "all", label: "All TFs" },
+                  { id: "4h", label: "4h Only" },
+                  { id: "1h", label: "1h Only" },
+                  { id: "15m", label: "15m Only" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setMatrixTfFilter(opt.id);
+                  }}
+                  style={{
+                    background:
+                      matrixTfFilter === opt.id ? "#2962ff" : "#131722",
+                    color: matrixTfFilter === opt.id ? "#ffffff" : "#9598a1",
+                    border: "1px solid #363a45",
+                    borderRadius: "4px",
+                    padding: "3px 9px",
+                    fontWeight: matrixTfFilter === opt.id ? 600 : 400,
+                    cursor: "pointer",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
             {matrixAggregates.length > 0 && (
               <div style={{ marginBottom: "12px", overflowX: "auto" }}>
@@ -923,7 +1022,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {matrixResult.rows.map((row, idx) => (
+                  {filteredMatrixRows.map((row, idx) => (
                     <tr key={`${row.symbol}:${row.timeframe}:${row.variant}:${String(idx)}`}>
                       <td><strong>{row.symbol}</strong></td>
                       <td>{row.timeframe}</td>
@@ -1022,6 +1121,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                 <div>Failed Kill Zone: <strong>{String(result.dcaOff.funnel.failedKillZone)}</strong></div>
                 <div>Failed HTF: <strong>{String(result.dcaOff.funnel.failedHtf)}</strong></div>
                 <div>Blocked by Shock: <strong>{String(result.dcaOff.funnel.blockedByShock)}</strong></div>
+                <div>Low Score: <strong>{String(result.dcaOff.funnel.lowScore)}</strong></div>
                 <div>Already in Trade: <strong>{String(result.dcaOff.funnel.alreadyInTrade)}</strong></div>
                 <div>Expired on Open: <strong>{String(result.dcaOff.funnel.expiredOnOpen)}</strong></div>
                 <div>Filled Trades: <strong className="is-bullish">{String(result.dcaOff.funnel.filled)}</strong></div>

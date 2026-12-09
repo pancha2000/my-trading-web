@@ -172,6 +172,7 @@ export interface LayerSettings {
     slAtrBuffer: number;
     maxRiskAtr: number;
     minRiskPct: number;
+    minScore: number;
     requireRejectionBody: boolean;
     dcaEnabled: boolean;
     shockGuard: boolean;
@@ -332,6 +333,7 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     slAtrBuffer: DEFAULT_ENGINE_CONFIG.setupSlAtrBuffer,
     maxRiskAtr: DEFAULT_ENGINE_CONFIG.setupMaxRiskAtr,
     minRiskPct: DEFAULT_ENGINE_CONFIG.setupMinRiskPct,
+    minScore: DEFAULT_ENGINE_CONFIG.setupMinScore,
     requireRejectionBody: DEFAULT_ENGINE_CONFIG.setupRequireRejectionBody,
     dcaEnabled: DEFAULT_ENGINE_CONFIG.setupDcaEnabled,
     shockGuard: DEFAULT_ENGINE_CONFIG.setupShockGuard,
@@ -922,6 +924,12 @@ function mergeLayerSettings(
         0.05,
         DEFAULT_LAYER_SETTINGS.tradeSetup.minRiskPct
       ),
+      minScore: clampInt(
+        setup?.minScore,
+        0,
+        100,
+        DEFAULT_LAYER_SETTINGS.tradeSetup.minScore
+      ),
       requireRejectionBody:
         typeof setup?.requireRejectionBody === "boolean"
           ? setup.requireRejectionBody
@@ -1224,6 +1232,7 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     setupSlAtrBuffer: layers.tradeSetup.slAtrBuffer,
     setupMaxRiskAtr: layers.tradeSetup.maxRiskAtr,
     setupMinRiskPct: layers.tradeSetup.minRiskPct,
+    setupMinScore: layers.tradeSetup.minScore,
     setupRequireRejectionBody: layers.tradeSetup.requireRejectionBody,
     setupRequireHtf: layers.tradeSetup.htfMode === "required",
     setupRequireKillZone: DEFAULT_ENGINE_CONFIG.setupRequireKillZone,

@@ -368,6 +368,30 @@ describe("server routes", () => {
     expect(dailyCalls.length).toBeGreaterThanOrEqual(2);
     const body = matrix.json() as { rows: { timeframe: string }[] };
     expect(body.rows).toHaveLength(12);
+
+    const matrix93b = await invokeApp(
+      app,
+      "POST",
+      "/api/backtest/matrix",
+      {},
+      {
+        preset: "phase93b",
+        symbols: ["BTCUSDT"],
+        timeframes: ["4h"],
+        candleLimit: 400,
+      }
+    );
+    expect(matrix93b.status).toBe(200);
+    const body93b = matrix93b.json() as {
+      rows: { variant: string; timeframe: string }[];
+    };
+    expect(body93b.rows).toHaveLength(4);
+    expect(body93b.rows.map((r) => r.variant)).toEqual([
+      "9.3b HTF+TwoZone (Score ≥ 0, 0.1 ATR)",
+      "9.3b Quality (Score ≥ 60, 0.25 ATR)",
+      "9.3b Strict (Score ≥ 70, 0.25 ATR)",
+      "9.3b Swing 1.5R (Score ≥ 60, 0.25 ATR)",
+    ]);
   });
 
   it("serves GET /api/derivatives with 60s caching and graceful openInterestHist degradation", async () => {

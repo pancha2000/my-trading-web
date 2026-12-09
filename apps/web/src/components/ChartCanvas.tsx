@@ -752,6 +752,7 @@ export function ChartCanvas() {
     engineConfig.setupSlAtrBuffer,
     engineConfig.setupMaxRiskAtr,
     engineConfig.setupMinRiskPct,
+    engineConfig.setupMinScore,
     engineConfig.setupRequireRejectionBody,
     engineConfig.setupDcaEnabled,
     engineConfig.setupShockGuard,
@@ -1052,7 +1053,8 @@ export function ChartCanvas() {
           analysisResult.tradeSetups,
           htfOverlays,
           layers.htf.enabled || layers.tradeSetup.enabled,
-          layers.tradeSetup.htfMode
+          layers.tradeSetup.htfMode,
+          layers.tradeSetup.minScore
         )
       : [];
     const visibleSetups =

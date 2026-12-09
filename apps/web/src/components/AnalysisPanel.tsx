@@ -199,7 +199,8 @@ export function AnalysisPanel() {
         analysisResult.tradeSetups,
         htfOverlays,
         layers.htf.enabled || layers.tradeSetup.enabled,
-        layers.tradeSetup.htfMode
+        layers.tradeSetup.htfMode,
+        layers.tradeSetup.minScore
       )
     : [];
   const tradeSetupStats = computeTradeSetupStats(alignedTradeSetups);
@@ -2597,6 +2598,27 @@ export function AnalysisPanel() {
                     updateLayers((prev) => ({
                       ...prev,
                       tradeSetup: { ...prev.tradeSetup, maxItems: val },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Min Score</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={layers.tradeSetup.minScore}
+                  onChange={(e) => {
+                    const raw = Number(e.target.value);
+                    const minScore = Number.isFinite(raw)
+                      ? Math.max(0, Math.min(100, Math.round(raw)))
+                      : 0;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, minScore },
                     }));
                   }}
                 />

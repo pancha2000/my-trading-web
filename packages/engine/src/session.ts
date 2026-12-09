@@ -393,6 +393,7 @@ export class IncrementalEngineSession {
       config.setupSlAtrBuffer !== prev.setupSlAtrBuffer ||
       config.setupMaxRiskAtr !== prev.setupMaxRiskAtr ||
       config.setupMinRiskPct !== prev.setupMinRiskPct ||
+      config.setupMinScore !== prev.setupMinScore ||
       config.setupRequireRejectionBody !== prev.setupRequireRejectionBody ||
       config.setupRequireKillZone !== prev.setupRequireKillZone ||
       config.setupDcaEnabled !== prev.setupDcaEnabled ||
@@ -672,6 +673,7 @@ function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
     a.setupSlAtrBuffer === b.setupSlAtrBuffer &&
     a.setupMaxRiskAtr === b.setupMaxRiskAtr &&
     a.setupMinRiskPct === b.setupMinRiskPct &&
+    a.setupMinScore === b.setupMinScore &&
     a.setupRequireRejectionBody === b.setupRequireRejectionBody &&
     a.setupRequireHtf === b.setupRequireHtf &&
     a.setupRequireKillZone === b.setupRequireKillZone &&

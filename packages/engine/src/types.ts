@@ -225,6 +225,7 @@ export interface EngineConfig {
   readonly setupSlAtrBuffer: number;
   readonly setupMaxRiskAtr: number;
   readonly setupMinRiskPct: number;
+  readonly setupMinScore: number;
   readonly setupRequireRejectionBody: boolean;
   readonly setupRequireHtf: boolean;
   readonly setupRequireKillZone: boolean;
@@ -263,6 +264,7 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   setupSlAtrBuffer: 0.1,
   setupMaxRiskAtr: 3.0,
   setupMinRiskPct: 0.004,
+  setupMinScore: 0,
   setupRequireRejectionBody: false,
   setupRequireHtf: false,
   setupRequireKillZone: false,
@@ -507,6 +509,7 @@ export interface TradeSetupFunnel {
   readonly failedKillZone: number;
   readonly failedHtf: number;
   readonly blockedByShock: number;
+  readonly lowScore: number;
   readonly alreadyInTrade: number;
   readonly expiredOnOpen: number;
   readonly filled: number;
