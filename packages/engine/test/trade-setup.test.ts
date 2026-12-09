@@ -427,7 +427,9 @@ describe("trade setups (Phase 6e)", () => {
     expect(stats.averageR).toBeCloseTo(
       ((0.5 * ((145 - 132) / 6) + 0.5 * ((145 - 126) / 6)) - 1) / 2
     );
-    expect(selectTradeSetups(tpRes, 5)).toHaveLength(1);
+    // By default, selectTradeSetups shows active/pending only (no historical resolved setups)
+    expect(selectTradeSetups(tpRes, 5)).toHaveLength(0);
+    expect(selectTradeSetups(tpRes, 5, true)).toHaveLength(1);
   });
 
   it("matches IncrementalEngineSession and satisfies no-look-ahead prefix invariance", () => {
@@ -1839,5 +1841,63 @@ describe("trade setups Phase 8c concurrent limit & causal HTF gate", () => {
     expect(res.setups[0]?.htfAligned).toBe(true);
     expect(res.setups[0]?.reasons).toContain("HTF aligned");
     expect(res.setups[0]?.status).toBe("tp1");
+  });
+
+  it("filters selectTradeSetups to active/pending only unless includeHistory is true", () => {
+    const baseSetup = {
+      direction: "long" as const,
+      poiKind: "ob" as const,
+      poiId: "ob:sel",
+      poiLow: 95,
+      poiHigh: 105,
+      entry: 100,
+      effectiveEntry: 100,
+      stopLoss: 90,
+      tp1: 120,
+      tp2: null,
+      risk: 10,
+      tp1Rr: 2,
+      tp2Rr: null,
+      rewardRisk: 2,
+      score: 70,
+      reasons: ["Valid OB"],
+      reasonsLine: "Valid OB",
+      strictMode: true,
+      htfAligned: false,
+      hasSweep: false,
+      hasValidPoiBonus: true,
+      inPdZone: true,
+      inOteZone: false,
+      inKillZone: false,
+      hasDisplacement: false,
+      dcaEnabled: false,
+      dcaAdds: [],
+      formIndex: 1,
+      realizedR: null,
+    };
+
+    const setups = [
+      { ...baseSetup, id: "s1", formedAt: 1000, status: "stopped" as const, realizedR: -1 },
+      { ...baseSetup, id: "s2", formedAt: 2000, status: "tp1" as const, realizedR: 2 },
+      { ...baseSetup, id: "s3", formedAt: 3000, status: "pending" as const },
+      { ...baseSetup, id: "s4", formedAt: 4000, status: "active" as const },
+      { ...baseSetup, id: "s5", formedAt: 5000, status: "pending" as const },
+    ];
+
+    expect(selectTradeSetups(setups, 5).map((s) => s.id)).toEqual([
+      "s3",
+      "s4",
+      "s5",
+    ]);
+    expect(selectTradeSetups(setups, 2, false).map((s) => s.id)).toEqual([
+      "s4",
+      "s5",
+    ]);
+    expect(selectTradeSetups(setups, 4, true).map((s) => s.id)).toEqual([
+      "s2",
+      "s3",
+      "s4",
+      "s5",
+    ]);
   });
 });

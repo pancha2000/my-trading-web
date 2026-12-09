@@ -155,7 +155,7 @@ export function AnalysisPanel() {
     ? applyHtfAlignmentToTradeSetups(
         analysisResult.tradeSetups,
         htfOverlays,
-        layers.htf.enabled,
+        layers.htf.enabled || layers.tradeSetup.enabled,
         layers.tradeSetup.htfMode
       )
     : [];
@@ -179,7 +179,7 @@ export function AnalysisPanel() {
         <div className="tv-preset-buttons">
           {(
             [
-              { id: "clean", label: "Clean", title: "BOS/CHoCH + OB + FVG" },
+              { id: "clean", label: "Clean", title: "BOS/CHoCH + OB + FVG + BUY/SELL + Trade setup" },
               { id: "full", label: "Full", title: "All analysis layers on" },
               { id: "minimal", label: "Minimal", title: "Market structure only" },
             ] as const satisfies readonly {
@@ -2436,6 +2436,21 @@ export function AnalysisPanel() {
                     updateLayers((prev) => ({
                       ...prev,
                       tradeSetup: { ...prev.tradeSetup, dcaEnabled },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Show Historical Setups</span>
+                <input
+                  type="checkbox"
+                  checked={layers.tradeSetup.showHistory}
+                  onChange={(e) => {
+                    const showHistory = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, showHistory },
                     }));
                   }}
                 />

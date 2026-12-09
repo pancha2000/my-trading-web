@@ -46,7 +46,7 @@ describe("BTCUSDT 15m 1000-candle golden snapshot & real-data causality", () => 
         "majorObs": 23,
         "majorSwings": 63,
         "pdRanges": 62,
-        "srZones": 17,
+        "srZones": 18,
         "structureLabels": 53,
         "structureTrend": "bullish",
       }

@@ -367,7 +367,11 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
 
   const htfOverlays: HtfOverlayResult[] = useMemo(() => {
     const lastLtf = visibleCandles[visibleCandles.length - 1];
-    if (!lastLtf || !layers.htf.enabled || resolvedHtfs.length === 0) {
+    if (
+      !lastLtf ||
+      (!layers.htf.enabled && !layers.tradeSetup.enabled) ||
+      resolvedHtfs.length === 0
+    ) {
       return [];
     }
 
@@ -407,6 +411,7 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     htfSeries,
     resolvedHtfs,
     layers.htf.enabled,
+    layers.tradeSetup.enabled,
     layers.fvg.hideFilled,
     layers.ob.hideWeak,
     layers.liquidity.showPdhPdl,
@@ -593,13 +598,13 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
       ? applyHtfAlignmentToTradeSetups(
           analysis.tradeSetups,
           htfOverlays,
-          layers.htf.enabled,
+          layers.htf.enabled || layers.tradeSetup.enabled,
           layers.tradeSetup.htfMode
         )
       : [];
     const visibleSetups =
       layers.tradeSetup.enabled && analysis
-        ? selectTradeSetups(alignedSetups, layers.tradeSetup.maxItems)
+        ? selectTradeSetups(alignedSetups, layers.tradeSetup.maxItems, true)
         : [];
     tradeSetupPrimitiveRef.current?.setSetups({
       setups: visibleSetups,
@@ -676,11 +681,17 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     const aligned = applyHtfAlignmentToTradeSetups(
       analysis.tradeSetups,
       htfOverlays,
-      layers.htf.enabled,
+      layers.htf.enabled || layers.tradeSetup.enabled,
       layers.tradeSetup.htfMode
     );
     return [...aligned].reverse();
-  }, [analysis, htfOverlays, layers.htf.enabled, layers.tradeSetup.htfMode]);
+  }, [
+    analysis,
+    htfOverlays,
+    layers.htf.enabled,
+    layers.tradeSetup.enabled,
+    layers.tradeSetup.htfMode,
+  ]);
 
   const setupStats = useMemo(
     () => computeTradeSetupStats(debugSetups),

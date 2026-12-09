@@ -33,10 +33,14 @@ describe("sessions primitive helpers", () => {
     }
     const analysis = analyze(candles, DEFAULT_ENGINE_CONFIG);
 
+    const enabledSessions = {
+      ...DEFAULT_LAYER_SETTINGS.sessions,
+      enabled: true,
+    };
     const on1h = buildSessionsRenderConfig(
       analysis,
       "1h",
-      DEFAULT_LAYER_SETTINGS.sessions,
+      enabledSessions,
       118
     );
     expect(on1h.enabled).toBe(true);
@@ -47,7 +51,7 @@ describe("sessions primitive helpers", () => {
     const on6h = buildSessionsRenderConfig(
       analysis,
       "6h",
-      DEFAULT_LAYER_SETTINGS.sessions,
+      enabledSessions,
       118
     );
     expect(on6h.enabled).toBe(false);
@@ -58,7 +62,7 @@ describe("sessions primitive helpers", () => {
       analysis,
       "1h",
       {
-        ...DEFAULT_LAYER_SETTINGS.sessions,
+        ...enabledSessions,
         showAsia: false,
         showHighLow: false,
         showSweeps: false,

@@ -1501,23 +1501,33 @@ export function applyHtfAlignmentToTradeSetups(
 }
 
 /**
- * Selects up to `maxItems` trade setups for chart rendering, prioritizing live
- * setups (`active` and `pending`) then newest historical setups, sorted chronologically.
+ * Selects up to `maxItems` trade setups for chart rendering.
+ * When `includeHistory` is false (default for live chart), returns ONLY `active` and
+ * `pending` setups sorted chronologically without backfilling resolved historical trades.
  */
 export function selectTradeSetups(
   setups: readonly TradeSetup[],
-  maxItems: number = 5
+  maxItems: number = 5,
+  includeHistory: boolean = false
 ): TradeSetup[] {
-  if (maxItems <= 0 || setups.length <= maxItems) {
-    return [...setups];
+  if (maxItems <= 0) return [];
+
+  const live = setups
+    .filter((s) => s.status === "active" || s.status === "pending")
+    .sort((a, b) => a.formedAt - b.formedAt);
+
+  if (!includeHistory) {
+    if (live.length <= maxItems) return live;
+    return live.slice(live.length - maxItems);
   }
 
-  const live = setups.filter(
-    (s) => s.status === "active" || s.status === "pending"
-  );
-  const finished = setups.filter(
-    (s) => s.status !== "active" && s.status !== "pending"
-  );
+  if (setups.length <= maxItems) {
+    return [...setups].sort((a, b) => a.formedAt - b.formedAt);
+  }
+
+  const finished = setups
+    .filter((s) => s.status !== "active" && s.status !== "pending")
+    .sort((a, b) => a.formedAt - b.formedAt);
 
   const picked: TradeSetup[] = [];
   for (let i = live.length - 1; i >= 0 && picked.length < maxItems; i--) {

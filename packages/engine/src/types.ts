@@ -57,6 +57,9 @@ export interface SrZone {
   readonly lastPivotIndex: number;
   readonly pivotCount: number;
   readonly touchCount: number;
+  readonly qualityTouchCount: number;
+  readonly flipCount: number;
+  readonly flippedAt?: number;
   readonly strength: number;
   readonly role: SrRole;
   readonly status: SrStatus;
@@ -233,7 +236,7 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   majorSwingN: 10,
   srLookbackCandles: 500,
   srAtrTolerance: 0.5,
-  srMaxZones: 6,
+  srMaxZones: 4,
   fvgMinAtrMultiple: 0.1,
   fvgMaxAgeCandles: 0,
   obUseWick: false,

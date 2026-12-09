@@ -15,8 +15,10 @@ interface ZoneBox {
   readonly x2: number;
   readonly yTop: number;
   readonly yBottom: number;
+  readonly yMid: number | null;
   readonly fillColor: string;
   readonly borderColor: string;
+  readonly midColor: string;
   readonly labelColor: string;
   readonly label: string;
 }
@@ -56,19 +58,38 @@ class SrZonesRenderer implements IPrimitivePaneRenderer {
         if (width <= 1) continue;
 
         const top = Math.min(box.yTop, box.yBottom);
-        const height = Math.max(2, Math.abs(box.yBottom - box.yTop));
+        const bottom = Math.max(box.yTop, box.yBottom);
+        const height = Math.max(2, bottom - top);
 
         context.fillStyle = box.fillColor;
         context.fillRect(x, top, width, height);
 
+        // Crisp 1px top and bottom borders
         context.strokeStyle = box.borderColor;
         context.lineWidth = 1;
-        context.strokeRect(x + 0.5, top + 0.5, width - 1, Math.max(1, height - 1));
+        context.setLineDash([]);
+        context.beginPath();
+        context.moveTo(x, top + 0.5);
+        context.lineTo(right, top + 0.5);
+        context.moveTo(x, top + height - 0.5);
+        context.lineTo(right, top + height - 0.5);
+        context.stroke();
 
-        if (width > 36) {
+        // Light dashed horizontal midline
+        if (box.yMid !== null && height >= 6) {
+          context.strokeStyle = box.midColor;
+          context.setLineDash([4, 4]);
+          context.beginPath();
+          context.moveTo(x, box.yMid + 0.5);
+          context.lineTo(right, box.yMid + 0.5);
+          context.stroke();
+          context.setLineDash([]);
+        }
+
+        if (width > 56) {
           context.fillStyle = box.labelColor;
           context.textAlign = "right";
-          context.fillText(box.label, right - 6, top + height / 2);
+          context.fillText(box.label, right - 6, box.yMid ?? top + height / 2);
         }
       }
 
@@ -150,6 +171,7 @@ export class SrZonesPrimitive implements ISeriesPrimitive {
       const yTop = series.priceToCoordinate(z.high);
       const yBottom = series.priceToCoordinate(z.low);
       if (yTop === null || yBottom === null) continue;
+      const yMid = series.priceToCoordinate(z.mid);
 
       const coord = timeScale.timeToCoordinate(z.startTime as UTCTimestamp);
       let x1: number;
@@ -167,17 +189,20 @@ export class SrZonesPrimitive implements ISeriesPrimitive {
         z.role === "support"
           ? this.config.supportColor
           : this.config.resistanceColor;
-      const prefix = z.role === "support" ? "S" : "R";
+      const baseTitle = z.role === "support" ? "BUY ZONE" : "SELL ZONE";
+      const flipPart = z.flipCount >= 1 ? " · FLIP" : "";
 
       boxes.push({
         x1,
         x2: chartWidth,
         yTop,
         yBottom,
-        fillColor: hexToRgba(baseHex, 0.14),
-        borderColor: hexToRgba(baseHex, 0.5),
+        yMid,
+        fillColor: hexToRgba(baseHex, 0.12),
+        borderColor: hexToRgba(baseHex, 0.55),
+        midColor: hexToRgba(baseHex, 0.35),
         labelColor: hexToRgba(baseHex, 0.95),
-        label: `${prefix} x${String(z.strength)}`,
+        label: `${baseTitle}${flipPart} (${String(z.strength)})`,
       });
     }
 

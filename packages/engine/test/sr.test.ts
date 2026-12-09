@@ -81,7 +81,11 @@ describe("detectSrZones", () => {
     });
 
     expect(zones[0]?.touchCount).toBe(1);
-    expect(zones[0]?.strength).toBe(3);
+    expect(zones[0]?.qualityTouchCount).toBe(1); // bullish close 105 - 101.4 = 3.6 >= 0.5*4 = 2.0
+    expect(zones[0]?.flipCount).toBe(1);
+    expect(zones[0]?.flippedAt).toBe(candles[14]?.time);
+    // strength = pivotCount(2) + touchCount(1) + qualityTouchCount(1) + flipBonus(2) = 6
+    expect(zones[0]?.strength).toBe(6);
     expect(zones[0]?.role).toBe("resistance");
   });
 
@@ -99,39 +103,103 @@ describe("detectSrZones", () => {
     expect(zones[0]?.expiredAt).toBe(candles[26]?.time);
   });
 
-  it("selectTopSrZones ranks active zones by strength then proximity", () => {
-    const candles = flatCandles(25, 110, 2); // 109..111, untouched by zones below 106
+  it("selectTopSrZones balances BUY/SELL zones around currentPrice using distance-weighted relevance", () => {
+    const candles = flatCandles(25, 110, 2);
     const atr = Array.from({ length: 25 }, () => 4);
-    // Zone A around 100 (strength 3), Zone B around 104 (strength 2), Zone C around 120 (strength 2)
+    // Z1 ~100.25 (strength 3, support <= 110), Z2 ~106.1 (strength 2, support <= 110),
+    // Z3 ~115.1 (strength 2, resistance > 110), Z4 ~140.1 (strength 4, resistance > 110 far)
     const swings = [
       majorLow(1, 100),
       majorLow(3, 100.5),
       majorLow(5, 100.2),
-      majorLow(7, 104),
-      majorLow(9, 104.2),
-      majorLow(11, 120),
-      majorLow(13, 120.2),
+      majorLow(7, 106),
+      majorLow(9, 106.2),
+      majorLow(11, 115),
+      majorLow(13, 115.2),
+      majorLow(15, 140),
+      majorLow(17, 140.2),
+      majorLow(19, 140.1),
+      majorLow(21, 140.3),
     ];
 
     const zones = detectSrZones(candles, swings, atr, {
       srLookbackCandles: 500,
       srAtrTolerance: 0.5,
     });
-    const top2 = selectTopSrZones(zones, 106, 2);
+    const top2 = selectTopSrZones(zones, 110, 2);
     expect(top2).toHaveLength(2);
-    expect(top2[0]?.strength).toBe(3);
-    expect(top2[1]?.mid).toBeCloseTo(104.1, 1);
+    // ceil(2/2)=1 support (BUY) + floor(2/2)=1 resistance (SELL)
+    expect(top2.filter((z) => z.role === "support")).toHaveLength(1);
+    expect(top2.filter((z) => z.role === "resistance")).toHaveLength(1);
+    // Nearby 106.1 beats far 100.25; nearby 115.1 (dist=5.1) beats very far 140.15 (dist=30.15, strong 4)
+    expect(top2.find((z) => z.role === "support")?.mid).toBeCloseTo(106.1, 1);
+    expect(top2.find((z) => z.role === "resistance")?.mid).toBeCloseTo(115.1, 1);
   });
 
-  it("merges overlapping and touching S/R zones causally with union bounds and summed strength", () => {
-    // Candles 0..17 have ATR=10 (tol=5, pad=1):
-    //   Z1 from 96 & 100 -> [95, 101] (mid=98, strength 2)
-    //   Z2 from 106 & 110 -> [105, 111] (mid=108, strength 2) -> Wait: use 104 & 108 -> [103, 109] (mid=106)
-    // Candles 18..27 have ATR=4 (tol=2, pad=0.4):
-    //   100.8 (dist to 98=2.8 > 2, dist to 106=5.2 > 2) -> pending
-    //   102.7 (dist to 106=3.3 > 2, dist to 100.8=1.9 <= 2) -> candidate [100.4, 103.1] overlaps BOTH Z1 & Z2!
-    const candles = flatCandles(28, 120, 2);
-    const atr = Array.from({ length: 28 }, (_, idx) => (idx < 18 ? 10 : 4));
+  it("merges overlapping and touching S/R zones causally within 1.5xATR height limit", () => {
+    // ATR=4 throughout (1.5*ATR=6.0, pad=0.4), srAtrTolerance=0.3 (tol=1.2):
+    //   Z1 from 95.3 & 96.3 -> [94.9, 96.7] (mid=95.8, strength 2)
+    //   Z2 from 98.9 & 99.9 -> [98.5, 100.3] (mid=99.4, strength 2)
+    //   Swings 97.05 & 98.15 (dist to mids 1.25 > 1.2) form candidate [96.65, 98.55] overlapping Z1 & Z2
+    //   Union [94.9, 100.3] height 5.4 <= 6.0!
+    const candles = flatCandles(26, 120, 2);
+    const atr = Array.from({ length: 26 }, () => 4);
+    const swings = [
+      majorLow(2, 95.3),
+      majorLow(6, 96.3),
+      majorLow(10, 98.9),
+      majorLow(14, 99.9),
+      majorLow(16, 97.05),
+      majorLow(20, 98.15),
+    ];
+
+    const zones = detectSrZones(candles, swings, atr, {
+      srLookbackCandles: 500,
+      srAtrTolerance: 0.3,
+    });
+
+    const active = zones.filter((z) => z.status === "active");
+    expect(active).toHaveLength(1);
+    expect(active[0]?.low).toBeCloseTo(94.9, 8);
+    expect(active[0]?.high).toBeCloseTo(100.3, 8);
+    expect(active[0]?.strength).toBe(6);
+    expect(active[0]?.formedAt).toBe(candles[22]?.time);
+
+    const merged = zones.filter((z) => z.status === "merged");
+    expect(merged).toHaveLength(2);
+    expect(merged.every((z) => z.mergedAt === candles[22]?.time)).toBe(true);
+  });
+
+  it("merges zones whose edges touch exactly (z1.high === z2.low) within 1.5xATR", () => {
+    const candles = flatCandles(24, 120, 2);
+    // Z1 forms at idx 8 with ATR=5 (tol=2.5, pad=0.5) from 98 & 100 -> [97.5, 100.5] (mid=99)
+    // Z2 forms at idx 16 with ATR=3 (tol=1.5, pad=0.3, 1.5*ATR=4.5) from 100.8 & 101.7 -> [100.5, 102.0]
+    // Notice |100.8 - 99| = 1.8 > tol 1.5, so it forms Z2 touching Z1 at 100.5, union height 4.5 <= 4.5!
+    const atr = Array.from({ length: 24 }, (_, idx) => (idx < 12 ? 5 : 3));
+    const swings = [
+      majorLow(2, 98),
+      majorLow(6, 100),
+      majorLow(10, 100.8),
+      majorLow(14, 101.7),
+    ];
+
+    const zones = detectSrZones(candles, swings, atr, {
+      srLookbackCandles: 500,
+      srAtrTolerance: 0.5,
+    });
+
+    const active = zones.filter((z) => z.status === "active");
+    expect(active).toHaveLength(1);
+    expect(active[0]?.low).toBeCloseTo(97.5, 8);
+    expect(active[0]?.high).toBeCloseTo(102.0, 8);
+    expect(active[0]?.strength).toBe(4);
+  });
+
+  it("prevents runaway giant merged zones exceeding 1.5xATR and caps newly created zones", () => {
+    const candles = flatCandles(30, 120, 2);
+    // Phase 1 (idx < 18): ATR=10 -> Z1=[95, 101] (height 6), Z2=[103, 109] (height 6)
+    // Phase 2 (idx >= 18): ATR=4 (1.5*ATR = 6.0) -> bridging candidate [100.4, 103.1] would create height 14 > 6.0!
+    const atr = Array.from({ length: 30 }, (_, idx) => (idx < 18 ? 10 : 4));
     const swings = [
       majorLow(2, 96),
       majorLow(8, 100),
@@ -145,42 +213,70 @@ describe("detectSrZones", () => {
       srLookbackCandles: 500,
       srAtrTolerance: 0.5,
     });
-
     const active = zones.filter((z) => z.status === "active");
-    expect(active).toHaveLength(1);
-    expect(active[0]?.low).toBeCloseTo(95, 8);
-    expect(active[0]?.high).toBeCloseTo(109, 8);
-    expect(active[0]?.strength).toBe(6);
-    expect(active[0]?.formedAt).toBe(candles[22]?.time);
+    // No active zone spans a giant merged band, and active zones never overlap
+    expect(active.some((z) => z.high - z.low > 6.5)).toBe(false);
+    const sorted = [...active].sort((a, b) => a.low - b.low);
+    for (let i = 1; i < sorted.length; i++) {
+      expect((sorted[i - 1]?.high ?? 0) < (sorted[i]?.low ?? 0)).toBe(true);
+    }
 
-    // Prior overlapping zones remain in history with status="merged"
-    const merged = zones.filter((z) => z.status === "merged");
-    expect(merged).toHaveLength(2);
-    expect(merged.every((z) => z.mergedAt === candles[22]?.time)).toBe(true);
+    // Also caps newly created zone height to <= 1.5*ATR centered on pivots' midpoint when tol is wide
+    const wideSwings = [majorLow(2, 100), majorLow(6, 108)]; // span=8, ATR=4 -> tol=10 matches with tolMult=2.5
+    const wideZones = detectSrZones(
+      flatCandles(15, 120, 2),
+      wideSwings,
+      Array.from({ length: 15 }, () => 4),
+      { srLookbackCandles: 500, srAtrTolerance: 2.5 }
+    );
+    expect(wideZones).toHaveLength(1);
+    expect((wideZones[0]?.high ?? 0) - (wideZones[0]?.low ?? 0)).toBeCloseTo(
+      6,
+      8
+    );
+    expect(wideZones[0]?.mid).toBeCloseTo(104, 8);
   });
 
-  it("merges zones whose edges touch exactly (z1.high === z2.low)", () => {
-    const candles = flatCandles(24, 120, 2);
-    // Z1 forms at idx 8 with ATR=5 (tol=2.5, pad=0.5) from 98 & 100 -> [97.5, 100.5] (mid=99)
-    // Z2 forms at idx 16 with ATR=2 (tol=1.0, pad=0.2) from 100.7 & 101.5 -> [100.5, 101.7]
-    // Notice |100.7 - 99| = 1.7 > tol 1.0 so it forms Z2, whose low 100.5 touches Z1.high 100.5!
-    const atr = Array.from({ length: 24 }, (_, idx) => (idx < 12 ? 5 : 2));
-    const swings = [
-      majorLow(2, 98),
-      majorLow(6, 100),
-      majorLow(10, 100.7),
-      majorLow(14, 101.5),
-    ];
+  it("invalidates zones sliced back and forth more than 2 times (flipCount > 2)", () => {
+    const candles = flatCandles(20, 110, 4);
+    // Forms at idx 10 around [99.6, 101.4], ATR=4 (breakDist=1.0)
+    // Flip 1 at idx 12 (support -> resistance): close=97 < 98.6
+    candles[12] = {
+      time: candles[12]?.time ?? 0,
+      open: 100,
+      high: 101,
+      low: 96,
+      close: 97,
+      volume: 100,
+    };
+    // Flip 2 at idx 14 (resistance -> support): close=104 > 102.4
+    candles[14] = {
+      time: candles[14]?.time ?? 0,
+      open: 98,
+      high: 105,
+      low: 98,
+      close: 104,
+      volume: 100,
+    };
+    // Flip 3 at idx 16 (support -> resistance -> flipCount=3 > 2 -> expires!)
+    candles[16] = {
+      time: candles[16]?.time ?? 0,
+      open: 102,
+      high: 102,
+      low: 96,
+      close: 97,
+      volume: 100,
+    };
 
-    const zones = detectSrZones(candles, swings, atr, {
-      srLookbackCandles: 500,
-      srAtrTolerance: 0.5,
-    });
+    const zones = detectSrZones(
+      candles,
+      [majorLow(2, 100), majorLow(8, 101)],
+      Array.from({ length: 20 }, () => 4),
+      { srLookbackCandles: 500, srAtrTolerance: 0.5 }
+    );
 
-    const active = zones.filter((z) => z.status === "active");
-    expect(active).toHaveLength(1);
-    expect(active[0]?.low).toBeCloseTo(97.5, 8);
-    expect(active[0]?.high).toBeCloseTo(101.7, 8);
-    expect(active[0]?.strength).toBe(4);
+    expect(zones[0]?.flipCount).toBe(3);
+    expect(zones[0]?.status).toBe("expired");
+    expect(zones[0]?.expiredAt).toBe(candles[16].time);
   });
 });

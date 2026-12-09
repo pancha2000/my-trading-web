@@ -158,6 +158,7 @@ describe("useChartStore persistence and presets", () => {
         minRiskPct: 0.006,
         requireRejectionBody: false,
         dcaEnabled: true,
+        showHistory: true,
         maxItems: 8,
         entryColor: "#555555",
         slColor: "#666666",
@@ -193,16 +194,25 @@ describe("useChartStore persistence and presets", () => {
       liquidity: { ...DEFAULT_LAYER_SETTINGS.liquidity, showPdhPdl: false },
     };
 
+    expect(DEFAULT_LAYER_SETTINGS.sr.maxZones).toBe(4);
+    expect(DEFAULT_LAYER_SETTINGS.htf.enabled).toBe(false);
+    expect(DEFAULT_LAYER_SETTINGS.tradeSetup.showHistory).toBe(false);
+
     const clean = applyLayerPreset(base, "clean");
     expect(detectLayerPreset(clean)).toBe("clean");
     expect(clean.bosChoch.enabled).toBe(true);
-    expect(clean.ob.enabled).toBe(true);
     expect(clean.fvg.enabled).toBe(true);
+    expect(clean.ob.enabled).toBe(true);
+    expect(clean.sr.enabled).toBe(true);
+    expect(clean.tradeSetup.enabled).toBe(true);
     expect(clean.swings.enabled).toBe(false);
     expect(clean.structure.enabled).toBe(false);
     expect(clean.liquidity.enabled).toBe(false);
     expect(clean.premiumDiscount.enabled).toBe(false);
-    expect(clean.sr.enabled).toBe(false);
+    expect(clean.htf.enabled).toBe(false);
+    expect(clean.sessions.enabled).toBe(false);
+    expect(clean.displacement.enabled).toBe(false);
+    expect(clean.inducement.enabled).toBe(false);
     expect(clean.fvg.maxItems).toBe(22);
 
     const minimal = applyLayerPreset(clean, "minimal");
@@ -234,5 +244,38 @@ describe("useChartStore persistence and presets", () => {
       ].every((layer) => layer.enabled)
     ).toBe(true);
     expect(full.liquidity.showPdhPdl).toBe(false);
+  });
+
+  it("migrates symbol/timeframe/colors from v16 while resetting visibility flags to v17 clean defaults", () => {
+    const storage = createMemoryStorage();
+    storage.setItem(
+      "trading-app:settings:v16",
+      JSON.stringify({
+        symbol: "SOLUSDT",
+        timeframe: "4h",
+        logScale: true,
+        autoScale: false,
+        layers: {
+          ...DEFAULT_LAYER_SETTINGS,
+          htf: { ...DEFAULT_LAYER_SETTINGS.htf, enabled: true },
+          sessions: { ...DEFAULT_LAYER_SETTINGS.sessions, enabled: true },
+          sr: { ...DEFAULT_LAYER_SETTINGS.sr, supportColor: "#112233", maxZones: 5 },
+          tradeSetup: { ...DEFAULT_LAYER_SETTINGS.tradeSetup, showHistory: true },
+        },
+      })
+    );
+
+    const loaded = loadPersistedSettings(storage);
+    expect(loaded.symbol).toBe("SOLUSDT");
+    expect(loaded.timeframe).toBe("4h");
+    expect(loaded.logScale).toBe(true);
+    expect(loaded.autoScale).toBe(false);
+    expect(loaded.layers.sr.supportColor).toBe("#112233");
+    expect(loaded.layers.sr.maxZones).toBe(5);
+    expect(loaded.layers.htf.enabled).toBe(false);
+    expect(loaded.layers.sessions.enabled).toBe(false);
+    expect(loaded.layers.tradeSetup.showHistory).toBe(false);
+    expect(loaded.layers.bosChoch.enabled).toBe(true);
+    expect(loaded.layers.sr.enabled).toBe(true);
   });
 });

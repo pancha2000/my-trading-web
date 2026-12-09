@@ -188,8 +188,8 @@ export function ChartCanvas() {
   engineConfigRef.current = engineConfig;
   const resolvedHtfsRef = useRef<readonly Timeframe[]>(resolvedHtfs);
   resolvedHtfsRef.current = resolvedHtfs;
-  const htfEnabledRef = useRef(layers.htf.enabled);
-  htfEnabledRef.current = layers.htf.enabled;
+  const htfEnabledRef = useRef(layers.htf.enabled || layers.tradeSetup.enabled);
+  htfEnabledRef.current = layers.htf.enabled || layers.tradeSetup.enabled;
   const htfOverlayOptsRef = useRef<HtfOverlayOptions>(htfOverlayOptions);
   htfOverlayOptsRef.current = htfOverlayOptions;
   const logScaleRef = useRef(logScale);
@@ -745,9 +745,12 @@ export function ChartCanvas() {
     triggerHtfAnalysis,
   ]);
 
-  // Fetch 1,500 HTF candles (cached per symbol:htf) when HTF settings or symbol/timeframe change
+  // Fetch 1,500 HTF candles in background when HTF overlay OR Trade setups need HTF context
   useEffect(() => {
-    if (!layers.htf.enabled || resolvedHtfs.length === 0) {
+    if (
+      (!layers.htf.enabled && !layers.tradeSetup.enabled) ||
+      resolvedHtfs.length === 0
+    ) {
       setHtfOverlays([]);
       return;
     }
@@ -802,7 +805,15 @@ export function ChartCanvas() {
     return () => {
       controller.abort();
     };
-  }, [symbol, timeframe, layers.htf.enabled, resolvedHtfs, setHtfOverlays, triggerHtfAnalysis]);
+  }, [
+    symbol,
+    timeframe,
+    layers.htf.enabled,
+    layers.tradeSetup.enabled,
+    resolvedHtfs,
+    setHtfOverlays,
+    triggerHtfAnalysis,
+  ]);
 
   // Sync visual layers (markers + S/R primitives) whenever result or layer settings change
   useEffect(() => {
@@ -1013,13 +1024,17 @@ export function ChartCanvas() {
       ? applyHtfAlignmentToTradeSetups(
           analysisResult.tradeSetups,
           htfOverlays,
-          layers.htf.enabled,
+          layers.htf.enabled || layers.tradeSetup.enabled,
           layers.tradeSetup.htfMode
         )
       : [];
     const visibleSetups =
       layers.tradeSetup.enabled && analysisResult
-        ? selectTradeSetups(alignedSetups, layers.tradeSetup.maxItems)
+        ? selectTradeSetups(
+            alignedSetups,
+            layers.tradeSetup.maxItems,
+            layers.tradeSetup.showHistory
+          )
         : [];
     tradeSetupPrimitiveRef.current?.setSetups({
       setups: visibleSetups,

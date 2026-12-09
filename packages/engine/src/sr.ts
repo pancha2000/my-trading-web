@@ -17,11 +17,23 @@ interface MutableSrZone {
   lastPivotIndex: number;
   pivotCount: number;
   touchCount: number;
+  qualityTouchCount: number;
+  flipCount: number;
+  flippedAt?: number;
   strength: number;
   role: SrRole;
   status: SrStatus;
   expiredAt?: number;
   mergedAt?: number;
+}
+
+function computeSrStrength(
+  pivotCount: number,
+  touchCount: number,
+  qualityTouchCount: number,
+  flipCount: number
+): number {
+  return pivotCount + touchCount + qualityTouchCount + (flipCount === 1 ? 2 : 0);
 }
 
 function rangesOverlapOrTouch(
@@ -38,59 +50,124 @@ function insertAndMergeZone(
   activeZones: MutableSrZone[],
   candidate: MutableSrZone,
   cIdx: number,
-  candle: Candle
+  candle: Candle,
+  currentAtr: number
 ): void {
+  const maxHeight =
+    currentAtr > 0 ? 1.5 * currentAtr : Number.POSITIVE_INFINITY;
   let unionLow = candidate.low;
   let unionHigh = candidate.high;
-  const overlapping = new Set<MutableSrZone>();
+  const mergeable = new Set<MutableSrZone>();
 
-  // Fixed-point expansion in case candidate bridges two previously disjoint zones.
+  // Fixed-point expansion over overlapping active zones that keep height <= 1.5 * ATR.
   let expanded = true;
   while (expanded) {
     expanded = false;
     for (const z of activeZones) {
-      if (overlapping.has(z) || z.status !== "active") continue;
-      if (rangesOverlapOrTouch(unionLow, unionHigh, z.low, z.high)) {
-        overlapping.add(z);
-        if (z.low < unionLow) {
-          unionLow = z.low;
+      if (mergeable.has(z) || z.status !== "active") continue;
+      if (!rangesOverlapOrTouch(unionLow, unionHigh, z.low, z.high)) continue;
+      const nextLow = Math.min(unionLow, z.low);
+      const nextHigh = Math.max(unionHigh, z.high);
+      if (nextHigh - nextLow <= maxHeight + 1e-9) {
+        mergeable.add(z);
+        if (nextLow < unionLow) {
+          unionLow = nextLow;
           expanded = true;
         }
-        if (z.high > unionHigh) {
-          unionHigh = z.high;
+        if (nextHigh > unionHigh) {
+          unionHigh = nextHigh;
           expanded = true;
         }
       }
     }
   }
 
-  if (overlapping.size === 0) {
-    zones.push(candidate);
-    activeZones.push(candidate);
-    return;
+  let proposed: MutableSrZone;
+  if (mergeable.size === 0) {
+    proposed = candidate;
+  } else {
+    let startTime = candidate.startTime;
+    let lastPivotTime = candidate.lastPivotTime;
+    let lastPivotIndex = candidate.lastPivotIndex;
+    let pivotCount = candidate.pivotCount;
+    let touchCount = candidate.touchCount;
+    let qualityTouchCount = candidate.qualityTouchCount;
+    let flipCount = candidate.flipCount;
+    let flippedAt = candidate.flippedAt;
+
+    for (const z of mergeable) {
+      startTime = Math.min(startTime, z.startTime);
+      lastPivotTime = Math.max(lastPivotTime, z.lastPivotTime);
+      lastPivotIndex = Math.max(lastPivotIndex, z.lastPivotIndex);
+      pivotCount += z.pivotCount;
+      touchCount += z.touchCount;
+      qualityTouchCount += z.qualityTouchCount;
+      if (z.flipCount > flipCount) {
+        flipCount = z.flipCount;
+      }
+      if (
+        z.flippedAt !== undefined &&
+        (flippedAt === undefined || z.flippedAt > flippedAt)
+      ) {
+        flippedAt = z.flippedAt;
+      }
+    }
+
+    const mid = (unionLow + unionHigh) / 2;
+    proposed = {
+      id: `sr:merge:${String(candle.time)}:${unionLow.toFixed(6)}:${unionHigh.toFixed(6)}`,
+      low: unionLow,
+      high: unionHigh,
+      mid,
+      formedAt: candle.time,
+      formIndex: cIdx,
+      startTime,
+      lastPivotTime,
+      lastPivotIndex,
+      pivotCount,
+      touchCount,
+      qualityTouchCount,
+      flipCount,
+      ...(flippedAt !== undefined ? { flippedAt } : {}),
+      strength: computeSrStrength(
+        pivotCount,
+        touchCount,
+        qualityTouchCount,
+        flipCount
+      ),
+      role: candle.close >= mid ? "support" : "resistance",
+      status: "active",
+    };
   }
 
-  let startTime = candidate.startTime;
-  let lastPivotTime = candidate.lastPivotTime;
-  let lastPivotIndex = candidate.lastPivotIndex;
-  let pivotCount = candidate.pivotCount;
-  let touchCount = candidate.touchCount;
-  let strength = candidate.strength;
+  // Check if proposed zone still overlaps/touches any non-mergeable active zone.
+  const blockedOverlaps: MutableSrZone[] = [];
+  for (const z of activeZones) {
+    if (z.status !== "active" || mergeable.has(z)) continue;
+    if (rangesOverlapOrTouch(proposed.low, proposed.high, z.low, z.high)) {
+      if (z.strength > proposed.strength) {
+        // Existing active zone is stronger -> keep it without creating a giant band.
+        return;
+      }
+      blockedOverlaps.push(z);
+    }
+  }
 
   const sameCandleRemoved = new Set<MutableSrZone>();
-  for (const z of overlapping) {
-    startTime = Math.min(startTime, z.startTime);
-    lastPivotTime = Math.max(lastPivotTime, z.lastPivotTime);
-    lastPivotIndex = Math.max(lastPivotIndex, z.lastPivotIndex);
-    pivotCount += z.pivotCount;
-    touchCount += z.touchCount;
-    strength += z.strength;
-
+  for (const z of mergeable) {
     if (z.formIndex === cIdx) {
       sameCandleRemoved.add(z);
     } else {
       z.status = "merged";
       z.mergedAt = candle.time;
+    }
+  }
+  for (const z of blockedOverlaps) {
+    if (z.formIndex === cIdx) {
+      sameCandleRemoved.add(z);
+    } else {
+      z.status = "expired";
+      z.expiredAt = candle.time;
     }
   }
 
@@ -103,32 +180,17 @@ function insertAndMergeZone(
     }
   }
 
-  for (let i = activeZones.length - 1; i >= 0; i--) {
-    const z = activeZones[i];
-    if (z && overlapping.has(z)) {
-      activeZones.splice(i, 1);
+  if (mergeable.size > 0 || blockedOverlaps.length > 0) {
+    for (let i = activeZones.length - 1; i >= 0; i--) {
+      const z = activeZones[i];
+      if (z && (mergeable.has(z) || blockedOverlaps.includes(z))) {
+        activeZones.splice(i, 1);
+      }
     }
   }
 
-  const mid = (unionLow + unionHigh) / 2;
-  const merged: MutableSrZone = {
-    id: `sr:merge:${String(candle.time)}:${unionLow.toFixed(6)}:${unionHigh.toFixed(6)}`,
-    low: unionLow,
-    high: unionHigh,
-    mid,
-    formedAt: candle.time,
-    formIndex: cIdx,
-    startTime,
-    lastPivotTime,
-    lastPivotIndex,
-    pivotCount,
-    touchCount,
-    strength,
-    role: candle.close >= mid ? "support" : "resistance",
-    status: "active",
-  };
-  zones.push(merged);
-  activeZones.push(merged);
+  zones.push(proposed);
+  activeZones.push(proposed);
 }
 
 function toImmutableZone(z: MutableSrZone): SrZone {
@@ -144,6 +206,9 @@ function toImmutableZone(z: MutableSrZone): SrZone {
     lastPivotIndex: z.lastPivotIndex,
     pivotCount: z.pivotCount,
     touchCount: z.touchCount,
+    qualityTouchCount: z.qualityTouchCount,
+    flipCount: z.flipCount,
+    ...(z.flippedAt !== undefined ? { flippedAt: z.flippedAt } : {}),
     strength: z.strength,
     role: z.role,
     status: z.status,
@@ -153,10 +218,9 @@ function toImmutableZone(z: MutableSrZone): SrZone {
 }
 
 /**
- * Detects causal Support/Resistance zones by clustering confirmed major pivots
- * within srAtrTolerance * ATR(14). Zone bounds are frozen at formation using the
- * confirmation candle's ATR(14). Overlapping or touching zones merge causally
- * into a new zone (union bounds, summed strength) at the later formedAt.
+ * Detects causal BUY/SELL (Support/Resistance) zones by clustering confirmed major pivots
+ * within srAtrTolerance * ATR(14). Prevents runaway multi-ATR merging (> 1.5 * ATR),
+ * scores quality reaction closes and clean S/R flips, and invalidates chopped zones (> 2 flips).
  */
 export function detectSrZones(
   candles: readonly Candle[],
@@ -207,17 +271,58 @@ export function detectSrZones(
       if (touched) {
         if (z.role === "support" && candle.close > z.high) {
           z.touchCount += 1;
-          z.strength = z.pivotCount + z.touchCount;
+          if (
+            candle.close > candle.open &&
+            candle.close - z.high >= 0.5 * currentAtr
+          ) {
+            z.qualityTouchCount += 1;
+          }
+          z.strength = computeSrStrength(
+            z.pivotCount,
+            z.touchCount,
+            z.qualityTouchCount,
+            z.flipCount
+          );
         } else if (z.role === "resistance" && candle.close < z.low) {
           z.touchCount += 1;
-          z.strength = z.pivotCount + z.touchCount;
+          if (
+            candle.close < candle.open &&
+            z.low - candle.close >= 0.5 * currentAtr
+          ) {
+            z.qualityTouchCount += 1;
+          }
+          z.strength = computeSrStrength(
+            z.pivotCount,
+            z.touchCount,
+            z.qualityTouchCount,
+            z.flipCount
+          );
         }
       }
 
+      let flipped = false;
       if (z.role === "support" && candle.close < z.low - breakDist) {
         z.role = "resistance";
+        flipped = true;
       } else if (z.role === "resistance" && candle.close > z.high + breakDist) {
         z.role = "support";
+        flipped = true;
+      }
+      if (flipped) {
+        z.flipCount += 1;
+        z.flippedAt = candle.time;
+        if (z.flipCount > 2) {
+          z.status = "expired";
+          z.expiredAt = candle.time;
+          activeZones.splice(i, 1);
+          continue;
+        }
+        z.strength = computeSrStrength(
+          z.pivotCount,
+          z.touchCount,
+          z.qualityTouchCount,
+          z.flipCount
+        );
       }
     }
 
@@ -250,7 +355,12 @@ export function detectSrZones(
         bestZone.pivotCount += 1;
         bestZone.lastPivotTime = p.pivotTime;
         bestZone.lastPivotIndex = p.pivotIndex;
-        bestZone.strength = bestZone.pivotCount + bestZone.touchCount;
+        bestZone.strength = computeSrStrength(
+          bestZone.pivotCount,
+          bestZone.touchCount,
+          bestZone.qualityTouchCount,
+          bestZone.flipCount
+        );
         continue;
       }
 
@@ -273,8 +383,14 @@ export function detectSrZones(
 
         const rawLow = Math.min(p.price, partner.price);
         const rawHigh = Math.max(p.price, partner.price);
-        const low = rawLow - pad;
-        const high = rawHigh + pad;
+        let low = rawLow - pad;
+        let high = rawHigh + pad;
+        if (currentAtr > 0 && high - low > 1.5 * currentAtr) {
+          const center = (rawLow + rawHigh) / 2;
+          const halfCap = 0.75 * currentAtr;
+          low = center - halfCap;
+          high = center + halfCap;
+        }
         const mid = (low + high) / 2;
 
         insertAndMergeZone(
@@ -292,12 +408,15 @@ export function detectSrZones(
             lastPivotIndex: p.pivotIndex,
             pivotCount: 2,
             touchCount: 0,
+            qualityTouchCount: 0,
+            flipCount: 0,
             strength: 2,
             role: candle.close >= mid ? "support" : "resistance",
             status: "active",
           },
           cIdx,
-          candle
+          candle,
+          currentAtr
         );
       } else {
         pendingPivots.push(p);
@@ -309,8 +428,8 @@ export function detectSrZones(
 }
 
 /**
- * Selects up to maxZones active S/R zones, prioritizing highest strength and
- * nearest distance to currentPrice.
+ * Selects up to maxZones active S/R zones, balancing BUY (support <= currentPrice)
+ * and SELL (resistance > currentPrice) zones ranked by distance-weighted relevance.
  */
 export function selectTopSrZones(
   zones: readonly SrZone[],
@@ -320,14 +439,55 @@ export function selectTopSrZones(
   const limit = Math.max(0, Math.floor(maxZones));
   if (limit === 0) return [];
 
-  return zones
-    .filter((z) => z.status === "active")
-    .sort((a, b) => {
-      if (b.strength !== a.strength) return b.strength - a.strength;
-      const distA = Math.abs(a.mid - currentPrice);
-      const distB = Math.abs(b.mid - currentPrice);
-      if (distA !== distB) return distA - distB;
-      return b.formedAt - a.formedAt;
-    })
-    .slice(0, limit);
+  const priceScale = Math.max(Math.abs(currentPrice) * 0.02, 1e-9);
+  const scoreRelevance = (z: SrZone): number =>
+    z.strength / (1 + Math.abs(z.mid - currentPrice) / priceScale);
+
+  const compareZones = (a: SrZone, b: SrZone): number => {
+    const relA = scoreRelevance(a);
+    const relB = scoreRelevance(b);
+    if (relB !== relA) return relB - relA;
+    if (b.strength !== a.strength) return b.strength - a.strength;
+    const distA = Math.abs(a.mid - currentPrice);
+    const distB = Math.abs(b.mid - currentPrice);
+    if (distA !== distB) return distA - distB;
+    return b.formedAt - a.formedAt;
+  };
+
+  const active = zones.filter((z) => z.status === "active").sort(compareZones);
+  if (active.length <= limit) return active;
+
+  const buyCap = Math.ceil(limit / 2);
+  const sellCap = Math.floor(limit / 2);
+
+  const selected: SrZone[] = [];
+  const usedIds = new Set<string>();
+
+  for (const z of active) {
+    if (selected.length >= buyCap) break;
+    if (z.role === "support" && z.mid <= currentPrice) {
+      selected.push(z);
+      usedIds.add(z.id);
+    }
+  }
+
+  let sellPicked = 0;
+  for (const z of active) {
+    if (sellPicked >= sellCap) break;
+    if (!usedIds.has(z.id) && z.role === "resistance" && z.mid > currentPrice) {
+      selected.push(z);
+      usedIds.add(z.id);
+      sellPicked += 1;
+    }
+  }
+
+  for (const z of active) {
+    if (selected.length >= limit) break;
+    if (!usedIds.has(z.id)) {
+      selected.push(z);
+      usedIds.add(z.id);
+    }
+  }
+
+  return selected.sort(compareZones);
 }

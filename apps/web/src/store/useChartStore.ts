@@ -16,8 +16,9 @@ import {
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v16";
+const STORAGE_KEY = "trading-app:settings:v17";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v16",
   "trading-app:settings:v15",
   "trading-app:settings:v14",
   "trading-app:settings:v13",
@@ -170,6 +171,7 @@ export interface LayerSettings {
     minRiskPct: number;
     requireRejectionBody: boolean;
     dcaEnabled: boolean;
+    showHistory: boolean;
     maxItems: number;
     entryColor: string;
     slColor: string;
@@ -179,14 +181,14 @@ export interface LayerSettings {
 
 export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
   swings: {
-    enabled: true,
+    enabled: false,
     internalColor: "#f7a600",
     majorColor: "#2962ff",
     internalN: DEFAULT_ENGINE_CONFIG.internalSwingN,
     majorN: DEFAULT_ENGINE_CONFIG.majorSwingN,
   },
   structure: {
-    enabled: true,
+    enabled: false,
     bullishColor: "#26a69a",
     bearishColor: "#ef5350",
   },
@@ -208,7 +210,7 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     maxItems: 10,
   },
   ifvg: {
-    enabled: true,
+    enabled: false,
     bullishColor: "#00bcd4",
     bearishColor: "#ff7043",
     hideInvalidated: true,
@@ -225,7 +227,7 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     maxItems: 10,
   },
   breakers: {
-    enabled: true,
+    enabled: false,
     bullishColor: "#4caf50",
     bearishColor: "#ab47bc",
     hideWeak: false,
@@ -233,7 +235,7 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     maxItems: 10,
   },
   liquidity: {
-    enabled: true,
+    enabled: false,
     scope: DEFAULT_ENGINE_CONFIG.liquidityScope,
     atrTolerance: DEFAULT_ENGINE_CONFIG.liquidityAtrTolerance,
     showSweeps: true,
@@ -246,7 +248,7 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     sweepColor: "#f7a600",
   },
   premiumDiscount: {
-    enabled: true,
+    enabled: false,
     showOte: false,
     premiumColor: "#ef5350",
     discountColor: "#26a69a",
@@ -260,7 +262,7 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     maxZones: DEFAULT_ENGINE_CONFIG.srMaxZones,
   },
   htf: {
-    enabled: true,
+    enabled: false,
     mode: "auto",
     htf1: "4h",
     htf2: null,
@@ -271,7 +273,7 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     showBreakers: true,
   },
   sessions: {
-    enabled: true,
+    enabled: false,
     showAsia: true,
     asiaColor: "#26a69a",
     showLondon: true,
@@ -288,14 +290,14 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     showSweeps: true,
   },
   displacement: {
-    enabled: true,
+    enabled: false,
     onlyWithFvg: DEFAULT_ENGINE_CONFIG.displacementOnlyWithFvg,
     bullishColor: "#26a69a",
     bearishColor: "#ef5350",
     maxItems: 25,
   },
   inducement: {
-    enabled: true,
+    enabled: false,
     activeColor: "#f7a600",
     takenColor: "#9598a1",
     maxItems: 10,
@@ -313,6 +315,7 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     minRiskPct: DEFAULT_ENGINE_CONFIG.setupMinRiskPct,
     requireRejectionBody: DEFAULT_ENGINE_CONFIG.setupRequireRejectionBody,
     dcaEnabled: DEFAULT_ENGINE_CONFIG.setupDcaEnabled,
+    showHistory: false,
     maxItems: 5,
     entryColor: "#2962ff",
     slColor: "#ef5350",
@@ -368,8 +371,13 @@ function pickOptionalTimeframe(
   return fallback;
 }
 
-function mergeLayerSettings(raw: unknown): LayerSettings {
+function mergeLayerSettings(
+  raw: unknown,
+  preserveVisibility: boolean = true
+): LayerSettings {
   if (typeof raw !== "object" || raw === null) return DEFAULT_LAYER_SETTINGS;
+  const pickEnabled = (val: unknown, fallback: boolean): boolean =>
+    preserveVisibility && typeof val === "boolean" ? val : fallback;
   const r = raw as Partial<LayerSettings>;
   const sw = r.swings;
   const st = r.structure;
@@ -388,10 +396,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
   const setup = r.tradeSetup;
   return {
     swings: {
-      enabled:
-        typeof sw?.enabled === "boolean"
-          ? sw.enabled
-          : DEFAULT_LAYER_SETTINGS.swings.enabled,
+      enabled: pickEnabled(
+        sw?.enabled,
+        DEFAULT_LAYER_SETTINGS.swings.enabled
+      ),
       internalColor: pickColor(
         sw?.internalColor,
         DEFAULT_LAYER_SETTINGS.swings.internalColor
@@ -414,10 +422,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
       ),
     },
     structure: {
-      enabled:
-        typeof st?.enabled === "boolean"
-          ? st.enabled
-          : DEFAULT_LAYER_SETTINGS.structure.enabled,
+      enabled: pickEnabled(
+        st?.enabled,
+        DEFAULT_LAYER_SETTINGS.structure.enabled
+      ),
       bullishColor: pickColor(
         st?.bullishColor,
         DEFAULT_LAYER_SETTINGS.structure.bullishColor
@@ -428,10 +436,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
       ),
     },
     bosChoch: {
-      enabled:
-        typeof bc?.enabled === "boolean"
-          ? bc.enabled
-          : DEFAULT_LAYER_SETTINGS.bosChoch.enabled,
+      enabled: pickEnabled(
+        bc?.enabled,
+        DEFAULT_LAYER_SETTINGS.bosChoch.enabled
+      ),
       scope: pickScope(bc?.scope, DEFAULT_LAYER_SETTINGS.bosChoch.scope),
       showLabels:
         typeof bc?.showLabels === "boolean"
@@ -453,10 +461,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
       ),
     },
     fvg: {
-      enabled:
-        typeof fvg?.enabled === "boolean"
-          ? fvg.enabled
-          : DEFAULT_LAYER_SETTINGS.fvg.enabled,
+      enabled: pickEnabled(
+        fvg?.enabled,
+        DEFAULT_LAYER_SETTINGS.fvg.enabled
+      ),
       bullishColor: pickColor(
         fvg?.bullishColor,
         DEFAULT_LAYER_SETTINGS.fvg.bullishColor
@@ -489,10 +497,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
       ),
     },
     ifvg: {
-      enabled:
-        typeof ifvg?.enabled === "boolean"
-          ? ifvg.enabled
-          : DEFAULT_LAYER_SETTINGS.ifvg.enabled,
+      enabled: pickEnabled(
+        ifvg?.enabled,
+        DEFAULT_LAYER_SETTINGS.ifvg.enabled
+      ),
       bullishColor: pickColor(
         ifvg?.bullishColor,
         DEFAULT_LAYER_SETTINGS.ifvg.bullishColor
@@ -513,10 +521,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
       ),
     },
     ob: {
-      enabled:
-        typeof ob?.enabled === "boolean"
-          ? ob.enabled
-          : DEFAULT_LAYER_SETTINGS.ob.enabled,
+      enabled: pickEnabled(
+        ob?.enabled,
+        DEFAULT_LAYER_SETTINGS.ob.enabled
+      ),
       bullishColor: pickColor(
         ob?.bullishColor,
         DEFAULT_LAYER_SETTINGS.ob.bullishColor
@@ -549,10 +557,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
       ),
     },
     breakers: {
-      enabled:
-        typeof brk?.enabled === "boolean"
-          ? brk.enabled
-          : DEFAULT_LAYER_SETTINGS.breakers.enabled,
+      enabled: pickEnabled(
+        brk?.enabled,
+        DEFAULT_LAYER_SETTINGS.breakers.enabled
+      ),
       bullishColor: pickColor(
         brk?.bullishColor,
         DEFAULT_LAYER_SETTINGS.breakers.bullishColor
@@ -577,10 +585,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
       ),
     },
     liquidity: {
-      enabled:
-        typeof liq?.enabled === "boolean"
-          ? liq.enabled
-          : DEFAULT_LAYER_SETTINGS.liquidity.enabled,
+      enabled: pickEnabled(
+        liq?.enabled,
+        DEFAULT_LAYER_SETTINGS.liquidity.enabled
+      ),
       scope:
         liq?.scope === "internal" || liq?.scope === "major"
           ? liq.scope
@@ -629,10 +637,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
       ),
     },
     premiumDiscount: {
-      enabled:
-        typeof pd?.enabled === "boolean"
-          ? pd.enabled
-          : DEFAULT_LAYER_SETTINGS.premiumDiscount.enabled,
+      enabled: pickEnabled(
+        pd?.enabled,
+        DEFAULT_LAYER_SETTINGS.premiumDiscount.enabled
+      ),
       showOte:
         typeof pd?.showOte === "boolean"
           ? pd.showOte
@@ -647,10 +655,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
       ),
     },
     sr: {
-      enabled:
-        typeof sr?.enabled === "boolean"
-          ? sr.enabled
-          : DEFAULT_LAYER_SETTINGS.sr.enabled,
+      enabled: pickEnabled(
+        sr?.enabled,
+        DEFAULT_LAYER_SETTINGS.sr.enabled
+      ),
       supportColor: pickColor(
         sr?.supportColor,
         DEFAULT_LAYER_SETTINGS.sr.supportColor
@@ -679,10 +687,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
       ),
     },
     htf: {
-      enabled:
-        typeof htf?.enabled === "boolean"
-          ? htf.enabled
-          : DEFAULT_LAYER_SETTINGS.htf.enabled,
+      enabled: pickEnabled(
+        htf?.enabled,
+        DEFAULT_LAYER_SETTINGS.htf.enabled
+      ),
       mode:
         htf?.mode === "auto" || htf?.mode === "manual"
           ? htf.mode
@@ -711,10 +719,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
           : DEFAULT_LAYER_SETTINGS.htf.showBreakers,
     },
     sessions: {
-      enabled:
-        typeof sess?.enabled === "boolean"
-          ? sess.enabled
-          : DEFAULT_LAYER_SETTINGS.sessions.enabled,
+      enabled: pickEnabled(
+        sess?.enabled,
+        DEFAULT_LAYER_SETTINGS.sessions.enabled
+      ),
       showAsia:
         typeof sess?.showAsia === "boolean"
           ? sess.showAsia
@@ -773,10 +781,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
           : DEFAULT_LAYER_SETTINGS.sessions.showSweeps,
     },
     displacement: {
-      enabled:
-        typeof disp?.enabled === "boolean"
-          ? disp.enabled
-          : DEFAULT_LAYER_SETTINGS.displacement.enabled,
+      enabled: pickEnabled(
+        disp?.enabled,
+        DEFAULT_LAYER_SETTINGS.displacement.enabled
+      ),
       onlyWithFvg:
         typeof disp?.onlyWithFvg === "boolean"
           ? disp.onlyWithFvg
@@ -797,10 +805,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
       ),
     },
     inducement: {
-      enabled:
-        typeof idm?.enabled === "boolean"
-          ? idm.enabled
-          : DEFAULT_LAYER_SETTINGS.inducement.enabled,
+      enabled: pickEnabled(
+        idm?.enabled,
+        DEFAULT_LAYER_SETTINGS.inducement.enabled
+      ),
       activeColor: pickColor(
         idm?.activeColor,
         DEFAULT_LAYER_SETTINGS.inducement.activeColor
@@ -817,10 +825,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
       ),
     },
     tradeSetup: {
-      enabled:
-        typeof setup?.enabled === "boolean"
-          ? setup.enabled
-          : DEFAULT_LAYER_SETTINGS.tradeSetup.enabled,
+      enabled: pickEnabled(
+        setup?.enabled,
+        DEFAULT_LAYER_SETTINGS.tradeSetup.enabled
+      ),
       strictMode:
         typeof setup?.strictMode === "boolean"
           ? setup.strictMode
@@ -875,6 +883,10 @@ function mergeLayerSettings(raw: unknown): LayerSettings {
         typeof setup?.dcaEnabled === "boolean"
           ? setup.dcaEnabled
           : DEFAULT_LAYER_SETTINGS.tradeSetup.dcaEnabled,
+      showHistory: pickEnabled(
+        setup?.showHistory,
+        DEFAULT_LAYER_SETTINGS.tradeSetup.showHistory
+      ),
       maxItems: clampInt(
         setup?.maxItems,
         1,
@@ -904,7 +916,9 @@ export function loadPersistedSettings(
   try {
     if (!storage) return DEFAULT_SETTINGS;
     let raw = storage.getItem(STORAGE_KEY);
+    let preserveVisibility = true;
     if (!raw) {
+      preserveVisibility = false;
       for (const legacyKey of LEGACY_STORAGE_KEYS) {
         raw = storage.getItem(legacyKey);
         if (raw) break;
@@ -929,7 +943,7 @@ export function loadPersistedSettings(
         typeof parsed.autoScale === "boolean"
           ? parsed.autoScale
           : DEFAULT_SETTINGS.autoScale,
-      layers: mergeLayerSettings(parsed.layers),
+      layers: mergeLayerSettings(parsed.layers, preserveVisibility),
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -961,12 +975,12 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     breakers: false,
     liquidity: false,
     premiumDiscount: false,
-    sr: false,
+    sr: true,
     htf: false,
     sessions: false,
     displacement: false,
     inducement: false,
-    tradeSetup: false,
+    tradeSetup: true,
   },
   full: {
     swings: true,

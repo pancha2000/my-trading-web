@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { analyze, type Candle } from "@trading-app/engine";
 import { buildChartMarkers } from "../src/chart/markers.js";
-import { DEFAULT_LAYER_SETTINGS } from "../src/store/useChartStore.js";
+import {
+  applyLayerPreset,
+  DEFAULT_LAYER_SETTINGS,
+} from "../src/store/useChartStore.js";
 
 describe("buildChartMarkers", () => {
   it("returns time-sorted markers and respects layer toggles", () => {
@@ -19,7 +22,8 @@ describe("buildChartMarkers", () => {
     });
 
     const result = analyze(candles);
-    const allMarkers = buildChartMarkers(result, DEFAULT_LAYER_SETTINGS);
+    const allEnabled = applyLayerPreset(DEFAULT_LAYER_SETTINGS, "full");
+    const allMarkers = buildChartMarkers(result, allEnabled);
     expect(allMarkers.length).toBeGreaterThan(0);
 
     for (let i = 1; i < allMarkers.length; i++) {
@@ -29,10 +33,10 @@ describe("buildChartMarkers", () => {
     }
 
     const disabled = buildChartMarkers(result, {
-      ...DEFAULT_LAYER_SETTINGS,
-      swings: { ...DEFAULT_LAYER_SETTINGS.swings, enabled: false },
-      structure: { ...DEFAULT_LAYER_SETTINGS.structure, enabled: false },
-      displacement: { ...DEFAULT_LAYER_SETTINGS.displacement, enabled: false },
+      ...allEnabled,
+      swings: { ...allEnabled.swings, enabled: false },
+      structure: { ...allEnabled.structure, enabled: false },
+      displacement: { ...allEnabled.displacement, enabled: false },
     });
     expect(disabled).toEqual([]);
   });
