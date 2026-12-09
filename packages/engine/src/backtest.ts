@@ -8,6 +8,7 @@ import { detectInducements } from "./inducement.js";
 import type { Timeframe } from "./index.js";
 import { detectLiquidity } from "./liquidity.js";
 import { detectOrderBlocks } from "./ob.js";
+import { detectOrderFlow } from "./orderFlow.js";
 import { detectPremiumDiscount } from "./premiumDiscount.js";
 import {
   createIntlNyTimeResolver,
@@ -55,6 +56,9 @@ export interface BacktestParams {
   readonly requireKillZone: boolean;
   readonly dcaEnabled: boolean;
   readonly maxConcurrentTrades?: number;
+  readonly shockGuard?: boolean;
+  readonly useHybridConfluence?: boolean;
+  readonly twoZoneSplit?: boolean;
   readonly feeRatePerSide?: number;
   readonly slippageRatePerSide?: number;
 }
@@ -261,6 +265,8 @@ export function prepareBacktestContext(
     majorBreaks.breaks,
     internalSwings
   );
+  const srZones = detectSrZones(candles, majorSwings, atr, baseConfig);
+  const orderFlow = detectOrderFlow(candles, atr, baseConfig);
 
   const lastCandle = candles[candles.length - 1];
   const htfInputs: TradeSetupHtfInput[] = [];
@@ -304,6 +310,8 @@ export function prepareBacktestContext(
       inducements,
       premiumDiscount,
       displacements,
+      srZones,
+      orderFlow,
     },
     htfInputs,
   };
@@ -343,7 +351,11 @@ export function computeTradeNetR(
     0,
     costs.slippageRatePerSide ?? DEFAULT_SLIPPAGE_RATE_PER_SIDE
   );
-  const positionFactor = 1 + 0.5 * setup.dcaAdds.length;
+  const initialWeight = setup.zone2Entry !== undefined ? 0.5 : 1.0;
+  let positionFactor = initialWeight;
+  for (const add of setup.dcaAdds) {
+    positionFactor += add.sizeMultiplier;
+  }
   const costR =
     (2 *
       (feeRatePerSide + slippageRatePerSide) *
@@ -504,6 +516,9 @@ export function evaluateBacktestParams(
     setupRequireKillZone: params.requireKillZone,
     setupDcaEnabled: params.dcaEnabled,
     setupMaxConcurrentTrades: params.maxConcurrentTrades ?? 1,
+    setupShockGuard: params.shockGuard,
+    setupUseHybridConfluence: params.useHybridConfluence,
+    setupTwoZoneSplit: params.twoZoneSplit,
     htfContext: {
       overlays: context.htfInputs,
       enabled: context.htfInputs.length > 0,
@@ -560,6 +575,10 @@ export function runBacktest(
     dcaEnabled: params.dcaEnabled ?? baseConfig.setupDcaEnabled,
     maxConcurrentTrades:
       params.maxConcurrentTrades ?? baseConfig.setupMaxConcurrentTrades,
+    shockGuard: params.shockGuard ?? baseConfig.setupShockGuard,
+    useHybridConfluence:
+      params.useHybridConfluence ?? baseConfig.setupUseHybridConfluence,
+    twoZoneSplit: params.twoZoneSplit ?? baseConfig.setupTwoZoneSplit,
     feeRatePerSide: params.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE,
     slippageRatePerSide:
       params.slippageRatePerSide ?? DEFAULT_SLIPPAGE_RATE_PER_SIDE,
@@ -614,6 +633,14 @@ function buildSweepGrid(options: BacktestSuiteOptions): BacktestParams[] {
   const requireRejectionBody =
     options.baselineParams?.requireRejectionBody ??
     DEFAULT_ENGINE_CONFIG.setupRequireRejectionBody;
+  const shockGuard =
+    options.baselineParams?.shockGuard ?? DEFAULT_ENGINE_CONFIG.setupShockGuard;
+  const useHybridConfluence =
+    options.baselineParams?.useHybridConfluence ??
+    DEFAULT_ENGINE_CONFIG.setupUseHybridConfluence;
+  const twoZoneSplit =
+    options.baselineParams?.twoZoneSplit ??
+    DEFAULT_ENGINE_CONFIG.setupTwoZoneSplit;
   const feeRatePerSide =
     options.baselineParams?.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE;
   const slippageRatePerSide =
@@ -641,6 +668,9 @@ function buildSweepGrid(options: BacktestSuiteOptions): BacktestParams[] {
                 requireHtf,
                 requireKillZone,
                 dcaEnabled,
+                shockGuard,
+                useHybridConfluence,
+                twoZoneSplit,
                 feeRatePerSide,
                 slippageRatePerSide,
               });
@@ -716,6 +746,13 @@ export function runBacktestSuite(
         "required",
     requireKillZone: options.baselineParams?.requireKillZone ?? false,
     dcaEnabled: false,
+    shockGuard:
+      options.baselineParams?.shockGuard ?? baseConfig.setupShockGuard,
+    useHybridConfluence:
+      options.baselineParams?.useHybridConfluence ??
+      baseConfig.setupUseHybridConfluence,
+    twoZoneSplit:
+      options.baselineParams?.twoZoneSplit ?? baseConfig.setupTwoZoneSplit,
     feeRatePerSide:
       options.baselineParams?.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE,
     slippageRatePerSide:
@@ -904,6 +941,101 @@ export const DEFAULT_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
       requireHtf: false,
       requireKillZone: false,
       dcaEnabled: false,
+      feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
+      slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+    },
+  },
+];
+
+export const PHASE_93_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
+  {
+    label: "8c Baseline",
+    params: {
+      strictMode: true,
+      exitMode: "singleTp",
+      triggerLookbackBars: 15,
+      htfMode: "score",
+      minRr: 2,
+      entryMode: "midpoint",
+      slAtrBuffer: 0.1,
+      maxRiskAtr: 3.0,
+      minRiskPct: 0.004,
+      requireRejectionBody: false,
+      requireHtf: false,
+      requireKillZone: false,
+      dcaEnabled: false,
+      shockGuard: false,
+      useHybridConfluence: false,
+      twoZoneSplit: false,
+      feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
+      slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+    },
+  },
+  {
+    label: "9.3 Hybrid (Single TP)",
+    params: {
+      strictMode: true,
+      exitMode: "singleTp",
+      triggerLookbackBars: 15,
+      htfMode: "score",
+      minRr: 2,
+      entryMode: "midpoint",
+      slAtrBuffer: 0.1,
+      maxRiskAtr: 3.0,
+      minRiskPct: 0.004,
+      requireRejectionBody: false,
+      requireHtf: false,
+      requireKillZone: false,
+      dcaEnabled: false,
+      shockGuard: true,
+      useHybridConfluence: true,
+      twoZoneSplit: false,
+      feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
+      slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+    },
+  },
+  {
+    label: "9.3 Hybrid (Structure BE)",
+    params: {
+      strictMode: true,
+      exitMode: "structureBe",
+      triggerLookbackBars: 15,
+      htfMode: "score",
+      minRr: 2,
+      entryMode: "midpoint",
+      slAtrBuffer: 0.1,
+      maxRiskAtr: 3.0,
+      minRiskPct: 0.004,
+      requireRejectionBody: false,
+      requireHtf: false,
+      requireKillZone: false,
+      dcaEnabled: false,
+      shockGuard: true,
+      useHybridConfluence: true,
+      twoZoneSplit: false,
+      feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
+      slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+    },
+  },
+  {
+    label: "9.3 Hybrid (Two-Zone Split)",
+    params: {
+      strictMode: true,
+      exitMode: "singleTp",
+      triggerLookbackBars: 15,
+      htfMode: "score",
+      minRr: 2,
+      entryMode: "midpoint",
+      slAtrBuffer: 0.1,
+      maxRiskAtr: 3.0,
+      minRiskPct: 0.004,
+      requireRejectionBody: false,
+      requireHtf: false,
+      requireKillZone: false,
+      dcaEnabled: false,
+      shockGuard: true,
+      useHybridConfluence: true,
+      twoZoneSplit: true,
       feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
       slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
     },

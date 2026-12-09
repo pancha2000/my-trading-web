@@ -1,34 +1,40 @@
 import { TIMEFRAME_SECONDS, type Timeframe } from "./index.js";
-import type {
-  AnalysisResult,
-  BreakerBlock,
-  Candle,
-  DisplacementCandle,
-  FvgZone,
-  InducementPoint,
-  KillZoneBand,
-  LiquidityLevel,
-  LiquidityLevelSweep,
-  LiquiditySweepRecord,
-  OrderBlock,
-  PremiumDiscountRange,
-  SessionLevel,
-  SessionSweep,
-  StructureBreak,
-  StructureLabel,
-  SwingPoint,
-  TradeDcaAdd,
-  TradeDirection,
-  TradeEntryMode,
-  TradeExitMode,
-  TradeHtfMode,
-  TradePoiKind,
-  TradeSetup,
-  TradeSetupFunnel,
-  TradeSetupStats,
-  TradeSetupStatus,
-  TrendDirection,
+import { isInShockCooldown } from "./orderFlow.js";
+import {
+  DEFAULT_ENGINE_CONFIG,
+  type AnalysisResult,
+  type BreakerBlock,
+  type Candle,
+  type DisplacementCandle,
+  type FvgZone,
+  type InducementPoint,
+  type KillZoneBand,
+  type LiquidityLevel,
+  type LiquidityLevelSweep,
+  type LiquiditySweepRecord,
+  type OrderBlock,
+  type OrderFlowResult,
+  type PremiumDiscountRange,
+  type SessionLevel,
+  type SessionSweep,
+  type SrZone,
+  type StructureBreak,
+  type StructureLabel,
+  type SwingPoint,
+  type TradeDcaAdd,
+  type TradeDirection,
+  type TradeEntryMode,
+  type TradeExitMode,
+  type TradeHtfMode,
+  type TradePoiKind,
+  type TradeRiskTier,
+  type TradeSetup,
+  type TradeSetupFunnel,
+  type TradeSetupStats,
+  type TradeSetupStatus,
+  type TrendDirection,
 } from "./types.js";
+import { computeVolumeProfileWindow } from "./volumeProfile.js";
 
 export interface TradeSetupHtfInput {
   readonly htf: Timeframe;
@@ -55,6 +61,11 @@ export interface TradeSetupConfig {
   readonly setupRequireKillZone?: boolean;
   readonly setupDcaEnabled?: boolean;
   readonly setupMaxConcurrentTrades?: number;
+  readonly setupShockGuard?: boolean;
+  readonly setupUseHybridConfluence?: boolean;
+  readonly setupTwoZoneSplit?: boolean;
+  readonly vpLookbackCandles?: number;
+  readonly vpBins?: number;
   readonly htfContext?: TradeSetupHtfContext;
 }
 
@@ -74,6 +85,9 @@ const SCORE_PD = 15;
 const SCORE_OTE = 10;
 const SCORE_KZ = 15;
 const SCORE_DISP = 10;
+const SCORE_VP = 10;
+const SCORE_SR = 10;
+const SCORE_ABS = 10;
 
 interface PoiCandidate {
   readonly kind: TradePoiKind;
@@ -116,6 +130,7 @@ interface MutableSetup {
   readonly score: number;
   readonly reasons: readonly string[];
   readonly reasonsLine: string;
+  readonly exitMode: TradeExitMode;
   readonly strictMode: boolean;
   readonly htfAligned: boolean;
   readonly hasSweep: boolean;
@@ -128,6 +143,14 @@ interface MutableSetup {
   readonly dcaAdds: TradeDcaAdd[];
   readonly usedDcaTriggerIds: Set<string>;
   pendingDcaTriggerId: string | null;
+  riskTier: TradeRiskTier;
+  riskMultiplier: 1 | 0.5;
+  readonly hasVpConfluence: boolean;
+  readonly hasSrConfluence: boolean;
+  readonly hasAbsorption: boolean;
+  zone2Entry?: number;
+  atrValue?: number;
+  runnerBeArmed: boolean;
   readonly formedAt: number;
   readonly formIndex: number;
   status: TradeSetupStatus;
@@ -141,13 +164,33 @@ interface MutableSetup {
   realizedR: number | null;
 }
 
+function computeRiskTier(
+  htfAligned: boolean,
+  score: number,
+  atrVal: number,
+  entry: number
+): { readonly riskTier: TradeRiskTier; readonly riskMultiplier: 1 | 0.5 } {
+  const highVol =
+    atrVal > 0 && entry > 0 ? atrVal / Math.max(entry, 1e-9) > 0.03 : false;
+  const riskTier: TradeRiskTier =
+    htfAligned && score >= 75 && !highVol ? "full" : "half";
+  return {
+    riskTier,
+    riskMultiplier: riskTier === "full" ? 1 : 0.5,
+  };
+}
+
 function computePositionR(setup: MutableSetup, exitPrice: number): number {
   const dirSign = setup.direction === "long" ? 1 : -1;
+  const initialWeight = setup.zone2Entry !== undefined ? 0.5 : 1.0;
+  const entryR =
+    exitPrice === setup.stopLoss
+      ? -1
+      : (dirSign * (exitPrice - setup.entry)) / setup.risk;
   if (setup.dcaAdds.length === 0) {
-    if (exitPrice === setup.stopLoss) return -1;
-    return (dirSign * (exitPrice - setup.entry)) / setup.risk;
+    return initialWeight * entryR;
   }
-  let totalR = (dirSign * (exitPrice - setup.entry)) / setup.risk;
+  let totalR = initialWeight * entryR;
   for (const add of setup.dcaAdds) {
     totalR +=
       (add.sizeMultiplier * dirSign * (exitPrice - add.price)) / setup.risk;
@@ -185,6 +228,13 @@ function toImmutableSetup(s: MutableSetup): TradeSetup {
     hasDisplacement: s.hasDisplacement,
     dcaEnabled: s.dcaEnabled,
     dcaAdds: [...s.dcaAdds],
+    riskTier: s.riskTier,
+    riskMultiplier: s.riskMultiplier,
+    hasVpConfluence: s.hasVpConfluence,
+    hasSrConfluence: s.hasSrConfluence,
+    hasAbsorption: s.hasAbsorption,
+    ...(s.zone2Entry !== undefined ? { zone2Entry: s.zone2Entry } : {}),
+    ...(s.atrValue !== undefined ? { atrValue: s.atrValue } : {}),
     formedAt: s.formedAt,
     formIndex: s.formIndex,
     status: s.status,
@@ -296,6 +346,9 @@ function buildScoreAndReasons(params: {
   readonly inOteZone: boolean;
   readonly inKillZone: boolean;
   readonly hasDisplacement: boolean;
+  readonly hasVpConfluence?: boolean;
+  readonly hasSrConfluence?: boolean;
+  readonly hasAbsorption?: boolean;
 }): {
   readonly score: number;
   readonly reasons: string[];
@@ -333,6 +386,18 @@ function buildScoreAndReasons(params: {
   if (params.hasDisplacement) {
     score += SCORE_DISP;
     reasons.push("Displacement");
+  }
+  if (params.hasVpConfluence) {
+    score += SCORE_VP;
+    reasons.push("VP");
+  }
+  if (params.hasSrConfluence) {
+    score += SCORE_SR;
+    reasons.push("S/R");
+  }
+  if (params.hasAbsorption) {
+    score += SCORE_ABS;
+    reasons.push("ABS");
   }
 
   return {
@@ -373,7 +438,8 @@ function computeWorstCaseLossR(
   candidateAddPrice: number
 ): number {
   const dirSign = setup.direction === "long" ? 1 : -1;
-  let worstR = 1.0;
+  const initialWeight = setup.zone2Entry !== undefined ? 0.5 : 1.0;
+  let worstR = initialWeight;
   for (const add of setup.dcaAdds) {
     worstR +=
       (add.sizeMultiplier * dirSign * (add.price - setup.stopLoss)) /
@@ -385,9 +451,11 @@ function computeWorstCaseLossR(
 }
 
 function updateEffectiveEntry(setup: MutableSetup): void {
-  const totalWeight = 1 + 0.5 * setup.dcaAdds.length;
-  let weightedSum = setup.entry;
+  const initialWeight = setup.zone2Entry !== undefined ? 0.5 : 1.0;
+  let totalWeight = initialWeight;
+  let weightedSum = initialWeight * setup.entry;
   for (const add of setup.dcaAdds) {
+    totalWeight += add.sizeMultiplier;
     weightedSum += add.sizeMultiplier * add.price;
   }
   setup.effectiveEntry = weightedSum / totalWeight;
@@ -395,15 +463,21 @@ function updateEffectiveEntry(setup: MutableSetup): void {
 
 function evaluateStopAndTargets(
   setup: MutableSetup,
-  candle: Candle
+  candle: Candle,
+  internalBosList: readonly StructureBreak[] = []
 ): boolean {
   const dir = setup.direction;
+  const wantedDir: "bullish" | "bearish" =
+    dir === "long" ? "bullish" : "bearish";
+  const hasAlignedBosAfterFill = internalBosList.some(
+    (b) =>
+      b.direction === wantedDir &&
+      (setup.filledAt === undefined || b.formedAt > setup.filledAt)
+  );
   const hitOriginalSl =
     dir === "long"
       ? candle.low <= setup.stopLoss
       : candle.high >= setup.stopLoss;
-  const hitBeSl =
-    dir === "long" ? candle.low <= setup.entry : candle.high >= setup.entry;
   const hitTp1 =
     dir === "long" ? candle.high >= setup.tp1 : candle.low <= setup.tp1;
   const tp2Price = setup.tp2;
@@ -442,16 +516,46 @@ function evaluateStopAndTargets(
         setup.resolvedAt = candle.time;
         return true;
       }
+      if (setup.exitMode === "partialBe") {
+        setup.runnerBeArmed = true;
+      } else if (setup.exitMode === "structureBe") {
+        const closeBeyondTp1 =
+          dir === "long" ? candle.close > setup.tp1 : candle.close < setup.tp1;
+        if (closeBeyondTp1 || hasAlignedBosAfterFill) {
+          setup.runnerBeArmed = true;
+        }
+      }
       setup.realizedR = 0.5 * r1;
       return false;
+    }
+
+    if (setup.zone2Entry !== undefined && setup.dcaAdds.length === 0) {
+      const z2 = setup.zone2Entry;
+      const touchedZone2 =
+        dir === "long" ? candle.low <= z2 : candle.high >= z2;
+      if (touchedZone2) {
+        setup.dcaAdds.push({
+          poiId: "zone2",
+          poiKind: setup.poiKind,
+          price: z2,
+          sizeMultiplier: 0.5,
+          filledAt: candle.time,
+        });
+        updateEffectiveEntry(setup);
+      }
     }
     return false;
   }
 
   if (setup.status === "tp1") {
-    // Remaining 50% stop is at Breakeven (setup.entry); check BE stop BEFORE TP2
-    if (hitBeSl) {
-      setup.realizedR = 0.5 * computePositionR(setup, setup.tp1);
+    const useBeStop = setup.exitMode !== "structureBe" || setup.runnerBeArmed;
+    const runnerSl = useBeStop ? setup.effectiveEntry : setup.stopLoss;
+    const hitRunnerSl =
+      dir === "long" ? candle.low <= runnerSl : candle.high >= runnerSl;
+    if (hitRunnerSl) {
+      setup.realizedR =
+        0.5 * computePositionR(setup, setup.tp1) +
+        0.5 * computePositionR(setup, runnerSl);
       setup.resolvedAt = candle.time;
       return true;
     }
@@ -463,6 +567,13 @@ function evaluateStopAndTargets(
       const r2 = computePositionR(setup, hitTp2Price);
       setup.realizedR = 0.5 * r1 + 0.5 * r2;
       return true;
+    }
+    if (setup.exitMode === "structureBe" && !setup.runnerBeArmed) {
+      const closeBeyondTp1 =
+        dir === "long" ? candle.close > setup.tp1 : candle.close < setup.tp1;
+      if (closeBeyondTp1 || hasAlignedBosAfterFill) {
+        setup.runnerBeArmed = true;
+      }
     }
   }
 
@@ -490,6 +601,8 @@ export interface TradeSetupEngineInputs {
   readonly inducements: readonly InducementPoint[];
   readonly premiumDiscount: readonly PremiumDiscountRange[];
   readonly displacements: readonly DisplacementCandle[];
+  readonly srZones?: readonly SrZone[];
+  readonly orderFlow?: OrderFlowResult;
 }
 
 /**
@@ -526,6 +639,7 @@ export function detectTradeSetupsWithDiagnostics(
     noTargetOrLowRr: 0,
     failedKillZone: 0,
     failedHtf: 0,
+    blockedByShock: 0,
     alreadyInTrade: 0,
     expiredOnOpen: 0,
     filled: 0,
@@ -550,6 +664,15 @@ export function detectTradeSetupsWithDiagnostics(
   const requireRejectionBody = config.setupRequireRejectionBody ?? false;
   const requireKillZone = config.setupRequireKillZone ?? false;
   const dcaEnabled = config.setupDcaEnabled ?? false;
+  const shockGuard = config.setupShockGuard ?? DEFAULT_ENGINE_CONFIG.setupShockGuard;
+  const useHybridConfluence =
+    config.setupUseHybridConfluence ??
+    DEFAULT_ENGINE_CONFIG.setupUseHybridConfluence;
+  const twoZoneSplit =
+    config.setupTwoZoneSplit ?? DEFAULT_ENGINE_CONFIG.setupTwoZoneSplit;
+  const vpLookbackCandles =
+    config.vpLookbackCandles ?? DEFAULT_ENGINE_CONFIG.vpLookbackCandles;
+  const vpBins = config.vpBins ?? DEFAULT_ENGINE_CONFIG.vpBins;
   const maxConcurrentTrades = Math.max(
     1,
     Math.floor(config.setupMaxConcurrentTrades ?? 1)
@@ -734,16 +857,28 @@ export function detectTradeSetupsWithDiagnostics(
   }
   triggers.sort((a, b) => a.index - b.index || a.time - b.time);
 
-  // Index internal CHoCHs per candle index for Strict Smart DCA
+  // Index internal CHoCHs per candle index for Strict Smart DCA & internal BOS for Structure BE
   const internalChochByIdx = new Map<number, StructureBreak[]>();
+  const internalBosByIdx = new Map<number, StructureBreak[]>();
   for (const b of inputs.internalBreaks) {
-    if (b.type !== "CHoCH") continue;
     const idx = timeToIndex.get(b.formedAt);
     if (idx === undefined) continue;
-    const list = internalChochByIdx.get(idx);
-    if (list) list.push(b);
-    else internalChochByIdx.set(idx, [b]);
+    if (b.type === "CHoCH") {
+      const list = internalChochByIdx.get(idx);
+      if (list) list.push(b);
+      else internalChochByIdx.set(idx, [b]);
+    } else {
+      const list = internalBosByIdx.get(idx);
+      if (list) list.push(b);
+      else internalBosByIdx.set(idx, [b]);
+    }
   }
+
+  const sortedSrZones = [...(inputs.srZones ?? [])].sort(
+    (a, b) => a.formIndex - b.formIndex || a.formedAt - b.formedAt
+  );
+  const absorptions = inputs.orderFlow?.absorptions ?? [];
+  const shocks = inputs.orderFlow?.shocks ?? [];
 
   // Build causal opposing targets list
   const targets: TargetCandidate[] = [];
@@ -786,13 +921,16 @@ export function detectTradeSetupsWithDiagnostics(
   const openSetups: MutableSetup[] = [];
   const activePois: PoiCandidate[] = [];
   const activeTargets: TargetCandidate[] = [];
+  const activeSrZones: SrZone[] = [];
   const triggeredPoiIds = new Set<string>();
 
   let poiPtr = 0;
   let targetPtr = 0;
+  let srPtr = 0;
   let triggerPtr = 0;
   let breakPtr = 0;
   let pdPtr = 0;
+  let absStartPtr = 0;
 
   let currentMajorBreak: StructureBreak | null = null;
   let currentPd: PremiumDiscountRange | null = null;
@@ -858,13 +996,35 @@ export function detectTradeSetupsWithDiagnostics(
           setup.tp1Rr = newTp1Rr;
           setup.tp2Rr = newTp2Rr;
           setup.rewardRisk = newRewardRisk;
+          setup.atrValue = fillAtrVal;
+          if (setup.zone2Entry !== undefined) {
+            const validZ2 =
+              setup.direction === "long"
+                ? setup.stopLoss < setup.zone2Entry && setup.zone2Entry < openPrice
+                : openPrice < setup.zone2Entry && setup.zone2Entry < setup.stopLoss;
+            if (!validZ2) {
+              setup.zone2Entry = openPrice + 0.5 * (setup.stopLoss - openPrice);
+            }
+          }
+          const updatedTier = computeRiskTier(
+            setup.htfAligned,
+            setup.score,
+            fillAtrVal,
+            openPrice
+          );
+          setup.riskTier = updatedTier.riskTier;
+          setup.riskMultiplier = updatedTier.riskMultiplier;
           setup.status = "active";
           setup.filledAt = candle.time;
           setup.filledIndex = i;
           funnel.filled += 1;
 
           // Evaluate stop loss BEFORE TP on the fill candle itself
-          const done = evaluateStopAndTargets(setup, candle);
+          const done = evaluateStopAndTargets(
+            setup,
+            candle,
+            internalBosByIdx.get(i) ?? []
+          );
           if (done) {
             openSetups.splice(sIdx, 1);
           }
@@ -934,7 +1094,11 @@ export function detectTradeSetupsWithDiagnostics(
         }
       }
 
-      const done = evaluateStopAndTargets(setup, candle);
+      const done = evaluateStopAndTargets(
+        setup,
+        candle,
+        internalBosByIdx.get(i) ?? []
+      );
       if (done) {
         openSetups.splice(sIdx, 1);
       }
@@ -1028,6 +1192,38 @@ export function detectTradeSetupsWithDiagnostics(
       if (p.goneAt !== undefined && p.goneAt <= candle.time) {
         activePois.splice(idx, 1);
       }
+    }
+
+    while (
+      srPtr < sortedSrZones.length &&
+      (sortedSrZones[srPtr]?.formIndex ?? Number.POSITIVE_INFINITY) <= i
+    ) {
+      const z = sortedSrZones[srPtr];
+      if (
+        z &&
+        z.formedAt <= candle.time &&
+        (z.expiredAt === undefined || z.expiredAt > candle.time) &&
+        (z.mergedAt === undefined || z.mergedAt > candle.time)
+      ) {
+        activeSrZones.push(z);
+      }
+      srPtr += 1;
+    }
+    for (let idx = activeSrZones.length - 1; idx >= 0; idx--) {
+      const z = activeSrZones[idx];
+      if (!z) continue;
+      if (
+        (z.expiredAt !== undefined && z.expiredAt <= candle.time) ||
+        (z.mergedAt !== undefined && z.mergedAt <= candle.time)
+      ) {
+        activeSrZones.splice(idx, 1);
+      }
+    }
+    while (
+      absStartPtr < absorptions.length &&
+      (absorptions[absStartPtr]?.candleIndex ?? Number.POSITIVE_INFINITY) < i - 2
+    ) {
+      absStartPtr += 1;
     }
 
     // 3. Evaluate DCA triggers on active trades (Strict: internal CHoCH in drawdown -> next open; Legacy: deeper POI)
@@ -1125,6 +1321,11 @@ export function detectTradeSetupsWithDiagnostics(
     }
     if (openTradeCount >= maxConcurrentTrades) {
       funnel.alreadyInTrade += 1;
+      continue;
+    }
+
+    if (shockGuard && isInShockCooldown(shocks, i)) {
+      funnel.blockedByShock += 1;
       continue;
     }
 
@@ -1229,7 +1430,48 @@ export function detectTradeSetupsWithDiagnostics(
       continue;
     }
 
-    // Find unconsumed opposing targets meeting exitMode R:R thresholds
+    // Lazy hybrid confluences (computed only after cheap filters pass, strictly up to bar i)
+    const vp = useHybridConfluence
+      ? computeVolumeProfileWindow(candles, i, vpLookbackCandles, vpBins)
+      : null;
+
+    let hasVpConfluence = false;
+    if (useHybridConfluence && vp !== null) {
+      const vpTol = 0.5 * atrVal;
+      const nearPoi = (price: number) =>
+        price >= chosenPoi.low - vpTol && price <= chosenPoi.high + vpTol;
+      hasVpConfluence =
+        nearPoi(vp.poc) ||
+        (tradeDir === "long" ? nearPoi(vp.val) : nearPoi(vp.vah));
+    }
+
+    let hasSrConfluence = false;
+    if (useHybridConfluence) {
+      for (const z of activeSrZones) {
+        if (chosenPoi.low > z.high || chosenPoi.high < z.low) continue;
+        const causalSideOk =
+          tradeDir === "long" ? candle.close >= z.low : candle.close <= z.high;
+        if (causalSideOk) {
+          hasSrConfluence = true;
+          break;
+        }
+      }
+    }
+
+    let hasAbsorption = false;
+    if (useHybridConfluence) {
+      const wantedAbsDir = tradeDir === "long" ? "bullish" : "bearish";
+      for (let aIdx = absStartPtr; aIdx < absorptions.length; aIdx++) {
+        const a = absorptions[aIdx];
+        if (!a || a.candleIndex > i) break;
+        if (a.direction === wantedAbsDir) {
+          hasAbsorption = true;
+          break;
+        }
+      }
+    }
+
+    // Find unconsumed opposing targets (and untouched causal VP magnets) meeting exitMode R:R thresholds
     const targetSide = tradeDir === "long" ? "high" : "low";
     const candidatePrices: number[] = [];
     for (const tgt of activeTargets) {
@@ -1237,6 +1479,18 @@ export function detectTradeSetupsWithDiagnostics(
       const dist = tradeDir === "long" ? tgt.price - entry : entry - tgt.price;
       if (dist >= risk) {
         candidatePrices.push(tgt.price);
+      }
+    }
+    if (useHybridConfluence && vp !== null) {
+      const vpTargets =
+        tradeDir === "long" ? [vp.poc, vp.vah] : [vp.poc, vp.val];
+      for (const p of vpTargets) {
+        const untouched =
+          tradeDir === "long" ? p > candle.high : p < candle.low;
+        const dist = tradeDir === "long" ? p - entry : entry - p;
+        if (untouched && dist >= risk) {
+          candidatePrices.push(p);
+        }
       }
     }
     if (candidatePrices.length === 0) {
@@ -1333,7 +1587,49 @@ export function detectTradeSetupsWithDiagnostics(
       inOteZone,
       inKillZone,
       hasDisplacement,
+      hasVpConfluence,
+      hasSrConfluence,
+      hasAbsorption,
     });
+
+    let zone2Entry: number | undefined;
+    if (twoZoneSplit) {
+      let bestZ2: number | null = null;
+      let bestZ2Priority = -1;
+      for (const p of activePois) {
+        if (p.id === chosenPoi.id || p.direction !== majorTrend) continue;
+        if (triggeredPoiIds.has(p.id)) continue;
+        const candPrice =
+          entryMode === "nearEdge"
+            ? tradeDir === "long"
+              ? p.high
+              : p.low
+            : (p.low + p.high) / 2;
+        const inside =
+          tradeDir === "long"
+            ? stopLoss < candPrice && candPrice < entry
+            : entry < candPrice && candPrice < stopLoss;
+        if (!inside) continue;
+        const prio = poiPriority[p.kind];
+        if (
+          bestZ2 === null ||
+          prio > bestZ2Priority ||
+          (prio === bestZ2Priority &&
+            (tradeDir === "long" ? candPrice > bestZ2 : candPrice < bestZ2))
+        ) {
+          bestZ2 = candPrice;
+          bestZ2Priority = prio;
+        }
+      }
+      zone2Entry = bestZ2 ?? entry + 0.5 * (stopLoss - entry);
+    }
+
+    const riskTierInfo = computeRiskTier(
+      htfEval.htfAligned,
+      scored.score,
+      atrVal,
+      entry
+    );
 
     triggeredPoiIds.add(chosenPoi.id);
     const setup: MutableSetup = {
@@ -1355,6 +1651,7 @@ export function detectTradeSetupsWithDiagnostics(
       score: scored.score,
       reasons: scored.reasons,
       reasonsLine: scored.reasonsLine,
+      exitMode,
       strictMode,
       htfAligned: htfEval.htfAligned,
       hasSweep,
@@ -1367,6 +1664,14 @@ export function detectTradeSetupsWithDiagnostics(
       dcaAdds: [],
       usedDcaTriggerIds: new Set([chosenPoi.id]),
       pendingDcaTriggerId: null,
+      riskTier: riskTierInfo.riskTier,
+      riskMultiplier: riskTierInfo.riskMultiplier,
+      hasVpConfluence,
+      hasSrConfluence,
+      hasAbsorption,
+      ...(zone2Entry !== undefined ? { zone2Entry } : {}),
+      atrValue: atrVal,
+      runnerBeArmed: false,
       formedAt: candle.time,
       formIndex: i,
       status: "pending",
@@ -1473,7 +1778,21 @@ export function applyHtfAlignmentToTradeSetups(
     if (!htfEval.passed) continue;
 
     if (htfEval.htfAligned === setup.htfAligned) {
-      out.push(setup);
+      const tier = computeRiskTier(
+        setup.htfAligned,
+        setup.score,
+        setup.atrValue ?? 0,
+        setup.entry
+      );
+      if (tier.riskTier === setup.riskTier) {
+        out.push(setup);
+      } else {
+        out.push({
+          ...setup,
+          riskTier: tier.riskTier,
+          riskMultiplier: tier.riskMultiplier,
+        });
+      }
       continue;
     }
 
@@ -1487,7 +1806,16 @@ export function applyHtfAlignmentToTradeSetups(
       inOteZone: setup.inOteZone,
       inKillZone: setup.inKillZone,
       hasDisplacement: setup.hasDisplacement,
+      hasVpConfluence: setup.hasVpConfluence,
+      hasSrConfluence: setup.hasSrConfluence,
+      hasAbsorption: setup.hasAbsorption,
     });
+    const tier = computeRiskTier(
+      htfEval.htfAligned,
+      scored.score,
+      setup.atrValue ?? 0,
+      setup.entry
+    );
 
     out.push({
       ...setup,
@@ -1495,6 +1823,8 @@ export function applyHtfAlignmentToTradeSetups(
       score: scored.score,
       reasons: scored.reasons,
       reasonsLine: scored.reasonsLine,
+      riskTier: tier.riskTier,
+      riskMultiplier: tier.riskMultiplier,
     });
   }
   return out;

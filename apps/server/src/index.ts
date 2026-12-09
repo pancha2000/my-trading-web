@@ -7,6 +7,7 @@ import {
   DEFAULT_HTF_MAPPING,
   DEFAULT_MATRIX_VARIANTS,
   DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+  PHASE_93_MATRIX_VARIANTS,
   TIMEFRAME_SECONDS,
   evaluateWalkForwardComparisonMatrix,
   isTimeframe,
@@ -493,7 +494,8 @@ export function createApp(options: ServerOptions = {}) {
               ? { strictMode: rawBase["strictMode"] }
               : {}),
             ...(rawBase["exitMode"] === "singleTp" ||
-            rawBase["exitMode"] === "partialBe"
+            rawBase["exitMode"] === "partialBe" ||
+            rawBase["exitMode"] === "structureBe"
               ? { exitMode: rawBase["exitMode"] }
               : {}),
             ...(typeof rawBase["triggerLookbackBars"] === "number"
@@ -511,6 +513,15 @@ export function createApp(options: ServerOptions = {}) {
               : {}),
             ...(typeof rawBase["requireRejectionBody"] === "boolean"
               ? { requireRejectionBody: rawBase["requireRejectionBody"] }
+              : {}),
+            ...(typeof rawBase["shockGuard"] === "boolean"
+              ? { shockGuard: rawBase["shockGuard"] }
+              : {}),
+            ...(typeof rawBase["useHybridConfluence"] === "boolean"
+              ? { useHybridConfluence: rawBase["useHybridConfluence"] }
+              : {}),
+            ...(typeof rawBase["twoZoneSplit"] === "boolean"
+              ? { twoZoneSplit: rawBase["twoZoneSplit"] }
               : {}),
             ...(typeof rawBase["feeRatePerSide"] === "number"
               ? { feeRatePerSide: rawBase["feeRatePerSide"] }
@@ -583,6 +594,10 @@ export function createApp(options: ServerOptions = {}) {
         ? Math.floor(body["candleLimit"])
         : 10_000;
     const candleLimit = Math.max(200, Math.min(25_000, rawLimit));
+    const variants =
+      body["preset"] === "phase93"
+        ? PHASE_93_MATRIX_VARIANTS
+        : DEFAULT_MATRIX_VARIANTS;
 
     try {
       const rows: MatrixComparisonRow[] = [];
@@ -631,7 +646,7 @@ export function createApp(options: ServerOptions = {}) {
               tf,
               candles,
               htfSeries,
-              DEFAULT_MATRIX_VARIANTS
+              variants
             )
           );
         }

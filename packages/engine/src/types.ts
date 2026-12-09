@@ -230,6 +230,9 @@ export interface EngineConfig {
   readonly setupRequireKillZone: boolean;
   readonly setupDcaEnabled: boolean;
   readonly setupMaxConcurrentTrades: number;
+  readonly setupShockGuard: boolean;
+  readonly setupUseHybridConfluence: boolean;
+  readonly setupTwoZoneSplit: boolean;
   readonly vpLookbackCandles: number;
   readonly vpBins: number;
   readonly shockAtrMultiple: number;
@@ -265,6 +268,9 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   setupRequireKillZone: false,
   setupDcaEnabled: false,
   setupMaxConcurrentTrades: 1,
+  setupShockGuard: true,
+  setupUseHybridConfluence: true,
+  setupTwoZoneSplit: false,
   vpLookbackCandles: 200,
   vpBins: 48,
   shockAtrMultiple: 3.5,
@@ -404,7 +410,8 @@ export interface InducementPoint {
 
 export type ObInvalidateMode = "wick" | "body";
 export type TradeHtfMode = "required" | "score";
-export type TradeExitMode = "singleTp" | "partialBe";
+export type TradeExitMode = "singleTp" | "partialBe" | "structureBe";
+export type TradeRiskTier = "full" | "half";
 export type TradeDirection = "long" | "short";
 export type TradeEntryMode = "midpoint" | "nearEdge";
 export type TradePoiKind = "ob" | "fvg" | "breaker";
@@ -453,6 +460,13 @@ export interface TradeSetup {
   readonly hasDisplacement: boolean;
   readonly dcaEnabled: boolean;
   readonly dcaAdds: readonly TradeDcaAdd[];
+  readonly riskTier: TradeRiskTier;
+  readonly riskMultiplier: 1 | 0.5;
+  readonly hasVpConfluence: boolean;
+  readonly hasSrConfluence: boolean;
+  readonly hasAbsorption: boolean;
+  readonly zone2Entry?: number;
+  readonly atrValue?: number;
   readonly formedAt: number;
   readonly formIndex: number;
   readonly status: TradeSetupStatus;
@@ -492,6 +506,7 @@ export interface TradeSetupFunnel {
   readonly noTargetOrLowRr: number;
   readonly failedKillZone: number;
   readonly failedHtf: number;
+  readonly blockedByShock: number;
   readonly alreadyInTrade: number;
   readonly expiredOnOpen: number;
   readonly filled: number;

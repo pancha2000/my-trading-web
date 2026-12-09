@@ -2390,6 +2390,7 @@ export function AnalysisPanel() {
                 >
                   <option value="singleTp">Single TP</option>
                   <option value="partialBe">Partial + BE</option>
+                  <option value="structureBe">Structure BE</option>
                 </select>
               </label>
 
@@ -2596,6 +2597,51 @@ export function AnalysisPanel() {
                     updateLayers((prev) => ({
                       ...prev,
                       tradeSetup: { ...prev.tradeSetup, maxItems: val },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Shock Guard</span>
+                <input
+                  type="checkbox"
+                  checked={layers.tradeSetup.shockGuard}
+                  onChange={(e) => {
+                    const shockGuard = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, shockGuard },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Hybrid Confluence</span>
+                <input
+                  type="checkbox"
+                  checked={layers.tradeSetup.useHybridConfluence}
+                  onChange={(e) => {
+                    const useHybridConfluence = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, useHybridConfluence },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Two-Zone Split</span>
+                <input
+                  type="checkbox"
+                  checked={layers.tradeSetup.twoZoneSplit}
+                  onChange={(e) => {
+                    const twoZoneSplit = e.target.checked;
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: { ...prev.tradeSetup, twoZoneSplit },
                     }));
                   }}
                 />

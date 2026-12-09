@@ -543,6 +543,10 @@ describe("no look-ahead property", () => {
       setupHtfMode: "score" as const,
       setupMinRr: 1.5,
       setupDcaEnabled: true,
+      setupShockGuard: true,
+      setupUseHybridConfluence: true,
+      setupTwoZoneSplit: true,
+      setupExitMode: "structureBe" as const,
     };
     const full = analyze(candles, config);
     for (const k of [40, 80, 120, 160, 200]) {

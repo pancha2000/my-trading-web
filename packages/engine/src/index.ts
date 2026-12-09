@@ -74,6 +74,7 @@ export {
   DEFAULT_FEE_RATE_PER_SIDE,
   DEFAULT_MATRIX_VARIANTS,
   DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+  PHASE_93_MATRIX_VARIANTS,
   aggregateMatrixRows,
   computeTradeNetR,
   evaluateBacktestParams,

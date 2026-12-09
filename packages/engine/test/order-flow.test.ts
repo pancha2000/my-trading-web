@@ -70,21 +70,26 @@ describe("detectOrderFlow", () => {
     });
   });
 
-  it("detects bullish and bearish absorption signals using causal previous-20 average volume", () => {
+  it("tightens passive absorption: blocks momentum candles and triggers on rejection wicks or absorbed delta divergence", () => {
     const candles: Candle[] = [];
     for (let i = 0; i < 20; i++) {
       candles.push(makeCandle(i, 100, 102, 98, 101, 100, 55));
     }
-    // Bar 20: avgVol20 = 100 -> volume 200 (>= 1.5x), negative delta absorbed & closes in upper 65%
-    // range = 110 - 95 = 15; close = 108 -> closePos = 13/15 = 0.867 >= 0.65; takerBuy=40 -> delta=-120
+    // Bar 20: avgVol20 = 100 -> volume 200 (>= 1.8x), negative delta absorbed & bullish close in upper 60%
+    // range = 110 - 95 = 15; close = 108 -> closeFromLow = 13/15 = 0.867 >= 0.60; takerBuy=40 -> delta=-120
     candles.push(makeCandle(20, 102, 110, 95, 108, 200, 40));
-    // Bar 21: prior avgVol20 = (19*100 + 200)/20 = 105; volume 210 (>= 1.5x), bearish close in lower 50% with delta < 0
+    // Bar 21: normal bearish momentum candle (vol 210 >= 1.8x, big red body 107->96, tiny upper wick, negative delta) -> MUST NOT trigger ABS!
     candles.push(makeCandle(21, 107, 109, 94, 96, 210, 50));
+    // Bar 22: strong passive bearish rejection upper wick (range = 100..120 = 20, upperWick = 120-108 = 12 => 0.60 >= 0.45, closeFromHigh = 14/20 = 0.70 >= 0.55)
+    candles.push(makeCandle(22, 108, 120, 100, 106, 240, 100));
+    // Bar 23: exact bullish delta absorbed into bearish close (vol >= 1.8x, takerBuy=200/260 -> delta=+140, close <= open, closeFromHigh = 9/12 = 0.75 >= 0.60)
+    candles.push(makeCandle(23, 106, 112, 100, 103, 260, 200));
 
     const atr = computeAtr(candles, 14);
     const res = detectOrderFlow(candles, atr);
 
-    expect(res.absorptions).toHaveLength(2);
+    expect(res.absorptions).toHaveLength(3);
+    expect(res.absorptions.map((a) => a.candleIndex)).toEqual([20, 22, 23]);
     expect(res.absorptions[0]).toMatchObject({
       direction: "bullish",
       candleIndex: 20,
@@ -92,8 +97,13 @@ describe("detectOrderFlow", () => {
     });
     expect(res.absorptions[1]).toMatchObject({
       direction: "bearish",
-      candleIndex: 21,
-      formedAt: candles[21]?.time,
+      candleIndex: 22,
+      formedAt: candles[22]?.time,
+    });
+    expect(res.absorptions[2]).toMatchObject({
+      direction: "bearish",
+      candleIndex: 23,
+      formedAt: candles[23]?.time,
     });
   });
 

@@ -16,8 +16,9 @@ import {
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v19";
+const STORAGE_KEY = "trading-app:settings:v20";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v19",
   "trading-app:settings:v18",
   "trading-app:settings:v17",
   "trading-app:settings:v16",
@@ -173,6 +174,9 @@ export interface LayerSettings {
     minRiskPct: number;
     requireRejectionBody: boolean;
     dcaEnabled: boolean;
+    shockGuard: boolean;
+    useHybridConfluence: boolean;
+    twoZoneSplit: boolean;
     showHistory: boolean;
     maxItems: number;
     entryColor: string;
@@ -318,7 +322,7 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     maxItems: 10,
   },
   tradeSetup: {
-    enabled: true,
+    enabled: false,
     strictMode: DEFAULT_ENGINE_CONFIG.setupStrictMode,
     exitMode: DEFAULT_ENGINE_CONFIG.setupExitMode,
     triggerLookbackBars: DEFAULT_ENGINE_CONFIG.triggerLookbackBars,
@@ -330,6 +334,9 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     minRiskPct: DEFAULT_ENGINE_CONFIG.setupMinRiskPct,
     requireRejectionBody: DEFAULT_ENGINE_CONFIG.setupRequireRejectionBody,
     dcaEnabled: DEFAULT_ENGINE_CONFIG.setupDcaEnabled,
+    shockGuard: DEFAULT_ENGINE_CONFIG.setupShockGuard,
+    useHybridConfluence: DEFAULT_ENGINE_CONFIG.setupUseHybridConfluence,
+    twoZoneSplit: DEFAULT_ENGINE_CONFIG.setupTwoZoneSplit,
     showHistory: false,
     maxItems: 5,
     entryColor: "#2962ff",
@@ -402,7 +409,8 @@ function pickOptionalTimeframe(
 function mergeLayerSettings(
   raw: unknown,
   preserveVisibility: boolean = true,
-  migrateLegacySrDefaults: boolean = false
+  migrateLegacySrDefaults: boolean = false,
+  resetTradeSetupEnabled: boolean = false
 ): LayerSettings {
   if (typeof raw !== "object" || raw === null) return DEFAULT_LAYER_SETTINGS;
   const pickEnabled = (val: unknown, fallback: boolean): boolean =>
@@ -860,16 +868,20 @@ function mergeLayerSettings(
       ),
     },
     tradeSetup: {
-      enabled: pickEnabled(
-        setup?.enabled,
-        DEFAULT_LAYER_SETTINGS.tradeSetup.enabled
-      ),
+      enabled: resetTradeSetupEnabled
+        ? false
+        : pickEnabled(
+            setup?.enabled,
+            DEFAULT_LAYER_SETTINGS.tradeSetup.enabled
+          ),
       strictMode:
         typeof setup?.strictMode === "boolean"
           ? setup.strictMode
           : DEFAULT_LAYER_SETTINGS.tradeSetup.strictMode,
       exitMode:
-        setup?.exitMode === "singleTp" || setup?.exitMode === "partialBe"
+        setup?.exitMode === "singleTp" ||
+        setup?.exitMode === "partialBe" ||
+        setup?.exitMode === "structureBe"
           ? setup.exitMode
           : DEFAULT_LAYER_SETTINGS.tradeSetup.exitMode,
       triggerLookbackBars: clampInt(
@@ -918,6 +930,18 @@ function mergeLayerSettings(
         typeof setup?.dcaEnabled === "boolean"
           ? setup.dcaEnabled
           : DEFAULT_LAYER_SETTINGS.tradeSetup.dcaEnabled,
+      shockGuard:
+        typeof setup?.shockGuard === "boolean"
+          ? setup.shockGuard
+          : DEFAULT_LAYER_SETTINGS.tradeSetup.shockGuard,
+      useHybridConfluence:
+        typeof setup?.useHybridConfluence === "boolean"
+          ? setup.useHybridConfluence
+          : DEFAULT_LAYER_SETTINGS.tradeSetup.useHybridConfluence,
+      twoZoneSplit:
+        typeof setup?.twoZoneSplit === "boolean"
+          ? setup.twoZoneSplit
+          : DEFAULT_LAYER_SETTINGS.tradeSetup.twoZoneSplit,
       showHistory: pickEnabled(
         setup?.showHistory,
         DEFAULT_LAYER_SETTINGS.tradeSetup.showHistory
@@ -997,14 +1021,19 @@ export function loadPersistedSettings(
     let raw = storage.getItem(STORAGE_KEY);
     let preserveVisibility = true;
     let migrateLegacySrDefaults = false;
+    let resetTradeSetupEnabled = false;
     if (!raw) {
+      resetTradeSetupEnabled = true;
       for (const legacyKey of LEGACY_STORAGE_KEYS) {
         raw = storage.getItem(legacyKey);
         if (raw) {
           preserveVisibility =
+            legacyKey === "trading-app:settings:v19" ||
             legacyKey === "trading-app:settings:v18" ||
             legacyKey === "trading-app:settings:v17";
-          migrateLegacySrDefaults = legacyKey !== "trading-app:settings:v18";
+          migrateLegacySrDefaults =
+            legacyKey !== "trading-app:settings:v19" &&
+            legacyKey !== "trading-app:settings:v18";
           break;
         }
       }
@@ -1031,7 +1060,8 @@ export function loadPersistedSettings(
       layers: mergeLayerSettings(
         parsed.layers,
         preserveVisibility,
-        migrateLegacySrDefaults
+        migrateLegacySrDefaults,
+        resetTradeSetupEnabled
       ),
     };
   } catch {
@@ -1069,7 +1099,7 @@ const PRESET_LAYERS: Record<LayerPreset, Record<keyof LayerSettings, boolean>> =
     sessions: false,
     displacement: false,
     inducement: false,
-    tradeSetup: true,
+    tradeSetup: false,
     volumeProfile: false,
     orderFlow: false,
   },
@@ -1199,6 +1229,9 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     setupRequireKillZone: DEFAULT_ENGINE_CONFIG.setupRequireKillZone,
     setupDcaEnabled: layers.tradeSetup.dcaEnabled,
     setupMaxConcurrentTrades: DEFAULT_ENGINE_CONFIG.setupMaxConcurrentTrades,
+    setupShockGuard: layers.tradeSetup.shockGuard,
+    setupUseHybridConfluence: layers.tradeSetup.useHybridConfluence,
+    setupTwoZoneSplit: layers.tradeSetup.twoZoneSplit,
     vpLookbackCandles: layers.volumeProfile.lookbackCandles,
     vpBins: layers.volumeProfile.bins,
     shockAtrMultiple: DEFAULT_ENGINE_CONFIG.shockAtrMultiple,

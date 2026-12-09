@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   analyze,
   applyHtfAlignmentToTradeSetups,
+  computeTradeNetR,
   computeTradeSetupStats,
   DEFAULT_ENGINE_CONFIG,
   detectTradeSetups,
@@ -198,6 +199,7 @@ describe("trade setups (Phase 6e)", () => {
       setupStrictMode: false,
       setupExitMode: "partialBe",
       setupEntryMode: "midpoint",
+      setupUseHybridConfluence: false,
       setupMinRr: 2,
     });
     expect(midSetups).toHaveLength(1);
@@ -1563,6 +1565,7 @@ describe("trade setups Phase 8b fixes & diagnostics", () => {
       noTargetOrLowRr: 0,
       failedKillZone: 0,
       failedHtf: 0,
+      blockedByShock: 0,
       alreadyInTrade: 0,
       expiredOnOpen: 0,
       filled: 0,
@@ -1872,6 +1875,11 @@ describe("trade setups Phase 8c concurrent limit & causal HTF gate", () => {
       hasDisplacement: false,
       dcaEnabled: false,
       dcaAdds: [],
+      riskTier: "half" as const,
+      riskMultiplier: 0.5 as const,
+      hasVpConfluence: false,
+      hasSrConfluence: false,
+      hasAbsorption: false,
       formIndex: 1,
       realizedR: null,
     };
@@ -1899,5 +1907,599 @@ describe("trade setups Phase 8c concurrent limit & causal HTF gate", () => {
       "s4",
       "s5",
     ]);
+  });
+
+  it("blocks entries during Volatility Shock Guard cooldown and increments funnel.blockedByShock", () => {
+    const candles = [
+      bar(0, 120, 122, 118, 120),
+      bar(1, 115, 117, 108, 109),
+      bar(2, 108, 111, 104, 110),
+      bar(3, 110, 118, 109, 117),
+    ];
+    const inputs: TradeSetupEngineInputs = {
+      ...buildBaseInputs(candles),
+      majorBreaks: [
+        {
+          id: "brk:shk",
+          type: "BOS",
+          direction: "bullish",
+          level: 130,
+          pivotTime: at(candles, 0).time,
+          breakTime: at(candles, 0).time,
+          scope: "major",
+          trendBefore: "none",
+          trendAfter: "bullish",
+          formedAt: at(candles, 0).time,
+          status: "active",
+        },
+      ],
+      liquiditySweeps: [
+        {
+          id: "swp:shk",
+          levelId: "lvl:shk",
+          kind: "EQL",
+          side: "low",
+          level: 109,
+          sweepPrice: 108,
+          levelStartTime: at(candles, 0).time,
+          levelFormedAt: at(candles, 0).time,
+          time: at(candles, 1).time,
+          formedAt: at(candles, 1).time,
+        },
+      ],
+      orderBlocks: [
+        {
+          id: "ob:shk",
+          direction: "bullish",
+          scope: "major",
+          originTime: at(candles, 0).time,
+          obTime: at(candles, 0).time,
+          startTime: at(candles, 0).time,
+          bodyLow: 105,
+          bodyHigh: 110,
+          wickLow: 104,
+          wickHigh: 111,
+          low: 104,
+          high: 110,
+          quality: "valid",
+          status: "active",
+          testCount: 0,
+          formedAt: at(candles, 0).time,
+          formIndex: 0,
+        },
+      ],
+      orderFlow: {
+        deltas: [],
+        absorptions: [],
+        shocks: [
+          {
+            id: "shock:1",
+            direction: "whipsaw",
+            time: at(candles, 0).time,
+            candleIndex: 0,
+            rangeAtrMultiple: 4,
+            volumeRatio: 3.5,
+            cooldownUntilIndex: 3,
+            formedAt: at(candles, 0).time,
+          },
+        ],
+      },
+    };
+
+    const blocked = detectTradeSetupsWithDiagnostics(inputs, {
+      setupStrictMode: true,
+      setupShockGuard: true,
+      setupMinRr: 1,
+    });
+    expect(blocked.setups).toHaveLength(0);
+    expect(blocked.funnel.blockedByShock).toBeGreaterThan(0);
+
+    const allowed = detectTradeSetupsWithDiagnostics(inputs, {
+      setupStrictMode: true,
+      setupShockGuard: false,
+      setupMinRr: 1,
+      setupMaxRiskAtr: 3,
+    });
+    expect(allowed.funnel.blockedByShock).toBe(0);
+  });
+
+  it("awards causal VP, S/R (ignoring future flip/expiry), and Absorption confluence bonuses without look-ahead", () => {
+    const candles = Array.from({ length: 12 }, (_, idx) => {
+      if (idx === 10) return bar(idx, 108, 111, 104, 110);
+      if (idx === 11) return bar(idx, 110, 145, 109, 144);
+      return {
+        time: 1_700_000_000 + idx * 900,
+        open: 108,
+        high: 112,
+        low: 105,
+        close: 109,
+        volume: 500,
+      };
+    });
+
+    const inputs: TradeSetupEngineInputs = {
+      ...buildBaseInputs(candles),
+      majorBreaks: [
+        {
+          id: "brk:hyb",
+          type: "BOS",
+          direction: "bullish",
+          level: 130,
+          pivotTime: at(candles, 0).time,
+          breakTime: at(candles, 0).time,
+          scope: "major",
+          trendBefore: "none",
+          trendAfter: "bullish",
+          formedAt: at(candles, 0).time,
+          status: "active",
+        },
+      ],
+      liquiditySweeps: [
+        {
+          id: "swp:hyb",
+          levelId: "lvl:hyb",
+          kind: "EQL",
+          side: "low",
+          level: 106,
+          sweepPrice: 104.5,
+          levelStartTime: at(candles, 0).time,
+          levelFormedAt: at(candles, 0).time,
+          time: at(candles, 9).time,
+          formedAt: at(candles, 9).time,
+        },
+      ],
+      orderBlocks: [
+        {
+          id: "ob:hyb",
+          direction: "bullish",
+          scope: "major",
+          originTime: at(candles, 0).time,
+          obTime: at(candles, 0).time,
+          startTime: at(candles, 0).time,
+          bodyLow: 105,
+          bodyHigh: 110,
+          wickLow: 104,
+          wickHigh: 111,
+          low: 104,
+          high: 110,
+          quality: "valid",
+          status: "active",
+          testCount: 0,
+          formedAt: at(candles, 0).time,
+          formIndex: 0,
+        },
+      ],
+      internalSwings: [
+        {
+          id: "sw:hyb:tp",
+          scope: "internal",
+          type: "high",
+          price: 135,
+          pivotTime: at(candles, 1).time,
+          pivotIndex: 1,
+          formedAt: at(candles, 2).time,
+          confirmIndex: 2,
+          status: "active",
+        },
+      ],
+      srZones: [
+        {
+          id: "sr:hyb",
+          low: 103,
+          high: 111,
+          mid: 107,
+          formedAt: at(candles, 2).time,
+          formIndex: 2,
+          startTime: at(candles, 0).time,
+          lastPivotTime: at(candles, 2).time,
+          lastPivotIndex: 2,
+          pivotCount: 2,
+          touchCount: 1,
+          qualityTouchCount: 1,
+          flipCount: 1,
+          strength: 6,
+          role: "resistance",
+          status: "expired",
+          expiredAt: at(candles, 11).time,
+        },
+      ],
+      orderFlow: {
+        deltas: [],
+        absorptions: [
+          {
+            id: "abs:hyb",
+            direction: "bullish",
+            time: at(candles, 9).time,
+            candleIndex: 9,
+            price: 105,
+            volumeRatio: 2.2,
+            delta: -50,
+            formedAt: at(candles, 9).time,
+          },
+        ],
+        shocks: [],
+      },
+    };
+
+    const res = detectTradeSetups(inputs, {
+      setupStrictMode: true,
+      setupUseHybridConfluence: true,
+      setupShockGuard: true,
+      setupExitMode: "singleTp",
+      setupMinRr: 2,
+      setupMaxRiskAtr: 3,
+      vpLookbackCandles: 50,
+      vpBins: 20,
+    });
+
+    expect(res).toHaveLength(1);
+    const setup = res[0];
+    expect(setup).toBeDefined();
+    expect(setup?.hasVpConfluence).toBe(true);
+    expect(setup?.hasSrConfluence).toBe(true);
+    expect(setup?.hasAbsorption).toBe(true);
+    expect(setup?.reasons).toEqual(
+      expect.arrayContaining(["VP", "S/R", "ABS"])
+    );
+  });
+
+  it("handles Pre-Planned Two-Zone Split (0.5x Entry 1 + 0.5x Zone 2 inside fixed SL) and scales net R cleanly", () => {
+    const prefixBars = [
+      bar(0, 120, 122, 118, 120),
+      bar(1, 115, 117, 108, 109),
+      bar(2, 107, 111, 103, 110),
+      bar(3, 110, 114, 108, 112),
+    ];
+
+    const buildSplitInputs = (candles: Candle[]): TradeSetupEngineInputs => ({
+      ...buildBaseInputs(candles),
+      majorBreaks: [
+        {
+          id: "brk:tz",
+          type: "BOS",
+          direction: "bullish",
+          level: 135,
+          pivotTime: at(candles, 0).time,
+          breakTime: at(candles, 0).time,
+          scope: "major",
+          trendBefore: "none",
+          trendAfter: "bullish",
+          formedAt: at(candles, 0).time,
+          status: "active",
+        },
+      ],
+      liquiditySweeps: [
+        {
+          id: "swp:tz",
+          levelId: "lvl:tz",
+          kind: "EQL",
+          side: "low",
+          level: 104,
+          sweepPrice: 103,
+          levelStartTime: at(candles, 0).time,
+          levelFormedAt: at(candles, 0).time,
+          time: at(candles, 1).time,
+          formedAt: at(candles, 1).time,
+        },
+      ],
+      orderBlocks: [
+        {
+          id: "ob:tz",
+          direction: "bullish",
+          scope: "major",
+          originTime: at(candles, 0).time,
+          obTime: at(candles, 0).time,
+          startTime: at(candles, 0).time,
+          bodyLow: 101,
+          bodyHigh: 110,
+          wickLow: 100,
+          wickHigh: 110,
+          low: 100,
+          high: 110,
+          quality: "valid",
+          status: "active",
+          testCount: 0,
+          formedAt: at(candles, 0).time,
+          formIndex: 0,
+        },
+      ],
+      internalSwings: [
+        {
+          id: "sw:tz:tp",
+          scope: "internal",
+          type: "high",
+          price: 132,
+          pivotTime: at(candles, 0).time,
+          pivotIndex: 0,
+          formedAt: at(candles, 1).time,
+          confirmIndex: 1,
+          status: "active",
+        },
+      ],
+    });
+
+    const cfg = {
+      setupStrictMode: true,
+      setupTwoZoneSplit: true,
+      setupExitMode: "singleTp" as const,
+      setupUseHybridConfluence: false,
+      setupMinRr: 2,
+      setupMaxRiskAtr: 3,
+    };
+
+    const onlyE1Stopped = detectTradeSetups(
+      buildSplitInputs([...prefixBars, bar(4, 112, 113, 98, 99)]),
+      cfg
+    );
+    expect(onlyE1Stopped[0]?.zone2Entry).toBeCloseTo(104.5, 6);
+    expect(onlyE1Stopped[0]?.dcaAdds).toHaveLength(0);
+    expect(onlyE1Stopped[0]?.status).toBe("stopped");
+    expect(onlyE1Stopped[0]?.realizedR).toBeCloseTo(-0.5, 6);
+
+    const bothFilledTp = detectTradeSetups(
+      buildSplitInputs([
+        ...prefixBars,
+        bar(4, 112, 112, 104, 106),
+        bar(5, 106, 134, 105, 133),
+      ]),
+      cfg
+    );
+    expect(bothFilledTp[0]?.dcaAdds).toHaveLength(1);
+    expect(bothFilledTp[0]?.effectiveEntry).toBeCloseTo(107.25, 6);
+    expect(bothFilledTp[0]?.status).toBe("tp1");
+    expect(bothFilledTp[0]?.realizedR).toBeCloseTo(2.25, 6);
+
+    const bothFilledStop = detectTradeSetups(
+      buildSplitInputs([
+        ...prefixBars,
+        bar(4, 112, 112, 104, 106),
+        bar(5, 106, 107, 98, 99),
+      ]),
+      cfg
+    );
+    expect(bothFilledStop[0]?.status).toBe("stopped");
+    expect(bothFilledStop[0]?.realizedR).toBeCloseTo(-0.75, 6);
+
+    const stopped0 = onlyE1Stopped[0];
+    expect(stopped0).toBeDefined();
+    if (stopped0) {
+      const netOnlyE1 = computeTradeNetR(stopped0, {
+        feeRatePerSide: 0.0004,
+        slippageRatePerSide: 0.0001,
+      });
+      const expectedCostHalf = (2 * 0.0005 * 110 * 0.5) / 11;
+      expect(netOnlyE1).toBeCloseTo(-0.5 - expectedCostHalf, 6);
+    }
+  });
+
+  it("keeps structural SL in structureBe mode until close beyond TP1 or aligned internal BOS, then arms BE", () => {
+    const candles = [
+      bar(0, 120, 122, 118, 120),
+      bar(1, 115, 117, 108, 109),
+      bar(2, 107, 111, 103, 110),
+      bar(3, 110, 115, 108, 114),
+      bar(4, 114, 129, 113, 120),
+      bar(5, 120, 122, 109, 112),
+      bar(6, 112, 131, 111, 130),
+      bar(7, 130, 131, 109, 115),
+    ];
+
+    const inputs: TradeSetupEngineInputs = {
+      ...buildBaseInputs(candles),
+      majorBreaks: [
+        {
+          id: "brk:sbe",
+          type: "BOS",
+          direction: "bullish",
+          level: 145,
+          pivotTime: at(candles, 0).time,
+          breakTime: at(candles, 0).time,
+          scope: "major",
+          trendBefore: "none",
+          trendAfter: "bullish",
+          formedAt: at(candles, 0).time,
+          status: "active",
+        },
+      ],
+      liquiditySweeps: [
+        {
+          id: "swp:sbe",
+          levelId: "lvl:sbe",
+          kind: "EQL",
+          side: "low",
+          level: 104,
+          sweepPrice: 103,
+          levelStartTime: at(candles, 0).time,
+          levelFormedAt: at(candles, 0).time,
+          time: at(candles, 1).time,
+          formedAt: at(candles, 1).time,
+        },
+      ],
+      orderBlocks: [
+        {
+          id: "ob:sbe",
+          direction: "bullish",
+          scope: "major",
+          originTime: at(candles, 0).time,
+          obTime: at(candles, 0).time,
+          startTime: at(candles, 0).time,
+          bodyLow: 101,
+          bodyHigh: 110,
+          wickLow: 100,
+          wickHigh: 110,
+          low: 100,
+          high: 110,
+          quality: "valid",
+          status: "active",
+          testCount: 0,
+          formedAt: at(candles, 0).time,
+          formIndex: 0,
+        },
+      ],
+      internalSwings: [
+        {
+          id: "sw:sbe:tp1",
+          scope: "internal",
+          type: "high",
+          price: 128,
+          pivotTime: at(candles, 0).time,
+          pivotIndex: 0,
+          formedAt: at(candles, 1).time,
+          confirmIndex: 1,
+          status: "active",
+        },
+        {
+          id: "sw:sbe:tp2",
+          scope: "internal",
+          type: "high",
+          price: 145,
+          pivotTime: at(candles, 0).time,
+          pivotIndex: 0,
+          formedAt: at(candles, 1).time,
+          confirmIndex: 1,
+          status: "active",
+        },
+      ],
+    };
+
+    const partialRes = detectTradeSetups(inputs, {
+      setupStrictMode: true,
+      setupExitMode: "partialBe",
+      setupUseHybridConfluence: false,
+      setupMinRr: 2,
+      setupMaxRiskAtr: 3,
+    });
+    expect(partialRes[0]?.resolvedAt).toBe(at(candles, 5).time);
+
+    const structureRes = detectTradeSetups(inputs, {
+      setupStrictMode: true,
+      setupExitMode: "structureBe",
+      setupUseHybridConfluence: false,
+      setupMinRr: 2,
+      setupMaxRiskAtr: 3,
+    });
+    expect(structureRes[0]?.status).toBe("tp1");
+    expect(structureRes[0]?.resolvedAt).toBe(at(candles, 7).time);
+    expect(structureRes[0]?.realizedR).toBeCloseTo(0.5 * (18 / 11), 6);
+  });
+
+  it("assigns and updates dynamic riskTier and riskMultiplier across applyHtfAlignmentToTradeSetups", () => {
+    const candles = [
+      bar(0, 120, 122, 118, 120),
+      bar(1, 115, 117, 108, 109),
+      bar(2, 108, 111, 103, 110),
+      bar(3, 110, 140, 109, 138),
+    ];
+    const inputs: TradeSetupEngineInputs = {
+      ...buildBaseInputs(candles),
+      atr: candles.map(() => 2),
+      majorBreaks: [
+        {
+          id: "brk:tier",
+          type: "BOS",
+          direction: "bullish",
+          level: 130,
+          pivotTime: at(candles, 0).time,
+          breakTime: at(candles, 0).time,
+          scope: "major",
+          trendBefore: "none",
+          trendAfter: "bullish",
+          formedAt: at(candles, 0).time,
+          status: "active",
+        },
+      ],
+      liquiditySweeps: [
+        {
+          id: "swp:tier",
+          levelId: "lvl:tier",
+          kind: "EQL",
+          side: "low",
+          level: 104,
+          sweepPrice: 103,
+          levelStartTime: at(candles, 0).time,
+          levelFormedAt: at(candles, 0).time,
+          time: at(candles, 1).time,
+          formedAt: at(candles, 1).time,
+        },
+      ],
+      orderBlocks: [
+        {
+          id: "ob:tier",
+          direction: "bullish",
+          scope: "major",
+          originTime: at(candles, 0).time,
+          obTime: at(candles, 0).time,
+          startTime: at(candles, 0).time,
+          bodyLow: 108.2,
+          bodyHigh: 110.2,
+          wickLow: 108.0,
+          wickHigh: 110.2,
+          low: 108.0,
+          high: 110.2,
+          quality: "valid",
+          status: "active",
+          testCount: 0,
+          formedAt: at(candles, 0).time,
+          formIndex: 0,
+        },
+      ],
+      internalSwings: [
+        {
+          id: "sw:tier:tp",
+          scope: "internal",
+          type: "high",
+          price: 135,
+          pivotTime: at(candles, 0).time,
+          pivotIndex: 0,
+          formedAt: at(candles, 1).time,
+          confirmIndex: 1,
+          status: "active",
+        },
+      ],
+    };
+
+    const baseSetups = detectTradeSetups(inputs, {
+      setupStrictMode: true,
+      setupExitMode: "singleTp",
+      setupUseHybridConfluence: false,
+      setupMinRr: 2,
+      setupMaxRiskAtr: 3,
+    });
+    expect(baseSetups).toHaveLength(1);
+    expect(baseSetups[0]?.riskTier).toBe("half");
+    expect(baseSetups[0]?.riskMultiplier).toBe(0.5);
+
+    const htfAnalysis: AnalysisResult = {
+      ...analyze([], DEFAULT_ENGINE_CONFIG),
+      structureBreaks: {
+        internal: [],
+        major: [
+          {
+            id: "htf:bull:tier",
+            type: "BOS",
+            direction: "bullish",
+            level: 120,
+            pivotTime: at(candles, 0).time - 7200,
+            breakTime: at(candles, 2).time - 3600,
+            scope: "major",
+            trendBefore: "none",
+            trendAfter: "bullish",
+            formedAt: at(candles, 2).time - 3600,
+            status: "active",
+          },
+        ],
+      },
+    };
+
+    const aligned = applyHtfAlignmentToTradeSetups(
+      baseSetups,
+      [{ htf: "1h", rawAnalysis: htfAnalysis }],
+      true,
+      "score"
+    );
+    expect(aligned[0]?.htfAligned).toBe(true);
+    expect(aligned[0]?.score).toBeGreaterThanOrEqual(75);
+    expect(aligned[0]?.riskTier).toBe("full");
+    expect(aligned[0]?.riskMultiplier).toBe(1);
   });
 });

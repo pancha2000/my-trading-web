@@ -175,6 +175,9 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
   const [maxRiskAtr, setMaxRiskAtr] = useState(3.0);
   const [minRiskPct, setMinRiskPct] = useState(0.004);
   const [requireRejectionBody, setRequireRejectionBody] = useState(false);
+  const [shockGuard, setShockGuard] = useState(true);
+  const [useHybridConfluence, setUseHybridConfluence] = useState(true);
+  const [twoZoneSplit, setTwoZoneSplit] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [matrixLoading, setMatrixLoading] = useState(false);
@@ -215,6 +218,9 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
           maxRiskAtr,
           minRiskPct,
           requireRejectionBody,
+          shockGuard,
+          useHybridConfluence,
+          twoZoneSplit,
         },
         minRrValues,
         entryModes,
@@ -234,7 +240,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
     }
   };
 
-  const handleRunMatrix = async () => {
+  const handleRunMatrix = async (preset: "default" | "phase93" = "default") => {
     setMatrixLoading(true);
     setErrorMsg(null);
     try {
@@ -242,6 +248,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
         symbols: ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"],
         timeframes: ["15m", "1h", "4h"],
         candleLimit,
+        preset,
       });
       setMatrixResult(data);
     } catch (err) {
@@ -467,7 +474,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
               type="button"
               disabled={loading || matrixLoading}
               onClick={() => {
-                void handleRunMatrix();
+                void handleRunMatrix("default");
               }}
               style={{
                 background: "#26a69a",
@@ -483,6 +490,26 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
               {matrixLoading
                 ? "Running Matrix…"
                 : "Run Multi-Symbol Matrix (BTC/ETH/SOL/BNB)"}
+            </button>
+
+            <button
+              type="button"
+              disabled={loading || matrixLoading}
+              onClick={() => {
+                void handleRunMatrix("phase93");
+              }}
+              style={{
+                background: "#f7a600",
+                color: "#131722",
+                border: "none",
+                borderRadius: "4px",
+                padding: "7px 14px",
+                fontWeight: 600,
+                cursor: matrixLoading ? "wait" : "pointer",
+              }}
+              title="Compare 8c Baseline vs 9.3 Hybrid (Single TP, Structure BE, Two-Zone Split) across BTC/ETH/SOL/BNB"
+            >
+              {matrixLoading ? "Running Matrix…" : "Run Phase 9.3 Matrix"}
             </button>
           </div>
 
@@ -524,6 +551,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
               >
                 <option value="singleTp">Single TP</option>
                 <option value="partialBe">Partial + BE</option>
+                <option value="structureBe">Structure BE</option>
               </select>
             </label>
             <label style={{ display: "flex", gap: "4px", alignItems: "center" }}>
@@ -602,6 +630,36 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                   width: "56px",
                 }}
               />
+            </label>
+            <label style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+              <input
+                type="checkbox"
+                checked={shockGuard}
+                onChange={(e) => {
+                  setShockGuard(e.target.checked);
+                }}
+              />
+              <span>Shock Guard</span>
+            </label>
+            <label style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+              <input
+                type="checkbox"
+                checked={useHybridConfluence}
+                onChange={(e) => {
+                  setUseHybridConfluence(e.target.checked);
+                }}
+              />
+              <span>Hybrid Confluence (VP/SR/OF)</span>
+            </label>
+            <label style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+              <input
+                type="checkbox"
+                checked={twoZoneSplit}
+                onChange={(e) => {
+                  setTwoZoneSplit(e.target.checked);
+                }}
+              />
+              <span>Two-Zone Split (0.5R+0.5R)</span>
             </label>
           </div>
 
@@ -963,6 +1021,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                 <div>No Target / Low R:R: <strong>{String(result.dcaOff.funnel.noTargetOrLowRr)}</strong></div>
                 <div>Failed Kill Zone: <strong>{String(result.dcaOff.funnel.failedKillZone)}</strong></div>
                 <div>Failed HTF: <strong>{String(result.dcaOff.funnel.failedHtf)}</strong></div>
+                <div>Blocked by Shock: <strong>{String(result.dcaOff.funnel.blockedByShock)}</strong></div>
                 <div>Already in Trade: <strong>{String(result.dcaOff.funnel.alreadyInTrade)}</strong></div>
                 <div>Expired on Open: <strong>{String(result.dcaOff.funnel.expiredOnOpen)}</strong></div>
                 <div>Filled Trades: <strong className="is-bullish">{String(result.dcaOff.funnel.filled)}</strong></div>

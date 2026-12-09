@@ -53,7 +53,11 @@ function boxesOverlap(a: LabelBox, b: LabelBox): boolean {
 }
 
 export function formatSetupRBadge(setup: TradeSetup): string {
-  if (setup.status === "stopped") return "-1R";
+  if (setup.status === "stopped") {
+    return setup.realizedR !== null && Math.abs(setup.realizedR + 1) > 1e-6
+      ? `${setup.realizedR.toFixed(1)}R`
+      : "-1R";
+  }
   if (
     (setup.status === "tp1" || setup.status === "tp2") &&
     setup.realizedR !== null

@@ -158,6 +158,9 @@ describe("useChartStore persistence and presets", () => {
         minRiskPct: 0.006,
         requireRejectionBody: false,
         dcaEnabled: true,
+        shockGuard: false,
+        useHybridConfluence: false,
+        twoZoneSplit: true,
         showHistory: true,
         maxItems: 8,
         entryColor: "#555555",
@@ -211,6 +214,10 @@ describe("useChartStore persistence and presets", () => {
     expect(DEFAULT_LAYER_SETTINGS.sr.atrTolerance).toBe(0.75);
     expect(DEFAULT_LAYER_SETTINGS.sr.maxZones).toBe(4);
     expect(DEFAULT_LAYER_SETTINGS.htf.enabled).toBe(false);
+    expect(DEFAULT_LAYER_SETTINGS.tradeSetup.enabled).toBe(false);
+    expect(DEFAULT_LAYER_SETTINGS.tradeSetup.shockGuard).toBe(true);
+    expect(DEFAULT_LAYER_SETTINGS.tradeSetup.useHybridConfluence).toBe(true);
+    expect(DEFAULT_LAYER_SETTINGS.tradeSetup.twoZoneSplit).toBe(false);
     expect(DEFAULT_LAYER_SETTINGS.tradeSetup.showHistory).toBe(false);
     expect(DEFAULT_LAYER_SETTINGS.volumeProfile.enabled).toBe(false);
     expect(DEFAULT_LAYER_SETTINGS.orderFlow.enabled).toBe(false);
@@ -221,7 +228,7 @@ describe("useChartStore persistence and presets", () => {
     expect(clean.fvg.enabled).toBe(true);
     expect(clean.ob.enabled).toBe(true);
     expect(clean.sr.enabled).toBe(true);
-    expect(clean.tradeSetup.enabled).toBe(true);
+    expect(clean.tradeSetup.enabled).toBe(false);
     expect(clean.swings.enabled).toBe(false);
     expect(clean.structure.enabled).toBe(false);
     expect(clean.liquidity.enabled).toBe(false);
@@ -353,5 +360,28 @@ describe("useChartStore persistence and presets", () => {
     const preserved = loadPersistedSettings(storage);
     expect(preserved.layers.sr.lookbackCandles).toBe(800);
     expect(preserved.layers.sr.atrTolerance).toBe(1.1);
+  });
+
+  it("migrates v19 to v20 resetting tradeSetup.enabled to false while preserving other layer visibility", () => {
+    const storage = createMemoryStorage();
+    storage.setItem(
+      "trading-app:settings:v19",
+      JSON.stringify({
+        symbol: "BTCUSDT",
+        timeframe: "4h",
+        logScale: false,
+        autoScale: true,
+        layers: {
+          ...DEFAULT_LAYER_SETTINGS,
+          volumeProfile: { ...DEFAULT_LAYER_SETTINGS.volumeProfile, enabled: true },
+          tradeSetup: { ...DEFAULT_LAYER_SETTINGS.tradeSetup, enabled: true, exitMode: "structureBe" },
+        },
+      })
+    );
+
+    const loaded = loadPersistedSettings(storage);
+    expect(loaded.layers.volumeProfile.enabled).toBe(true);
+    expect(loaded.layers.tradeSetup.enabled).toBe(false);
+    expect(loaded.layers.tradeSetup.exitMode).toBe("structureBe");
   });
 });

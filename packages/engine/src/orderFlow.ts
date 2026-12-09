@@ -90,19 +90,19 @@ export function detectOrderFlow(
     const range = c.high - c.low;
     const atrVal = atr[i] ?? 0;
 
-    if (avgVol20 > 0 && totalVol >= 1.5 * avgVol20 && range > 0) {
+    if (avgVol20 > 0 && totalVol >= 1.8 * avgVol20 && range > 0) {
       const volumeRatio = totalVol / avgVol20;
+      const lowerWick = Math.min(c.open, c.close) - c.low;
+      const upperWick = c.high - Math.max(c.open, c.close);
       const closeFromLow = (c.close - c.low) / range;
       const closeFromHigh = (c.high - c.close) / range;
 
       const isBullAbs =
-        closeFromLow >= 0.5 &&
-        ((delta > 0 && c.close > c.open) ||
-          (delta < 0 && closeFromLow >= 0.65));
+        (lowerWick / range >= 0.45 && closeFromLow >= 0.55) ||
+        (isExact && delta < 0 && c.close >= c.open && closeFromLow >= 0.6);
       const isBearAbs =
-        closeFromHigh >= 0.5 &&
-        ((delta < 0 && c.close < c.open) ||
-          (delta > 0 && closeFromHigh >= 0.65));
+        (upperWick / range >= 0.45 && closeFromHigh >= 0.55) ||
+        (isExact && delta > 0 && c.close <= c.open && closeFromHigh >= 0.6);
 
       if (isBullAbs) {
         absorptions.push({

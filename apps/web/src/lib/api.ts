@@ -33,6 +33,7 @@ export interface BacktestMatrixApiRequest {
   readonly symbols?: readonly string[];
   readonly timeframes?: readonly Timeframe[];
   readonly candleLimit?: number;
+  readonly preset?: "default" | "phase93";
 }
 
 export interface BacktestMatrixApiResponse {

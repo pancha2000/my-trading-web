@@ -105,6 +105,8 @@ export function analyze(
       inducements,
       premiumDiscount,
       displacements,
+      srZones,
+      orderFlow,
     },
     config
   );

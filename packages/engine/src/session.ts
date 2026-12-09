@@ -215,7 +215,6 @@ export class IncrementalEngineSession {
       this.majorBreaks.breaks,
       this.internalSwings
     );
-    this.tradeSetups = this.computeTradeSetups();
     this.orderFlow = detectOrderFlow(this.candles, this.atr, config);
     this.volumeProfile = detectVolumeProfile(this.candles, config);
     this.estimatedLiquidations = detectEstimatedLiquidations(
@@ -223,6 +222,7 @@ export class IncrementalEngineSession {
       this.majorSwings,
       this.atr
     );
+    this.tradeSetups = this.computeTradeSetups();
     this.hasState = true;
 
     return this.buildResult();
@@ -368,32 +368,6 @@ export class IncrementalEngineSession {
       );
     }
 
-    const setupFlagsChanged =
-      config.setupStrictMode !== prev.setupStrictMode ||
-      config.setupExitMode !== prev.setupExitMode ||
-      config.triggerLookbackBars !== prev.triggerLookbackBars ||
-      config.setupHtfMode !== prev.setupHtfMode ||
-      config.setupEntryMode !== prev.setupEntryMode ||
-      config.setupMinRr !== prev.setupMinRr ||
-      config.setupSlAtrBuffer !== prev.setupSlAtrBuffer ||
-      config.setupMaxRiskAtr !== prev.setupMaxRiskAtr ||
-      config.setupMinRiskPct !== prev.setupMinRiskPct ||
-      config.setupRequireRejectionBody !== prev.setupRequireRejectionBody ||
-      config.setupRequireKillZone !== prev.setupRequireKillZone ||
-      config.setupDcaEnabled !== prev.setupDcaEnabled ||
-      config.setupMaxConcurrentTrades !== prev.setupMaxConcurrentTrades;
-    if (
-      internalSwingChanged ||
-      majorSwingChanged ||
-      fvgChanged ||
-      displacementChanged ||
-      obFlagsChanged ||
-      liqChanged ||
-      setupFlagsChanged
-    ) {
-      this.tradeSetups = this.computeTradeSetups();
-    }
-
     const orderFlowChanged =
       config.shockAtrMultiple !== prev.shockAtrMultiple ||
       config.shockVolMultiple !== prev.shockVolMultiple ||
@@ -407,6 +381,38 @@ export class IncrementalEngineSession {
       config.vpBins !== prev.vpBins;
     if (vpChanged) {
       this.volumeProfile = detectVolumeProfile(this.candles, config);
+    }
+
+    const setupFlagsChanged =
+      config.setupStrictMode !== prev.setupStrictMode ||
+      config.setupExitMode !== prev.setupExitMode ||
+      config.triggerLookbackBars !== prev.triggerLookbackBars ||
+      config.setupHtfMode !== prev.setupHtfMode ||
+      config.setupEntryMode !== prev.setupEntryMode ||
+      config.setupMinRr !== prev.setupMinRr ||
+      config.setupSlAtrBuffer !== prev.setupSlAtrBuffer ||
+      config.setupMaxRiskAtr !== prev.setupMaxRiskAtr ||
+      config.setupMinRiskPct !== prev.setupMinRiskPct ||
+      config.setupRequireRejectionBody !== prev.setupRequireRejectionBody ||
+      config.setupRequireKillZone !== prev.setupRequireKillZone ||
+      config.setupDcaEnabled !== prev.setupDcaEnabled ||
+      config.setupMaxConcurrentTrades !== prev.setupMaxConcurrentTrades ||
+      config.setupShockGuard !== prev.setupShockGuard ||
+      config.setupUseHybridConfluence !== prev.setupUseHybridConfluence ||
+      config.setupTwoZoneSplit !== prev.setupTwoZoneSplit;
+    if (
+      internalSwingChanged ||
+      majorSwingChanged ||
+      srChanged ||
+      fvgChanged ||
+      displacementChanged ||
+      obFlagsChanged ||
+      liqChanged ||
+      orderFlowChanged ||
+      vpChanged ||
+      setupFlagsChanged
+    ) {
+      this.tradeSetups = this.computeTradeSetups();
     }
 
     if (majorSwingChanged) {
@@ -551,7 +557,6 @@ export class IncrementalEngineSession {
       this.majorBreaks.breaks,
       this.internalSwings
     );
-    this.tradeSetups = this.computeTradeSetups();
     this.orderFlow = detectOrderFlow(this.candles, this.atr, this.config);
     this.volumeProfile = detectVolumeProfile(this.candles, this.config);
     this.estimatedLiquidations = detectEstimatedLiquidations(
@@ -559,6 +564,7 @@ export class IncrementalEngineSession {
       this.majorSwings,
       this.atr
     );
+    this.tradeSetups = this.computeTradeSetups();
 
     return this.buildResult();
   }
@@ -586,6 +592,8 @@ export class IncrementalEngineSession {
         inducements: this.inducements,
         premiumDiscount: this.premiumDiscount,
         displacements: this.displacements,
+        srZones: this.srZones,
+        orderFlow: this.orderFlow,
       },
       this.config
     );
@@ -669,6 +677,9 @@ function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
     a.setupRequireKillZone === b.setupRequireKillZone &&
     a.setupDcaEnabled === b.setupDcaEnabled &&
     a.setupMaxConcurrentTrades === b.setupMaxConcurrentTrades &&
+    a.setupShockGuard === b.setupShockGuard &&
+    a.setupUseHybridConfluence === b.setupUseHybridConfluence &&
+    a.setupTwoZoneSplit === b.setupTwoZoneSplit &&
     a.vpLookbackCandles === b.vpLookbackCandles &&
     a.vpBins === b.vpBins &&
     a.shockAtrMultiple === b.shockAtrMultiple &&

@@ -223,7 +223,7 @@ export class OrderFlowPrimitive implements ISeriesPrimitive {
 
     const absorptions: AbsorptionMarker[] = [];
     if (this.config.showAbsorption) {
-      for (const sig of this.config.absorptions.slice(-40)) {
+      for (const sig of this.config.absorptions.slice(-25)) {
         const x = timeScale.timeToCoordinate(sig.time as UTCTimestamp);
         const y = series.priceToCoordinate(sig.price);
         if (x === null || y === null) continue;
