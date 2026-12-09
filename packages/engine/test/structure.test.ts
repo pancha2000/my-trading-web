@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { SwingPoint } from "../src/types.js";
-import { detectMarketStructure } from "../src/structure.js";
+import {
+  detectMarketStructure,
+  getCurrentMarketTrend,
+} from "../src/structure.js";
 
 function swing(
   idx: number,
@@ -102,5 +105,57 @@ describe("detectMarketStructure", () => {
 
     const res = detectMarketStructure(swings);
     expect(res.trend).toBe("ranging");
+  });
+});
+
+describe("getCurrentMarketTrend", () => {
+  it("returns latest major BOS/CHoCH trendAfter over lagging structure.trend and falls back cleanly", () => {
+    expect(getCurrentMarketTrend(null)).toBe("ranging");
+
+    // Fallback to structure.trend when no major breaks exist
+    expect(
+      getCurrentMarketTrend({
+        structure: { labels: [], trend: "bullish" },
+        structureBreaks: { internal: [], major: [] },
+      })
+    ).toBe("bullish");
+
+    // Uses latest major break by formedAt (tie-broken by last array order) even while structure.trend lags
+    expect(
+      getCurrentMarketTrend({
+        structure: { labels: [], trend: "bullish" },
+        structureBreaks: {
+          internal: [],
+          major: [
+            {
+              id: "brk:1",
+              type: "BOS",
+              direction: "bullish",
+              level: 110,
+              pivotTime: 1000,
+              breakTime: 2000,
+              scope: "major",
+              trendBefore: "none",
+              trendAfter: "bullish",
+              formedAt: 2000,
+              status: "active",
+            },
+            {
+              id: "brk:2",
+              type: "CHoCH",
+              direction: "bearish",
+              level: 95,
+              pivotTime: 2500,
+              breakTime: 3000,
+              scope: "major",
+              trendBefore: "bullish",
+              trendAfter: "bearish",
+              formedAt: 3000,
+              status: "active",
+            },
+          ],
+        },
+      })
+    ).toBe("bearish");
   });
 });

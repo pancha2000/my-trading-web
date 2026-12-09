@@ -37,7 +37,7 @@ export function isTimeframe(value: string): value is Timeframe {
 export * from "./types.js";
 export { computeAtr } from "./atr.js";
 export { detectSwings } from "./swings.js";
-export { detectMarketStructure } from "./structure.js";
+export { detectMarketStructure, getCurrentMarketTrend } from "./structure.js";
 export { detectStructureBreaks, selectStructureBreaks } from "./bosChoch.js";
 export { detectFvgs, selectFvgs } from "./fvg.js";
 export { detectIfvgs, selectIfvgs } from "./ifvg.js";

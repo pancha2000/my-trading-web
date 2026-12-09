@@ -5,6 +5,7 @@ import {
   applyHtfAlignmentToTradeSetups,
   computeTradeSetupStats,
   evaluateSetupsMetrics,
+  getCurrentMarketTrend,
   resolveHtfTimeframes,
   type HtfMode,
   type ObInvalidateMode,
@@ -89,7 +90,7 @@ export function AnalysisPanel() {
     setExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const trend = analysisResult?.structure.trend ?? "ranging";
+  const trend = getCurrentMarketTrend(analysisResult);
   const activeSrCount =
     analysisResult?.srZones.filter((z) => z.status === "active").length ?? 0;
   const internalCount = analysisResult?.swings.internal.length ?? 0;
@@ -1438,18 +1439,18 @@ export function AnalysisPanel() {
           {expanded.sr && (
             <div className="tv-layer-settings">
               <label className="tv-setting-field">
-                <span>Lookback</span>
+                <span>Lookback (0=All)</span>
                 <input
                   type="number"
-                  min={50}
+                  min={0}
                   max={5000}
                   step={50}
                   value={layers.sr.lookbackCandles}
                   onChange={(e) => {
-                    const val = Math.max(
-                      50,
-                      Math.min(5000, Number(e.target.value) || 500)
-                    );
+                    const parsed = Number(e.target.value);
+                    const val = Number.isFinite(parsed)
+                      ? Math.max(0, Math.min(5000, Math.round(parsed)))
+                      : 1500;
                     updateLayers((prev) => ({
                       ...prev,
                       sr: { ...prev.sr, lookbackCandles: val },
@@ -1463,12 +1464,12 @@ export function AnalysisPanel() {
                   type="number"
                   min={0.1}
                   max={3}
-                  step={0.1}
+                  step={0.05}
                   value={layers.sr.atrTolerance}
                   onChange={(e) => {
                     const val = Math.max(
                       0.1,
-                      Math.min(3, Number(e.target.value) || 0.5)
+                      Math.min(3, Number(e.target.value) || 0.75)
                     );
                     updateLayers((prev) => ({
                       ...prev,
@@ -1487,7 +1488,7 @@ export function AnalysisPanel() {
                   onChange={(e) => {
                     const val = Math.max(
                       1,
-                      Math.min(20, Number(e.target.value) || 6)
+                      Math.min(20, Number(e.target.value) || 4)
                     );
                     updateLayers((prev) => ({
                       ...prev,

@@ -194,6 +194,8 @@ describe("useChartStore persistence and presets", () => {
       liquidity: { ...DEFAULT_LAYER_SETTINGS.liquidity, showPdhPdl: false },
     };
 
+    expect(DEFAULT_LAYER_SETTINGS.sr.lookbackCandles).toBe(1500);
+    expect(DEFAULT_LAYER_SETTINGS.sr.atrTolerance).toBe(0.75);
     expect(DEFAULT_LAYER_SETTINGS.sr.maxZones).toBe(4);
     expect(DEFAULT_LAYER_SETTINGS.htf.enabled).toBe(false);
     expect(DEFAULT_LAYER_SETTINGS.tradeSetup.showHistory).toBe(false);
@@ -259,7 +261,13 @@ describe("useChartStore persistence and presets", () => {
           ...DEFAULT_LAYER_SETTINGS,
           htf: { ...DEFAULT_LAYER_SETTINGS.htf, enabled: true },
           sessions: { ...DEFAULT_LAYER_SETTINGS.sessions, enabled: true },
-          sr: { ...DEFAULT_LAYER_SETTINGS.sr, supportColor: "#112233", maxZones: 5 },
+          sr: {
+            ...DEFAULT_LAYER_SETTINGS.sr,
+            supportColor: "#112233",
+            lookbackCandles: 500,
+            atrTolerance: 0.5,
+            maxZones: 5,
+          },
           tradeSetup: { ...DEFAULT_LAYER_SETTINGS.tradeSetup, showHistory: true },
         },
       })
@@ -271,11 +279,62 @@ describe("useChartStore persistence and presets", () => {
     expect(loaded.logScale).toBe(true);
     expect(loaded.autoScale).toBe(false);
     expect(loaded.layers.sr.supportColor).toBe("#112233");
+    expect(loaded.layers.sr.lookbackCandles).toBe(1500);
+    expect(loaded.layers.sr.atrTolerance).toBe(0.75);
     expect(loaded.layers.sr.maxZones).toBe(5);
     expect(loaded.layers.htf.enabled).toBe(false);
     expect(loaded.layers.sessions.enabled).toBe(false);
     expect(loaded.layers.tradeSetup.showHistory).toBe(false);
     expect(loaded.layers.bosChoch.enabled).toBe(true);
     expect(loaded.layers.sr.enabled).toBe(true);
+  });
+
+  it("migrates v17 settings to v18 updating only old SR defaults while preserving visibility and custom values", () => {
+    const storage = createMemoryStorage();
+    storage.setItem(
+      "trading-app:settings:v17",
+      JSON.stringify({
+        symbol: "BTCUSDT",
+        timeframe: "1d",
+        logScale: false,
+        autoScale: true,
+        layers: {
+          ...DEFAULT_LAYER_SETTINGS,
+          sessions: { ...DEFAULT_LAYER_SETTINGS.sessions, enabled: true },
+          sr: {
+            ...DEFAULT_LAYER_SETTINGS.sr,
+            lookbackCandles: 500,
+            atrTolerance: 0.5,
+          },
+        },
+      })
+    );
+
+    const migrated = loadPersistedSettings(storage);
+    expect(migrated.layers.sessions.enabled).toBe(true);
+    expect(migrated.layers.sr.lookbackCandles).toBe(1500);
+    expect(migrated.layers.sr.atrTolerance).toBe(0.75);
+
+    // Custom non-default values in v17 are preserved
+    storage.setItem(
+      "trading-app:settings:v17",
+      JSON.stringify({
+        symbol: "BTCUSDT",
+        timeframe: "1d",
+        logScale: false,
+        autoScale: true,
+        layers: {
+          ...DEFAULT_LAYER_SETTINGS,
+          sr: {
+            ...DEFAULT_LAYER_SETTINGS.sr,
+            lookbackCandles: 800,
+            atrTolerance: 1.1,
+          },
+        },
+      })
+    );
+    const preserved = loadPersistedSettings(storage);
+    expect(preserved.layers.sr.lookbackCandles).toBe(800);
+    expect(preserved.layers.sr.atrTolerance).toBe(1.1);
   });
 });

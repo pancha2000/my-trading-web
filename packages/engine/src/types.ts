@@ -234,8 +234,8 @@ export interface EngineConfig {
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   internalSwingN: 3,
   majorSwingN: 10,
-  srLookbackCandles: 500,
-  srAtrTolerance: 0.5,
+  srLookbackCandles: 1500,
+  srAtrTolerance: 0.75,
   srMaxZones: 4,
   fvgMinAtrMultiple: 0.1,
   fvgMaxAgeCandles: 0,

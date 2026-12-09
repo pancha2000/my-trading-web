@@ -16,8 +16,9 @@ import {
 } from "@trading-app/engine";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v17";
+const STORAGE_KEY = "trading-app:settings:v18";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v17",
   "trading-app:settings:v16",
   "trading-app:settings:v15",
   "trading-app:settings:v14",
@@ -373,7 +374,8 @@ function pickOptionalTimeframe(
 
 function mergeLayerSettings(
   raw: unknown,
-  preserveVisibility: boolean = true
+  preserveVisibility: boolean = true,
+  migrateLegacySrDefaults: boolean = false
 ): LayerSettings {
   if (typeof raw !== "object" || raw === null) return DEFAULT_LAYER_SETTINGS;
   const pickEnabled = (val: unknown, fallback: boolean): boolean =>
@@ -668,13 +670,17 @@ function mergeLayerSettings(
         DEFAULT_LAYER_SETTINGS.sr.resistanceColor
       ),
       lookbackCandles: clampInt(
-        sr?.lookbackCandles,
-        50,
+        migrateLegacySrDefaults && sr?.lookbackCandles === 500
+          ? 1500
+          : sr?.lookbackCandles,
+        0,
         5000,
         DEFAULT_LAYER_SETTINGS.sr.lookbackCandles
       ),
       atrTolerance: clampFloat(
-        sr?.atrTolerance,
+        migrateLegacySrDefaults && sr?.atrTolerance === 0.5
+          ? 0.75
+          : sr?.atrTolerance,
         0.1,
         3.0,
         DEFAULT_LAYER_SETTINGS.sr.atrTolerance
@@ -917,11 +923,15 @@ export function loadPersistedSettings(
     if (!storage) return DEFAULT_SETTINGS;
     let raw = storage.getItem(STORAGE_KEY);
     let preserveVisibility = true;
+    let migrateLegacySrDefaults = false;
     if (!raw) {
-      preserveVisibility = false;
+      migrateLegacySrDefaults = true;
       for (const legacyKey of LEGACY_STORAGE_KEYS) {
         raw = storage.getItem(legacyKey);
-        if (raw) break;
+        if (raw) {
+          preserveVisibility = legacyKey === "trading-app:settings:v17";
+          break;
+        }
       }
     }
     if (!raw) return DEFAULT_SETTINGS;
@@ -943,7 +953,11 @@ export function loadPersistedSettings(
         typeof parsed.autoScale === "boolean"
           ? parsed.autoScale
           : DEFAULT_SETTINGS.autoScale,
-      layers: mergeLayerSettings(parsed.layers, preserveVisibility),
+      layers: mergeLayerSettings(
+        parsed.layers,
+        preserveVisibility,
+        migrateLegacySrDefaults
+      ),
     };
   } catch {
     return DEFAULT_SETTINGS;

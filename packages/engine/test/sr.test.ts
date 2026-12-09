@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Candle, SwingPoint } from "../src/types.js";
+import { DEFAULT_ENGINE_CONFIG, type Candle, type SwingPoint } from "../src/types.js";
 import { detectSrZones, selectTopSrZones } from "../src/sr.js";
 
 function flatCandles(count: number, baseClose = 100, range = 4): Candle[] {
@@ -48,10 +48,10 @@ describe("detectSrZones", () => {
     expect(z?.startTime).toBe(candles[2]?.time);
   });
 
-  it("increments strength on touch-and-close-outside and flips role on >0.25xATR break", () => {
-    const candles = flatCandles(18, 110, 4);
-    // Zone forms at cIdx=10: low=99.6, high=101.4, ATR=4 (0.25*ATR=1.0)
-    // cIdx=12: touches zone (low=100) and closes back above (close=105) -> touchCount=1, strength=3
+  it("increments strength on touch-and-close-outside and requires >0.35xATR break to flip role", () => {
+    const candles = flatCandles(19, 110, 4);
+    // Zone forms at cIdx=10: low=99.6, high=101.4, ATR=4 (0.35*ATR=1.4 -> break below 98.2)
+    // cIdx=12: touches zone (low=100) and closes back above (close=105) -> touchCount=1, qualityTouchCount=1
     candles[12] = {
       time: candles[12]?.time ?? 0,
       open: 104,
@@ -60,8 +60,17 @@ describe("detectSrZones", () => {
       close: 105,
       volume: 100,
     };
-    // cIdx=14..17: closes below 99.6 - 1.0 = 98.6 -> close=97 flips support -> resistance
-    for (let idx = 14; idx < 18; idx++) {
+    // cIdx=13: close=98.4 (< 99.6 - 1.0 but >= 99.6 - 1.4 = 98.2) -> does NOT flip under 0.35xATR!
+    candles[13] = {
+      time: candles[13]?.time ?? 0,
+      open: 100,
+      high: 101,
+      low: 98,
+      close: 98.4,
+      volume: 100,
+    };
+    // cIdx=14..18: closes below 99.6 - 1.4 = 98.2 -> close=97 flips support -> resistance
+    for (let idx = 14; idx < 19; idx++) {
       candles[idx] = {
         time: candles[idx]?.time ?? 0,
         open: 98,
@@ -72,12 +81,12 @@ describe("detectSrZones", () => {
       };
     }
 
-    const atr = Array.from({ length: 18 }, () => 4);
+    const atr = Array.from({ length: 19 }, () => 4);
     const swings = [majorLow(2, 100), majorLow(8, 101)];
 
     const zones = detectSrZones(candles, swings, atr, {
-      srLookbackCandles: 500,
-      srAtrTolerance: 0.5,
+      srLookbackCandles: 1500,
+      srAtrTolerance: 0.75,
     });
 
     expect(zones[0]?.touchCount).toBe(1);
@@ -237,10 +246,10 @@ describe("detectSrZones", () => {
     expect(wideZones[0]?.mid).toBeCloseTo(104, 8);
   });
 
-  it("invalidates zones sliced back and forth more than 2 times (flipCount > 2)", () => {
-    const candles = flatCandles(20, 110, 4);
-    // Forms at idx 10 around [99.6, 101.4], ATR=4 (breakDist=1.0)
-    // Flip 1 at idx 12 (support -> resistance): close=97 < 98.6
+  it("keeps flipCount <= 3 active and invalidates chopped zones at flipCount > 3; srLookbackCandles=0 disables age expiry", () => {
+    const candles = flatCandles(22, 110, 4);
+    // Forms at idx 10 around [99.6, 101.4], ATR=4 (0.35*ATR=1.4 -> flip below 98.2 / above 102.8)
+    // Flip 1 at idx 12 (support -> resistance): close=97 < 98.2
     candles[12] = {
       time: candles[12]?.time ?? 0,
       open: 100,
@@ -249,7 +258,7 @@ describe("detectSrZones", () => {
       close: 97,
       volume: 100,
     };
-    // Flip 2 at idx 14 (resistance -> support): close=104 > 102.4
+    // Flip 2 at idx 14 (resistance -> support): close=104 > 102.8
     candles[14] = {
       time: candles[14]?.time ?? 0,
       open: 98,
@@ -258,7 +267,7 @@ describe("detectSrZones", () => {
       close: 104,
       volume: 100,
     };
-    // Flip 3 at idx 16 (support -> resistance -> flipCount=3 > 2 -> expires!)
+    // Flip 3 at idx 16 (support -> resistance): flipCount === 3 stays ACTIVE!
     candles[16] = {
       time: candles[16]?.time ?? 0,
       open: 102,
@@ -267,16 +276,62 @@ describe("detectSrZones", () => {
       close: 97,
       volume: 100,
     };
+    // idx 17 holds inside/below 102.8 so flip #4 specifically occurs on idx 18
+    candles[17] = {
+      time: candles[17]?.time ?? 0,
+      open: 97,
+      high: 101,
+      low: 97,
+      close: 100,
+      volume: 100,
+    };
 
-    const zones = detectSrZones(
-      candles,
-      [majorLow(2, 100), majorLow(8, 101)],
-      Array.from({ length: 20 }, () => 4),
-      { srLookbackCandles: 500, srAtrTolerance: 0.5 }
+    const atr22 = Array.from({ length: 22 }, () => 4);
+    const swings22 = [majorLow(2, 100), majorLow(8, 101)];
+    const atThreeFlips = detectSrZones(candles.slice(0, 18), swings22, atr22, {
+      srLookbackCandles: 1500,
+      srAtrTolerance: 0.75,
+    });
+    expect(atThreeFlips[0]?.flipCount).toBe(3);
+    expect(atThreeFlips[0]?.status).toBe("active");
+
+    // Flip 4 at idx 18 (resistance -> support): flipCount === 4 > 3 -> expires!
+    candles[18] = {
+      time: candles[18]?.time ?? 0,
+      open: 98,
+      high: 105,
+      low: 98,
+      close: 104,
+      volume: 100,
+    };
+    const atFourFlips = detectSrZones(candles, swings22, atr22, {
+      srLookbackCandles: 1500,
+      srAtrTolerance: 0.75,
+    });
+    expect(atFourFlips[0]?.flipCount).toBe(4);
+    expect(atFourFlips[0]?.status).toBe("expired");
+    expect(atFourFlips[0]?.expiredAt).toBe(candles[18].time);
+
+    // srLookbackCandles = 0 disables age expiry & default 1500/0.75 keeps >500-bar macro zones active
+    expect(DEFAULT_ENGINE_CONFIG.srLookbackCandles).toBe(1500);
+    expect(DEFAULT_ENGINE_CONFIG.srAtrTolerance).toBe(0.75);
+    const longCandles = flatCandles(700, 110, 4);
+    const noExpiryZones = detectSrZones(
+      longCandles.slice(0, 60),
+      [majorLow(2, 100), majorLow(6, 102.5)], // diff=2.5 <= 0.75*4=3.0 (would miss at old 0.5 tol)
+      Array.from({ length: 60 }, () => 4),
+      { srLookbackCandles: 0, srAtrTolerance: 0.75 }
     );
+    expect(noExpiryZones).toHaveLength(1);
+    expect(noExpiryZones[0]?.status).toBe("active");
 
-    expect(zones[0]?.flipCount).toBe(3);
-    expect(zones[0]?.status).toBe("expired");
-    expect(zones[0]?.expiredAt).toBe(candles[16].time);
+    const macroZones = detectSrZones(
+      longCandles,
+      [majorLow(2, 100), majorLow(6, 102.5)],
+      Array.from({ length: 700 }, () => 4),
+      DEFAULT_ENGINE_CONFIG
+    );
+    expect(macroZones).toHaveLength(1);
+    expect(macroZones[0]?.status).toBe("active");
   });
 });

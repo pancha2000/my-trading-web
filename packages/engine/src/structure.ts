@@ -1,4 +1,5 @@
 import type {
+  AnalysisResult,
   StructureLabel,
   StructureLabelType,
   SwingPoint,
@@ -141,4 +142,29 @@ export function detectMarketStructure(
     activeSwings,
     trend: computeTrend(activeLabels),
   };
+}
+
+/**
+ * Returns the active market trend immediately from the latest confirmed major
+ * BOS/CHoCH break (by `formedAt`, tie-broken by last array entry), falling
+ * back to `structure.trend` when no major breaks exist yet.
+ */
+export function getCurrentMarketTrend(
+  analysis: Pick<AnalysisResult, "structure" | "structureBreaks"> | null
+): TrendDirection {
+  if (!analysis) return "ranging";
+  const majorBreaks = analysis.structureBreaks.major;
+  if (majorBreaks.length > 0) {
+    let latest = majorBreaks[0];
+    if (latest) {
+      for (let i = 1; i < majorBreaks.length; i++) {
+        const brk = majorBreaks[i];
+        if (brk && brk.formedAt >= latest.formedAt) {
+          latest = brk;
+        }
+      }
+      return latest.trendAfter;
+    }
+  }
+  return analysis.structure.trend;
 }

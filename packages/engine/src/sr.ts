@@ -228,7 +228,10 @@ export function detectSrZones(
   atr: readonly number[],
   config: SrConfig
 ): SrZone[] {
-  const lookback = Math.max(1, Math.floor(config.srLookbackCandles));
+  const lookback =
+    config.srLookbackCandles <= 0
+      ? 0
+      : Math.max(1, Math.floor(config.srLookbackCandles));
   const tolMult = Math.max(0, config.srAtrTolerance);
 
   const swingsByConfirm = new Map<number, SwingPoint[]>();
@@ -249,7 +252,7 @@ export function detectSrZones(
     const candle = candles[cIdx];
     if (!candle) continue;
     const currentAtr = atr[cIdx] ?? 0;
-    const breakDist = 0.25 * currentAtr;
+    const breakDist = 0.35 * currentAtr;
 
     // 1. Update active zones formed before this candle
     for (let i = activeZones.length - 1; i >= 0; i--) {
@@ -260,7 +263,7 @@ export function detectSrZones(
       }
       if (z.formIndex >= cIdx) continue;
 
-      if (cIdx - z.lastPivotIndex >= lookback) {
+      if (lookback > 0 && cIdx - z.lastPivotIndex >= lookback) {
         z.status = "expired";
         z.expiredAt = candle.time;
         activeZones.splice(i, 1);
@@ -311,7 +314,7 @@ export function detectSrZones(
       if (flipped) {
         z.flipCount += 1;
         z.flippedAt = candle.time;
-        if (z.flipCount > 2) {
+        if (z.flipCount > 3) {
           z.status = "expired";
           z.expiredAt = candle.time;
           activeZones.splice(i, 1);
@@ -326,10 +329,12 @@ export function detectSrZones(
       }
     }
 
-    // 2. Drop pending pivots outside the rolling lookback window
-    pendingPivots = pendingPivots.filter(
-      (p) => cIdx - p.pivotIndex < lookback
-    );
+    // 2. Drop pending pivots outside the rolling lookback window (when lookback > 0)
+    if (lookback > 0) {
+      pendingPivots = pendingPivots.filter(
+        (p) => cIdx - p.pivotIndex < lookback
+      );
+    }
 
     // 3. Process major swings confirmed on this candle
     const confirmed = swingsByConfirm.get(cIdx);
