@@ -128,12 +128,18 @@ export function parseKlines(raw: unknown): Candle[] {
   return candles;
 }
 
+const EXTENDED_SECONDS: Record<Timeframe | "1w" | "1M", number> = {
+  ...TIMEFRAME_SECONDS,
+  "1w": 604_800,
+  "1M": 2_592_000,
+};
+
 export function computeKlineCacheTtlMs(
-  interval: Timeframe,
+  interval: Timeframe | "1w" | "1M",
   endTimeMs: number | undefined,
   nowMs: number
 ): number {
-  const intervalMs = TIMEFRAME_SECONDS[interval] * 1000;
+  const intervalMs = EXTENDED_SECONDS[interval] * 1000;
   if (endTimeMs !== undefined && nowMs - endTimeMs > intervalMs * 2) {
     return HISTORICAL_KLINES_TTL_MS;
   }
@@ -214,4 +220,81 @@ export function parseOpenInterestHist(raw: unknown): OpenInterestHistPoint[] {
   }
   points.sort((a, b) => a.timestamp - b.timestamp);
   return points;
+}
+
+export interface Ticker24hRow {
+  readonly symbol: string;
+  readonly lastPrice: number;
+  readonly priceChangePercent: number;
+  readonly highPrice: number;
+  readonly lowPrice: number;
+  readonly quoteVolume: number;
+}
+
+export function parseTickers24h(raw: unknown): Ticker24hRow[] {
+  if (!Array.isArray(raw)) {
+    throw new Error("Invalid ticker/24hr payload");
+  }
+  const out: Ticker24hRow[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const symbol = typeof r["symbol"] === "string" ? r["symbol"].trim() : "";
+    const lastPrice = Number(r["lastPrice"]);
+    const priceChangePercent = Number(r["priceChangePercent"]);
+    const highPrice = Number(r["highPrice"]);
+    const lowPrice = Number(r["lowPrice"]);
+    const quoteVolume = Number(r["quoteVolume"]);
+    if (
+      !symbol ||
+      !Number.isFinite(lastPrice) ||
+      !Number.isFinite(priceChangePercent) ||
+      !Number.isFinite(highPrice) ||
+      !Number.isFinite(lowPrice) ||
+      !Number.isFinite(quoteVolume)
+    ) {
+      continue;
+    }
+    out.push({
+      symbol,
+      lastPrice,
+      priceChangePercent,
+      highPrice,
+      lowPrice,
+      quoteVolume,
+    });
+  }
+  return out;
+}
+
+export interface PremiumIndexRow {
+  readonly symbol: string;
+  readonly markPrice: number;
+  readonly fundingRate: number;
+  readonly nextFundingTime: number;
+}
+
+export function parsePremiumIndexAll(raw: unknown): PremiumIndexRow[] {
+  if (!Array.isArray(raw)) {
+    throw new Error("Invalid bulk premiumIndex payload");
+  }
+  const out: PremiumIndexRow[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const symbol = typeof r["symbol"] === "string" ? r["symbol"].trim() : "";
+    const markPrice = Number(r["markPrice"]);
+    const fundingRate = Number(r["lastFundingRate"]);
+    const nextFundingTime = Number(r["nextFundingTime"]);
+    if (!symbol || !Number.isFinite(markPrice) || !Number.isFinite(fundingRate)) {
+      continue;
+    }
+    out.push({
+      symbol,
+      markPrice,
+      fundingRate,
+      nextFundingTime: Number.isFinite(nextFundingTime) ? nextFundingTime : 0,
+    });
+  }
+  return out;
 }

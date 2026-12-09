@@ -5,6 +5,7 @@ import {
   detectLayerPreset,
   loadPersistedSettings,
   savePersistedSettings,
+  useChartStore,
   type LayerSettings,
 } from "../src/store/useChartStore.js";
 
@@ -396,5 +397,90 @@ describe("useChartStore persistence and presets", () => {
     expect(loaded.layers.volumeProfile.enabled).toBe(true);
     expect(loaded.layers.tradeSetup.enabled).toBe(false);
     expect(loaded.layers.tradeSetup.exitMode).toBe("structureBe");
+  });
+
+  it("manages runtime-only chartMode (manual vs inspect) without persisting inspect mode to storage", () => {
+    const storage = createMemoryStorage();
+    const state = useChartStore.getState();
+    expect(state.chartMode).toBe("manual");
+    expect(state.inspectState).toBeNull();
+
+    state.enterInspectMode("ETHUSDT", "4h", {
+      id: "entry:inspect:1",
+      category: "Swing",
+      sourceTf: "4h",
+      htfAlignedWith: ["1d"],
+      setup: {
+        id: "setup:inspect:1",
+        direction: "long",
+        poiKind: "ob",
+        poiId: "ob:1",
+        poiLow: 3000,
+        poiHigh: 3100,
+        entry: 3050,
+        effectiveEntry: 3050,
+        stopLoss: 2950,
+        tp1: 3250,
+        tp2: null,
+        risk: 100,
+        tp1Rr: 2,
+        tp2Rr: null,
+        rewardRisk: 2,
+        score: 80,
+        reasons: ["HTF aligned", "Valid OB"],
+        reasonsLine: "HTF aligned · Valid OB",
+        strictMode: true,
+        htfAligned: true,
+        hasSweep: true,
+        hasValidPoiBonus: true,
+        inPdZone: true,
+        inOteZone: false,
+        inKillZone: false,
+        hasDisplacement: false,
+        dcaEnabled: false,
+        dcaAdds: [],
+        riskTier: "full",
+        riskMultiplier: 1,
+        hasVpConfluence: false,
+        hasSrConfluence: false,
+        hasAbsorption: false,
+        formedAt: 1_700_000_000,
+        formIndex: 10,
+        status: "pending",
+        realizedR: null,
+      },
+      riskTier: "full",
+      riskMultiplier: 1,
+      warnings: [],
+      inspectArtifacts: {
+        poi: {
+          kind: "ob",
+          low: 3000,
+          high: 3100,
+          startTime: 1_699_990_000,
+          formedAt: 1_700_000_000,
+          direction: "bullish",
+          label: "4h Bull OB",
+        },
+        confirmations: [{ id: "htf", label: "HTF Aligned", passed: true }],
+      },
+    });
+
+    const inspecting = useChartStore.getState();
+    expect(inspecting.chartMode).toBe("inspect");
+    expect(inspecting.symbol).toBe("ETHUSDT");
+    expect(inspecting.timeframe).toBe("4h");
+    expect(inspecting.inspectState?.toggles.poi).toBe(true);
+
+    inspecting.toggleInspectLayer("poi");
+    expect(useChartStore.getState().inspectState?.toggles.poi).toBe(false);
+
+    // Refresh (loading from storage) stays in manual mode and does not read inspectState
+    const loadedFromStorage = loadPersistedSettings(storage);
+    expect("chartMode" in loadedFromStorage).toBe(false);
+
+    useChartStore.getState().exitInspectMode();
+    expect(useChartStore.getState().chartMode).toBe("manual");
+    expect(useChartStore.getState().inspectState).toBeNull();
   });
 });

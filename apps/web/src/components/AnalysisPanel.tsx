@@ -1,10 +1,14 @@
 import { useEffect, useState } from "react";
 import {
+  DEFAULT_ENGINE_CONFIG,
   TIMEFRAMES,
   TIMEFRAME_SECONDS,
+  analyze,
   applyHtfAlignmentToTradeSetups,
+  buildScenarioMap,
   computeTradeSetupStats,
   evaluateSetupsMetrics,
+  formatAiSnapshot,
   getCurrentMarketTrend,
   isInShockCooldown,
   resolveHtfTimeframes,
@@ -80,6 +84,7 @@ export function AnalysisPanel() {
     null
   );
   const [derivativesErr, setDerivativesErr] = useState(false);
+  const [aiCopied, setAiCopied] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -177,23 +182,23 @@ export function AnalysisPanel() {
     ).length ?? 0;
   const activeObCount = analysisResult
     ? [
-        ...analysisResult.orderBlocks.internal,
-        ...analysisResult.orderBlocks.major,
-      ].filter(
-        (ob) =>
-          ob.status !== "invalidated" &&
-          (!layers.ob.hideWeak || ob.quality !== "weak")
-      ).length
+      ...analysisResult.orderBlocks.internal,
+      ...analysisResult.orderBlocks.major,
+    ].filter(
+      (ob) =>
+        ob.status !== "invalidated" &&
+        (!layers.ob.hideWeak || ob.quality !== "weak")
+    ).length
     : 0;
   const activeBreakerCount = analysisResult
     ? [
-        ...analysisResult.breakers.internal,
-        ...analysisResult.breakers.major,
-      ].filter(
-        (b) =>
-          (!layers.breakers.hideInvalidated || b.status !== "invalidated") &&
-          (!layers.breakers.hideWeak || b.quality !== "weak")
-      ).length
+      ...analysisResult.breakers.internal,
+      ...analysisResult.breakers.major,
+    ].filter(
+      (b) =>
+        (!layers.breakers.hideInvalidated || b.status !== "invalidated") &&
+        (!layers.breakers.hideWeak || b.quality !== "weak")
+    ).length
     : 0;
   const activeLiqCount =
     analysisResult?.liquidity.levels.filter(
@@ -215,12 +220,12 @@ export function AnalysisPanel() {
     0;
   const alignedTradeSetups = analysisResult
     ? applyHtfAlignmentToTradeSetups(
-        analysisResult.tradeSetups,
-        htfOverlays,
-        layers.htf.enabled || layers.tradeSetup.enabled,
-        layers.tradeSetup.htfMode,
-        layers.tradeSetup.minScore
-      )
+      analysisResult.tradeSetups,
+      htfOverlays,
+      layers.htf.enabled || layers.tradeSetup.enabled,
+      layers.tradeSetup.htfMode,
+      layers.tradeSetup.minScore
+    )
     : [];
   const tradeSetupStats = computeTradeSetupStats(alignedTradeSetups);
   const tradeSetupEval = evaluateSetupsMetrics(alignedTradeSetups, {
@@ -231,15 +236,15 @@ export function AnalysisPanel() {
   const latestDelta =
     analysisResult && analysisResult.orderFlow.deltas.length > 0
       ? analysisResult.orderFlow.deltas[
-          analysisResult.orderFlow.deltas.length - 1
-        ]
+      analysisResult.orderFlow.deltas.length - 1
+      ]
       : undefined;
   const shockActive =
     analysisResult && analysisResult.orderFlow.deltas.length > 0
       ? isInShockCooldown(
-          analysisResult.orderFlow.shocks,
-          analysisResult.orderFlow.deltas.length - 1
-        )
+        analysisResult.orderFlow.shocks,
+        analysisResult.orderFlow.deltas.length - 1
+      )
       : false;
   const absorptionCount = analysisResult?.orderFlow.absorptions.length ?? 0;
   const shockCount = analysisResult?.orderFlow.shocks.length ?? 0;
@@ -262,28 +267,28 @@ export function AnalysisPanel() {
     : [];
   const topFvgForPin = analysisResult
     ? selectFvgs(
-        analysisResult.fvgs,
-        refPrice,
-        layers.fvg.hideFilled,
-        Math.min(layers.fvg.maxItems, 6)
-      )
+      analysisResult.fvgs,
+      refPrice,
+      layers.fvg.hideFilled,
+      Math.min(layers.fvg.maxItems, 6)
+    )
     : [];
   const topObForPin = analysisResult
     ? selectOrderBlocks(
-        [...analysisResult.orderBlocks.major, ...analysisResult.orderBlocks.internal],
-        refPrice,
-        layers.ob.hideWeak,
-        Math.min(layers.ob.maxItems, 6)
-      )
+      [...analysisResult.orderBlocks.major, ...analysisResult.orderBlocks.internal],
+      refPrice,
+      layers.ob.hideWeak,
+      Math.min(layers.ob.maxItems, 6)
+    )
     : [];
   const topTrendlinesForPin = analysisResult
     ? selectTopTrendlines(
-        analysisResult.trendlines,
-        lastClosedTime,
-        refPrice,
-        layers.trendlines.maxLines,
-        layers.trendlines.showBroken
-      )
+      analysisResult.trendlines,
+      lastClosedTime,
+      refPrice,
+      layers.trendlines.maxLines,
+      layers.trendlines.showBroken
+    )
     : [];
 
   const pinnedIdSet = new Set(pinnedItems.map((p) => p.id));
@@ -321,13 +326,78 @@ export function AnalysisPanel() {
     );
   };
 
+  const handleCopyManualSnapshot = async () => {
+    if (!analysisResult) return;
+    const price = derivatives?.markPrice ?? refPrice;
+    const emptyAnalysis = analyze([], DEFAULT_ENGINE_CONFIG);
+    const scenarioMap = buildScenarioMap({
+      symbol,
+      currentPrice: price,
+      d1Analysis: timeframe === "1d" ? analysisResult : emptyAnalysis,
+      h4Analysis: analysisResult,
+    });
+    const text = formatAiSnapshot({
+      symbol,
+      timeframe,
+      currentPrice: price,
+      dailyBtcBias: null,
+      mtfTrends: {
+        d1: timeframe === "1d" ? trend : "ranging",
+        h4: timeframe === "4h" ? trend : "ranging",
+        h1: timeframe === "1h" ? trend : "ranging",
+        m15: timeframe === "15m" ? trend : "ranging",
+      },
+      analysis: analysisResult,
+      derivatives: derivatives
+        ? {
+            fundingRate: derivatives.fundingRate,
+            fundingExtreme: derivatives.fundingExtreme,
+            openInterest: derivatives.openInterest,
+            oiChange24hPct: derivatives.oiChange24hPct,
+          }
+        : null,
+      liveEntries: [],
+      scenarioMap,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      setAiCopied(true);
+      window.setTimeout(() => {
+        setAiCopied(false);
+      }, 2000);
+    } catch {
+      // Clipboard blocked
+    }
+  };
+
   return (
     <aside className="tv-analysis-panel" aria-label="Analysis">
       <div className="tv-panel-header">
         <span>Analysis</span>
-        <span className={`tv-trend-badge is-${trend}`}>
-          {TREND_LABELS[trend]}
-        </span>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+          <button
+            type="button"
+            disabled={!analysisResult}
+            onClick={() => {
+              void handleCopyManualSnapshot();
+            }}
+            style={{
+              fontSize: "10px",
+              padding: "2px 6px",
+              borderRadius: "3px",
+              border: "1px solid #363a45",
+              background: aiCopied ? "#26a69a" : "#131722",
+              color: aiCopied ? "#ffffff" : "#d1d4dc",
+              cursor: analysisResult ? "pointer" : "default",
+            }}
+            title="Copy structured AI Market Snapshot to clipboard"
+          >
+            {aiCopied ? "Copied!" : "Copy AI Snapshot"}
+          </button>
+          <span className={`tv-trend-badge is-${trend}`}>
+            {TREND_LABELS[trend]}
+          </span>
+        </div>
       </div>
 
       <div className="tv-preset-bar" role="group" aria-label="Layer presets">
@@ -393,11 +463,10 @@ export function AnalysisPanel() {
           <span style={{ color: "#9598a1" }}>OI: </span>
           <strong>
             {derivatives
-              ? `${(derivatives.openInterest / 1000).toFixed(1)}k${
-                  derivatives.oiChange24hPct !== null
-                    ? ` (${derivatives.oiChange24hPct >= 0 ? "+" : ""}${derivatives.oiChange24hPct.toFixed(1)}%)`
-                    : ""
-                }`
+              ? `${(derivatives.openInterest / 1000).toFixed(1)}k${derivatives.oiChange24hPct !== null
+                ? ` (${derivatives.oiChange24hPct >= 0 ? "+" : ""}${derivatives.oiChange24hPct.toFixed(1)}%)`
+                : ""
+              }`
               : "..."}
           </strong>
         </div>
@@ -2551,7 +2620,7 @@ export function AnalysisPanel() {
                     <select
                       value={
                         layers.htf.htf1 &&
-                        higherTimeframes.includes(layers.htf.htf1)
+                          higherTimeframes.includes(layers.htf.htf1)
                           ? layers.htf.htf1
                           : ""
                       }
@@ -2577,7 +2646,7 @@ export function AnalysisPanel() {
                     <select
                       value={
                         layers.htf.htf2 &&
-                        higherTimeframes.includes(layers.htf.htf2)
+                          higherTimeframes.includes(layers.htf.htf2)
                           ? layers.htf.htf2
                           : ""
                       }

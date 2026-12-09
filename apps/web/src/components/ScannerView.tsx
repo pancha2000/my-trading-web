@@ -1,0 +1,1025 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  fetchDailyBtcBias,
+  fetchScanner,
+  fetchScannerCoinDetail,
+  refreshDailyBtcBias,
+  type DailyBtcBiasResponse,
+  type ScannerCoinDetailResponse,
+  type ScreenerCoinRow,
+  type ScreenerResponse,
+} from "../lib/api.js";
+import { useChartStore } from "../store/useChartStore.js";
+import type { MtfLiveEntry } from "@trading-app/engine";
+
+interface ScannerViewProps {
+  readonly onBackToChart: () => void;
+}
+
+type DetailTab = "entries" | "scenarios" | "snapshot";
+
+function fmtPrice(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  if (Math.abs(v) >= 1000) return v.toFixed(2);
+  if (Math.abs(v) >= 10) return v.toFixed(3);
+  return v.toFixed(4);
+}
+
+function fmtUsd(v: number): string {
+  if (v >= 1_000_000_000) return `$${(v / 1_000_000_000).toFixed(2)}B`;
+  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(1)}M`;
+  return `$${Math.round(v).toLocaleString()}`;
+}
+
+function biasBadgeColor(bias: string): { bg: string; fg: string; border: string } {
+  if (bias === "BUY") {
+    return {
+      bg: "rgba(38, 166, 154, 0.18)",
+      fg: "#26a69a",
+      border: "#26a69a",
+    };
+  }
+  if (bias === "SELL") {
+    return {
+      bg: "rgba(239, 83, 80, 0.18)",
+      fg: "#ef5350",
+      border: "#ef5350",
+    };
+  }
+  return {
+    bg: "rgba(247, 166, 0, 0.18)",
+    fg: "#f7a600",
+    border: "#f7a600",
+  };
+}
+
+export function ScannerView({ onBackToChart }: ScannerViewProps) {
+  const setSymbol = useChartStore((s) => s.setSymbol);
+  const exitInspectMode = useChartStore((s) => s.exitInspectMode);
+  const enterInspectMode = useChartStore((s) => s.enterInspectMode);
+  const authStatus = useChartStore((s) => s.authStatus);
+
+  const [minVolume, setMinVolume] = useState(50_000_000);
+  const [limit, setLimit] = useState(18);
+  const [biasData, setBiasData] = useState<DailyBtcBiasResponse | null>(null);
+  const [biasLoading, setBiasLoading] = useState(true);
+  const [screenerData, setScreenerData] = useState<ScreenerResponse | null>(null);
+  const [screenerLoading, setScreenerLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [selectedSymbol, setSelectedSymbol] = useState<string>("BTCUSDT");
+  const [detailData, setDetailData] = useState<ScannerCoinDetailResponse | null>(
+    null
+  );
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailErr, setDetailErr] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<DetailTab>("entries");
+  const [copiedSnapshot, setCopiedSnapshot] = useState(false);
+
+  const loadBiasAndScreener = useCallback(
+    async (forceRefresh = false) => {
+      setErrorMsg(null);
+      if (!biasData || forceRefresh) setBiasLoading(true);
+      setScreenerLoading(true);
+      try {
+        const [biasRes, scanRes] = await Promise.all([
+          fetchDailyBtcBias(),
+          fetchScanner({ minVolume, limit, forceRefresh }),
+        ]);
+        setBiasData(biasRes);
+        setScreenerData(scanRes);
+        if (scanRes.coins.length > 0) {
+          const exists = scanRes.coins.some((c) => c.symbol === selectedSymbol);
+          if (!exists && scanRes.coins[0]) {
+            setSelectedSymbol(scanRes.coins[0].symbol);
+          }
+        }
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error ? err.message : "Failed to load market scanner"
+        );
+      } finally {
+        setBiasLoading(false);
+        setScreenerLoading(false);
+      }
+    },
+    [minVolume, limit, biasData, selectedSymbol]
+  );
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    setBiasLoading(true);
+    setScreenerLoading(true);
+    setErrorMsg(null);
+
+    Promise.all([
+      fetchDailyBtcBias(controller.signal),
+      fetchScanner({ minVolume, limit }, controller.signal),
+    ])
+      .then(([biasRes, scanRes]) => {
+        if (!active) return;
+        setBiasData(biasRes);
+        setScreenerData(scanRes);
+      })
+      .catch((err: unknown) => {
+        if (!active || controller.signal.aborted) return;
+        setErrorMsg(
+          err instanceof Error ? err.message : "Failed to load market scanner"
+        );
+      })
+      .finally(() => {
+        if (!active) return;
+        setBiasLoading(false);
+        setScreenerLoading(false);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [minVolume, limit]);
+
+  useEffect(() => {
+    if (!selectedSymbol) return;
+    let active = true;
+    const controller = new AbortController();
+    setDetailLoading(true);
+    setDetailErr(null);
+
+    fetchScannerCoinDetail(selectedSymbol, false, controller.signal)
+      .then((res) => {
+        if (!active) return;
+        setDetailData(res);
+      })
+      .catch((err: unknown) => {
+        if (!active || controller.signal.aborted) return;
+        setDetailErr(
+          err instanceof Error ? err.message : "Failed to load coin detail"
+        );
+      })
+      .finally(() => {
+        if (!active) return;
+        setDetailLoading(false);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [selectedSymbol]);
+
+  const handleRefreshBias = async () => {
+    setErrorMsg(null);
+    setBiasLoading(true);
+    try {
+      const updated = await refreshDailyBtcBias();
+      setBiasData(updated);
+      const scanRes = await fetchScanner({ minVolume, limit, forceRefresh: true });
+      setScreenerData(scanRes);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to refresh BTC bias"
+      );
+    } finally {
+      setBiasLoading(false);
+    }
+  };
+
+  const handleCopySnapshot = async () => {
+    if (!detailData?.aiSnapshot) return;
+    try {
+      await navigator.clipboard.writeText(detailData.aiSnapshot);
+      setCopiedSnapshot(true);
+      window.setTimeout(() => {
+        setCopiedSnapshot(false);
+      }, 2000);
+    } catch {
+      setErrorMsg("Clipboard permission denied");
+    }
+  };
+
+  const handleInspectEntry = (entry: MtfLiveEntry) => {
+    if (!detailData) return;
+    enterInspectMode(detailData.symbol, entry.sourceTf, entry);
+    onBackToChart();
+  };
+
+  const handleOpenManualChart = (sym: string) => {
+    exitInspectMode();
+    setSymbol(sym);
+    onBackToChart();
+  };
+
+  const todayBias = biasData?.today ?? screenerData?.dailyBtcBias ?? null;
+  const biasColors = biasBadgeColor(todayBias?.bias ?? "RANGING");
+
+  return (
+    <div
+      style={{
+        minHeight: "100vh",
+        background: "#131722",
+        color: "#d1d4dc",
+        display: "flex",
+        flexDirection: "column",
+        fontFamily:
+          "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, sans-serif",
+      }}
+    >
+      <header
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "12px",
+          padding: "10px 16px",
+          background: "#1e222d",
+          borderBottom: "1px solid #2a2e39",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+          <button
+            type="button"
+            onClick={onBackToChart}
+            style={{
+              background: "#2a2e39",
+              color: "#ffffff",
+              border: "1px solid #363a45",
+              borderRadius: "4px",
+              padding: "5px 10px",
+              fontSize: "12px",
+              cursor: "pointer",
+            }}
+          >
+            ← Chart
+          </button>
+          <h1 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+            Pro Coin Screener &amp; Daily BTC Bias
+          </h1>
+          <span
+            style={{
+              fontSize: "11px",
+              color: "#9598a1",
+              border: "1px solid #363a45",
+              borderRadius: "4px",
+              padding: "2px 6px",
+            }}
+          >
+            Analysis only, not financial advice.
+          </span>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <label style={{ fontSize: "12px", color: "#9598a1" }}>
+            Min 24h Vol:{" "}
+            <select
+              value={minVolume}
+              onChange={(e) => {
+                setMinVolume(Number(e.target.value));
+              }}
+              style={{
+                background: "#131722",
+                color: "#d1d4dc",
+                border: "1px solid #363a45",
+                borderRadius: "4px",
+                padding: "3px 6px",
+                fontSize: "12px",
+              }}
+            >
+              <option value={50_000_000}>$50M+</option>
+              <option value={100_000_000}>$100M+</option>
+              <option value={250_000_000}>$250M+</option>
+            </select>
+          </label>
+          <label style={{ fontSize: "12px", color: "#9598a1" }}>
+            Coins:{" "}
+            <select
+              value={limit}
+              onChange={(e) => {
+                setLimit(Number(e.target.value));
+              }}
+              style={{
+                background: "#131722",
+                color: "#d1d4dc",
+                border: "1px solid #363a45",
+                borderRadius: "4px",
+                padding: "3px 6px",
+                fontSize: "12px",
+              }}
+            >
+              <option value={10}>10</option>
+              <option value={18}>18</option>
+              <option value={25}>25</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            onClick={() => {
+              void loadBiasAndScreener(true);
+            }}
+            disabled={screenerLoading}
+            style={{
+              background: "#2962ff",
+              color: "#ffffff",
+              border: "none",
+              borderRadius: "4px",
+              padding: "5px 12px",
+              fontSize: "12px",
+              fontWeight: 600,
+              cursor: screenerLoading ? "wait" : "pointer",
+            }}
+          >
+            {screenerLoading ? "Scanning…" : "Rescan Market"}
+          </button>
+        </div>
+      </header>
+
+      {errorMsg && (
+        <div
+          style={{
+            margin: "10px 16px 0",
+            padding: "8px 12px",
+            background: "rgba(239, 83, 80, 0.14)",
+            border: "1px solid #ef5350",
+            borderRadius: "4px",
+            fontSize: "12px",
+            color: "#ef9a9a",
+          }}
+        >
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Daily BTC Bias Card */}
+      <section
+        style={{
+          margin: "12px 16px 0",
+          padding: "12px 14px",
+          background: "#1e222d",
+          border: `1px solid ${biasColors.border}`,
+          borderRadius: "6px",
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "12px",
+        }}
+        aria-label="Daily BTC Macro Bias"
+      >
+        {biasLoading && !todayBias ? (
+          <span style={{ fontSize: "12px", color: "#9598a1" }}>
+            Computing Daily BTC Bias…
+          </span>
+        ) : todayBias ? (
+          <>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "12px" }}>
+              <div
+                style={{
+                  background: biasColors.bg,
+                  color: biasColors.fg,
+                  border: `1px solid ${biasColors.border}`,
+                  borderRadius: "4px",
+                  padding: "4px 10px",
+                  fontSize: "13px",
+                  fontWeight: 700,
+                }}
+              >
+                BTC BIAS: {todayBias.bias}
+              </div>
+              <div style={{ fontSize: "12px" }}>
+                <strong>Day:</strong> {todayBias.dayKey} UTC ·{" "}
+                <strong>BTC:</strong> {fmtPrice(todayBias.btcPrice)} ·{" "}
+                <strong>1D:</strong> {todayBias.d1Trend} ·{" "}
+                <strong>4h:</strong> {todayBias.h4Trend}
+              </div>
+              <div style={{ fontSize: "11px", color: "#9598a1" }}>
+                PWH {fmtPrice(todayBias.prevWeekHigh)} / PWL{" "}
+                {fmtPrice(todayBias.prevWeekLow)} | PMH{" "}
+                {fmtPrice(todayBias.prevMonthHigh)} / PML{" "}
+                {fmtPrice(todayBias.prevMonthLow)}
+              </div>
+            </div>
+
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
+              {biasData && biasData.history.length > 0 && (
+                <div style={{ display: "flex", gap: "4px", fontSize: "10px" }}>
+                  {biasData.history.slice(0, 7).map((h) => (
+                    <span
+                      key={h.dayKey}
+                      style={{
+                        padding: "2px 5px",
+                        borderRadius: "3px",
+                        border: "1px solid #363a45",
+                        color:
+                          h.bias === "BUY"
+                            ? "#26a69a"
+                            : h.bias === "SELL"
+                              ? "#ef5350"
+                              : "#f7a600",
+                      }}
+                      title={h.reasons.join("\n")}
+                    >
+                      {h.dayKey.slice(5)}: {h.bias}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                disabled={biasLoading || !authStatus.authenticated}
+                onClick={() => {
+                  void handleRefreshBias();
+                }}
+                title={
+                  authStatus.authenticated
+                    ? "Force recompute Daily BTC Bias (owner only)"
+                    : "Sign in as Owner to force refresh"
+                }
+                style={{
+                  background: "#2a2e39",
+                  color: authStatus.authenticated ? "#d1d4dc" : "#6b7280",
+                  border: "1px solid #363a45",
+                  borderRadius: "4px",
+                  padding: "4px 9px",
+                  fontSize: "11px",
+                  cursor: authStatus.authenticated ? "pointer" : "not-allowed",
+                }}
+              >
+                Refresh Bias
+              </button>
+            </div>
+          </>
+        ) : null}
+      </section>
+
+      {/* Main Split: Screener Table + Coin Detail */}
+      <div
+        style={{
+          flex: 1,
+          display: "grid",
+          gridTemplateColumns: "minmax(480px, 1.35fr) minmax(360px, 1fr)",
+          gap: "12px",
+          padding: "12px 16px 16px",
+          alignItems: "start",
+        }}
+      >
+        {/* Left: Screener Table */}
+        <section
+          style={{
+            background: "#1e222d",
+            border: "1px solid #2a2e39",
+            borderRadius: "6px",
+            overflow: "hidden",
+          }}
+        >
+          <div
+            style={{
+              padding: "10px 12px",
+              borderBottom: "1px solid #2a2e39",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              fontSize: "12px",
+            }}
+          >
+            <strong>2-Stage Ranked Universe</strong>
+            <span style={{ color: "#9598a1" }}>
+              {screenerData
+                ? `${String(screenerData.scannedCount)} scanned of ${String(screenerData.universeSize)} qualified pairs`
+                : "Loading…"}
+            </span>
+          </div>
+
+          <div style={{ overflowX: "auto" }}>
+            <table
+              style={{
+                width: "100%",
+                borderCollapse: "collapse",
+                fontSize: "12px",
+                textAlign: "left",
+              }}
+            >
+              <thead>
+                <tr
+                  style={{
+                    borderBottom: "1px solid #2a2e39",
+                    color: "#9598a1",
+                    fontSize: "11px",
+                  }}
+                >
+                  <th style={{ padding: "8px 10px" }}>Symbol</th>
+                  <th style={{ padding: "8px 8px" }}>Price</th>
+                  <th style={{ padding: "8px 8px" }}>24h %</th>
+                  <th style={{ padding: "8px 8px" }}>RS/BTC</th>
+                  <th style={{ padding: "8px 8px" }}>24h Vol</th>
+                  <th style={{ padding: "8px 8px" }}>Funding</th>
+                  <th style={{ padding: "8px 8px" }}>1D / 4h</th>
+                  <th style={{ padding: "8px 8px" }}>Score</th>
+                  <th style={{ padding: "8px 10px" }}>4h Live</th>
+                </tr>
+              </thead>
+              <tbody>
+                {screenerData?.coins.map((coin: ScreenerCoinRow) => {
+                  const isSel = coin.symbol === selectedSymbol;
+                  return (
+                    <tr
+                      key={coin.symbol}
+                      onClick={() => {
+                        setSelectedSymbol(coin.symbol);
+                      }}
+                      style={{
+                        borderBottom: "1px solid #232733",
+                        background: isSel
+                          ? "rgba(41, 98, 255, 0.16)"
+                          : "transparent",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <td style={{ padding: "8px 10px", fontWeight: 700 }}>
+                        {coin.symbol}
+                      </td>
+                      <td style={{ padding: "8px 8px" }}>
+                        {fmtPrice(coin.lastPrice)}
+                      </td>
+                      <td
+                        style={{
+                          padding: "8px 8px",
+                          color:
+                            coin.priceChangePercent >= 0
+                              ? "#26a69a"
+                              : "#ef5350",
+                        }}
+                      >
+                        {coin.priceChangePercent >= 0 ? "+" : ""}
+                        {coin.priceChangePercent.toFixed(2)}%
+                      </td>
+                      <td
+                        style={{
+                          padding: "8px 8px",
+                          color: coin.rsVsBtc >= 0 ? "#26a69a" : "#ef5350",
+                        }}
+                      >
+                        {coin.rsVsBtc >= 0 ? "+" : ""}
+                        {coin.rsVsBtc.toFixed(2)}%
+                      </td>
+                      <td style={{ padding: "8px 8px", color: "#9598a1" }}>
+                        {fmtUsd(coin.quoteVolume)}
+                      </td>
+                      <td
+                        style={{
+                          padding: "8px 8px",
+                          color: coin.fundingExtreme ? "#ef5350" : "#d1d4dc",
+                        }}
+                      >
+                        {(coin.fundingRate * 100).toFixed(3)}%
+                      </td>
+                      <td style={{ padding: "8px 8px", fontSize: "11px" }}>
+                        {coin.d1Trend}/{coin.h4Trend}
+                      </td>
+                      <td style={{ padding: "8px 8px", fontWeight: 700 }}>
+                        {coin.screenerScore}
+                      </td>
+                      <td style={{ padding: "8px 10px" }}>
+                        {coin.hasLiveSetup && coin.bestSetupDirection ? (
+                          <span
+                            style={{
+                              padding: "2px 6px",
+                              borderRadius: "3px",
+                              fontSize: "10px",
+                              fontWeight: 700,
+                              background:
+                                coin.bestSetupDirection === "long"
+                                  ? "rgba(38, 166, 154, 0.2)"
+                                  : "rgba(239, 83, 80, 0.2)",
+                              color:
+                                coin.bestSetupDirection === "long"
+                                  ? "#26a69a"
+                                  : "#ef5350",
+                            }}
+                          >
+                            {coin.bestSetupDirection.toUpperCase()}{" "}
+                            {coin.bestSetupScore ?? ""}
+                          </span>
+                        ) : (
+                          <span style={{ color: "#6b7280", fontSize: "11px" }}>
+                            —
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!screenerLoading && (screenerData?.coins.length ?? 0) === 0 && (
+                  <tr>
+                    <td
+                      colSpan={9}
+                      style={{
+                        padding: "16px",
+                        textAlign: "center",
+                        color: "#9598a1",
+                      }}
+                    >
+                      No pairs matched current screener thresholds.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* Right: Deep Coin Detail Panel */}
+        <section
+          style={{
+            background: "#1e222d",
+            border: "1px solid #2a2e39",
+            borderRadius: "6px",
+            padding: "12px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "10px",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "8px",
+              borderBottom: "1px solid #2a2e39",
+              paddingBottom: "8px",
+            }}
+          >
+            <div>
+              <h2 style={{ margin: 0, fontSize: "15px" }}>
+                {selectedSymbol}{" "}
+                {detailData && (
+                  <span style={{ fontWeight: 400, color: "#9598a1", fontSize: "13px" }}>
+                    @ {fmtPrice(detailData.lastPrice)}
+                  </span>
+                )}
+              </h2>
+              {detailData && (
+                <div style={{ fontSize: "11px", color: "#9598a1", marginTop: "3px" }}>
+                  1D: <strong>{detailData.mtfTrends.d1}</strong> | 4h:{" "}
+                  <strong>{detailData.mtfTrends.h4}</strong> | 1h:{" "}
+                  <strong>{detailData.mtfTrends.h1}</strong> | 15m:{" "}
+                  <strong>{detailData.mtfTrends.m15}</strong>
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: "flex", gap: "6px" }}>
+              <button
+                type="button"
+                onClick={() => {
+                  handleOpenManualChart(selectedSymbol);
+                }}
+                style={{
+                  background: "#2a2e39",
+                  color: "#d1d4dc",
+                  border: "1px solid #363a45",
+                  borderRadius: "4px",
+                  padding: "4px 8px",
+                  fontSize: "11px",
+                  cursor: "pointer",
+                }}
+              >
+                Open Manual Chart
+              </button>
+              <button
+                type="button"
+                disabled={!detailData}
+                onClick={() => {
+                  void handleCopySnapshot();
+                }}
+                style={{
+                  background: copiedSnapshot ? "#26a69a" : "#2962ff",
+                  color: "#ffffff",
+                  border: "none",
+                  borderRadius: "4px",
+                  padding: "4px 9px",
+                  fontSize: "11px",
+                  fontWeight: 600,
+                  cursor: detailData ? "pointer" : "default",
+                }}
+              >
+                {copiedSnapshot ? "Copied!" : "Copy AI Snapshot"}
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", gap: "6px" }}>
+            {(
+              [
+                {
+                  id: "entries",
+                  label: `Live Entries (${String(detailData?.liveEntries.length ?? 0)})`,
+                },
+                { id: "scenarios", label: "If-Then Scenario Map" },
+                { id: "snapshot", label: "AI Snapshot" },
+              ] as const satisfies readonly { id: DetailTab; label: string }[]
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setDetailTab(t.id);
+                }}
+                style={{
+                  padding: "5px 10px",
+                  fontSize: "11px",
+                  borderRadius: "4px",
+                  border: `1px solid ${detailTab === t.id ? "#2962ff" : "#363a45"}`,
+                  background:
+                    detailTab === t.id ? "rgba(41, 98, 255, 0.2)" : "#131722",
+                  color: detailTab === t.id ? "#ffffff" : "#9598a1",
+                  cursor: "pointer",
+                }}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          {detailLoading && (
+            <div style={{ fontSize: "12px", color: "#9598a1", padding: "12px 0" }}>
+              Loading multi-timeframe analysis for {selectedSymbol}…
+            </div>
+          )}
+          {detailErr && (
+            <div style={{ fontSize: "12px", color: "#ef5350" }}>{detailErr}</div>
+          )}
+
+          {!detailLoading && detailData && detailTab === "entries" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              {detailData.liveEntries.length === 0 ? (
+                <div
+                  style={{
+                    fontSize: "12px",
+                    color: "#9598a1",
+                    padding: "12px",
+                    background: "#131722",
+                    borderRadius: "4px",
+                    border: "1px solid #2a2e39",
+                  }}
+                >
+                  No active or pending Swing (4h/1h) or MTF Scalp (15m) entries right
+                  now. Check the <strong>If-Then Scenario Map</strong> tab for conditional
+                  pullback levels.
+                </div>
+              ) : (
+                detailData.liveEntries.map((entry) => {
+                  const s = entry.setup;
+                  const isLong = s.direction === "long";
+                  return (
+                    <div
+                      key={entry.id}
+                      style={{
+                        background: "#131722",
+                        border: "1px solid #2a2e39",
+                        borderRadius: "5px",
+                        padding: "10px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "6px",
+                        fontSize: "12px",
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                        }}
+                      >
+                        <div>
+                          <span
+                            style={{
+                              fontWeight: 700,
+                              color: isLong ? "#26a69a" : "#ef5350",
+                            }}
+                          >
+                            {s.direction.toUpperCase()}
+                          </span>{" "}
+                          · <strong>{entry.category}</strong> [{entry.sourceTf}] ·{" "}
+                          <span style={{ color: "#9598a1" }}>
+                            {s.status.toUpperCase()}
+                          </span>
+                        </div>
+                        <span
+                          style={{
+                            fontSize: "11px",
+                            padding: "2px 6px",
+                            borderRadius: "3px",
+                            background:
+                              entry.riskTier === "full"
+                                ? "rgba(38, 166, 154, 0.16)"
+                                : "rgba(247, 166, 0, 0.16)",
+                            color:
+                              entry.riskTier === "full" ? "#26a69a" : "#f7a600",
+                            fontWeight: 600,
+                          }}
+                        >
+                          {entry.riskTier === "full" ? "Full (1x)" : "Half (0.5x)"} ·
+                          Score {s.score}
+                        </span>
+                      </div>
+
+                      <div style={{ fontSize: "11px", color: "#d1d4dc" }}>
+                        Entry: <strong>{fmtPrice(s.effectiveEntry)}</strong> | SL:{" "}
+                        <strong style={{ color: "#ef5350" }}>
+                          {fmtPrice(s.stopLoss)}
+                        </strong>{" "}
+                        | TP1:{" "}
+                        <strong style={{ color: "#26a69a" }}>
+                          {fmtPrice(s.tp1)}
+                        </strong>{" "}
+                        ({s.rewardRisk.toFixed(2)}R)
+                      </div>
+
+                      <div style={{ fontSize: "11px", color: "#9598a1" }}>
+                        {s.reasonsLine}
+                      </div>
+
+                      {entry.warnings.length > 0 && (
+                        <div
+                          style={{
+                            fontSize: "11px",
+                            color: "#f7a600",
+                            background: "rgba(247, 166, 0, 0.1)",
+                            padding: "4px 6px",
+                            borderRadius: "3px",
+                          }}
+                        >
+                          {entry.warnings.join(" | ")}
+                        </div>
+                      )}
+
+                      <div
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          gap: "6px",
+                          fontSize: "10px",
+                          color: "#9598a1",
+                        }}
+                      >
+                        {entry.inspectArtifacts.confirmations.map((c) => (
+                          <span
+                            key={c.id}
+                            style={{
+                              color: c.passed ? "#26a69a" : "#6b7280",
+                            }}
+                          >
+                            {c.passed ? "✓" : "○"} {c.label}
+                          </span>
+                        ))}
+                      </div>
+
+                      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleInspectEntry(entry);
+                          }}
+                          style={{
+                            background: "#2962ff",
+                            color: "#ffffff",
+                            border: "none",
+                            borderRadius: "4px",
+                            padding: "4px 10px",
+                            fontSize: "11px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          Inspect on Chart
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {!detailLoading && detailData && detailTab === "scenarios" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px", fontSize: "12px" }}>
+              {detailData.scenarioMap.bullishScenario && (
+                <div
+                  style={{
+                    background: "rgba(38, 166, 154, 0.08)",
+                    border: "1px solid #26a69a",
+                    borderRadius: "5px",
+                    padding: "8px 10px",
+                  }}
+                >
+                  <strong style={{ color: "#26a69a" }}>IF Bullish Pullback:</strong>{" "}
+                  {detailData.scenarioMap.bullishScenario.condition} at{" "}
+                  <strong>{detailData.scenarioMap.bullishScenario.zoneLabel}</strong> (
+                  {fmtPrice(detailData.scenarioMap.bullishScenario.zoneLow)} -{" "}
+                  {fmtPrice(detailData.scenarioMap.bullishScenario.zoneHigh)}) → Target{" "}
+                  <strong>{detailData.scenarioMap.bullishScenario.targetLabel}</strong> (
+                  {fmtPrice(detailData.scenarioMap.bullishScenario.targetPrice)}) | Inv{" "}
+                  {fmtPrice(detailData.scenarioMap.bullishScenario.invalidation)}
+                </div>
+              )}
+
+              {detailData.scenarioMap.bearishScenario && (
+                <div
+                  style={{
+                    background: "rgba(239, 83, 80, 0.08)",
+                    border: "1px solid #ef5350",
+                    borderRadius: "5px",
+                    padding: "8px 10px",
+                  }}
+                >
+                  <strong style={{ color: "#ef5350" }}>IF Bearish Retest:</strong>{" "}
+                  {detailData.scenarioMap.bearishScenario.condition} at{" "}
+                  <strong>{detailData.scenarioMap.bearishScenario.zoneLabel}</strong> (
+                  {fmtPrice(detailData.scenarioMap.bearishScenario.zoneLow)} -{" "}
+                  {fmtPrice(detailData.scenarioMap.bearishScenario.zoneHigh)}) → Target{" "}
+                  <strong>{detailData.scenarioMap.bearishScenario.targetLabel}</strong> (
+                  {fmtPrice(detailData.scenarioMap.bearishScenario.targetPrice)}) | Inv{" "}
+                  {fmtPrice(detailData.scenarioMap.bearishScenario.invalidation)}
+                </div>
+              )}
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "1fr 1fr",
+                  gap: "8px",
+                }}
+              >
+                <div
+                  style={{
+                    background: "#131722",
+                    border: "1px solid #2a2e39",
+                    borderRadius: "4px",
+                    padding: "8px",
+                  }}
+                >
+                  <div style={{ fontWeight: 700, color: "#26a69a", marginBottom: "4px" }}>
+                    Upside Magnets
+                  </div>
+                  {detailData.scenarioMap.upsideMagnets.map((m, idx) => (
+                    <div key={`${m.label}-${String(idx)}`} style={{ fontSize: "11px" }}>
+                      {m.label}: {fmtPrice(m.price)} (+{m.distancePct.toFixed(2)}%)
+                    </div>
+                  ))}
+                </div>
+                <div
+                  style={{
+                    background: "#131722",
+                    border: "1px solid #2a2e39",
+                    borderRadius: "4px",
+                    padding: "8px",
+                  }}
+                >
+                  <div style={{ fontWeight: 700, color: "#ef5350", marginBottom: "4px" }}>
+                    Downside Magnets
+                  </div>
+                  {detailData.scenarioMap.downsideMagnets.map((m, idx) => (
+                    <div key={`${m.label}-${String(idx)}`} style={{ fontSize: "11px" }}>
+                      {m.label}: {fmtPrice(m.price)} ({m.distancePct.toFixed(2)}%)
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {detailData.scenarioMap.invalidationLevel !== null && (
+                <div style={{ fontSize: "11px", color: "#9598a1" }}>
+                  Macro 1D Structural Invalidation:{" "}
+                  <strong>{fmtPrice(detailData.scenarioMap.invalidationLevel)}</strong>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!detailLoading && detailData && detailTab === "snapshot" && (
+            <pre
+              style={{
+                margin: 0,
+                padding: "10px",
+                background: "#131722",
+                border: "1px solid #2a2e39",
+                borderRadius: "4px",
+                fontSize: "11px",
+                whiteSpace: "pre-wrap",
+                color: "#d1d4dc",
+                maxHeight: "420px",
+                overflowY: "auto",
+              }}
+            >
+              {detailData.aiSnapshot}
+            </pre>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

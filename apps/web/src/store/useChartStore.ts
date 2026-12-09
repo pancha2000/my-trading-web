@@ -7,6 +7,7 @@ import {
   type EvaluatedPinnedItem,
   type HtfMode,
   type HtfOverlayResult,
+  type MtfLiveEntry,
   type ObInvalidateMode,
   type PinnedItem,
   type StructureBreakScopeSetting,
@@ -1310,6 +1311,24 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
   };
 }
 
+export type ChartMode = "manual" | "inspect";
+
+export interface InspectLayerToggles {
+  readonly srZone: boolean;
+  readonly trendline: boolean;
+  readonly vp: boolean;
+  readonly poi: boolean;
+  readonly trigger: boolean;
+  readonly setupBox: boolean;
+}
+
+export interface InspectModeState {
+  readonly symbol: string;
+  readonly timeframe: Timeframe;
+  readonly entry: MtfLiveEntry;
+  readonly toggles: InspectLayerToggles;
+}
+
 interface ChartState extends PersistedSettings {
   symbols: readonly SymbolInfo[];
   symbolsLoading: boolean;
@@ -1323,6 +1342,15 @@ interface ChartState extends PersistedSettings {
   evaluatedPinnedItems: readonly EvaluatedPinnedItem[];
   pinError: string | null;
   authStatus: AuthStatusResponse;
+  chartMode: ChartMode;
+  inspectState: InspectModeState | null;
+  enterInspectMode: (
+    symbol: string,
+    timeframe: Timeframe,
+    entry: MtfLiveEntry
+  ) => void;
+  toggleInspectLayer: (key: keyof InspectLayerToggles) => void;
+  exitInspectMode: () => void;
   setSymbol: (symbol: string) => void;
   setTimeframe: (timeframe: Timeframe) => void;
   toggleLogScale: () => void;
@@ -1375,6 +1403,64 @@ export const useChartStore = create<ChartState>((set, get) => ({
   evaluatedPinnedItems: [],
   pinError: null,
   authStatus: { authRequired: false, authenticated: true },
+  chartMode: "manual",
+  inspectState: null,
+
+  enterInspectMode: (symbolArg, timeframeArg, entry) => {
+    const cleanSymbol = symbolArg.trim().toUpperCase();
+    const prevSymbol = get().symbol;
+    const prevTf = get().timeframe;
+    const changed = prevSymbol !== cleanSymbol || prevTf !== timeframeArg;
+    set({
+      symbol: cleanSymbol,
+      timeframe: timeframeArg,
+      ...(changed
+        ? {
+            analysisResult: null,
+            htfOverlays: [],
+            ...(prevSymbol !== cleanSymbol
+              ? { pinnedItems: [], evaluatedPinnedItems: [] }
+              : {}),
+          }
+        : {}),
+      pinError: null,
+      chartMode: "inspect",
+      inspectState: {
+        symbol: cleanSymbol,
+        timeframe: timeframeArg,
+        entry,
+        toggles: {
+          srZone: true,
+          trendline: true,
+          vp: true,
+          poi: true,
+          trigger: true,
+          setupBox: true,
+        },
+      },
+    });
+  },
+
+  toggleInspectLayer: (key) => {
+    const cur = get().inspectState;
+    if (!cur) return;
+    set({
+      inspectState: {
+        ...cur,
+        toggles: {
+          ...cur.toggles,
+          [key]: !cur.toggles[key],
+        },
+      },
+    });
+  },
+
+  exitInspectMode: () => {
+    set({
+      chartMode: "manual",
+      inspectState: null,
+    });
+  },
 
   setSymbol: (symbol) => {
     const nextSymbol = symbol.toUpperCase();

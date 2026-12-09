@@ -2,13 +2,17 @@ import type {
   BacktestParams,
   BacktestSuiteResult,
   Candle,
+  DailyBtcBiasResult,
   MatrixComparisonRow,
+  MtfLiveEntry,
   PinnedDirection,
   PinnedItem,
   PinnedItemKind,
   PinnedItemPayload,
+  ScenarioMapResult,
   Timeframe,
   TradeEntryMode,
+  TrendDirection,
 } from "@trading-app/engine";
 import type { SymbolInfo } from "../types.js";
 
@@ -274,4 +278,125 @@ export async function deletePinsBySymbol(
     );
   }
   return data.deletedCount ?? 0;
+}
+
+export interface DailyBtcBiasResponse {
+  readonly today: DailyBtcBiasResult;
+  readonly history: readonly DailyBtcBiasResult[];
+}
+
+export interface ScreenerCoinRow {
+  readonly symbol: string;
+  readonly lastPrice: number;
+  readonly priceChangePercent: number;
+  readonly quoteVolume: number;
+  readonly rangePct: number;
+  readonly rsVsBtc: number;
+  readonly fundingRate: number;
+  readonly fundingExtreme: boolean;
+  readonly d1Trend: TrendDirection;
+  readonly h4Trend: TrendDirection;
+  readonly screenerScore: number;
+  readonly hasLiveSetup: boolean;
+  readonly bestSetupDirection: "long" | "short" | null;
+  readonly bestSetupScore: number | null;
+  readonly poiProximityAtr: number | null;
+  readonly reasons: readonly string[];
+}
+
+export interface ScreenerResponse {
+  readonly dailyBtcBias: DailyBtcBiasResult;
+  readonly coins: readonly ScreenerCoinRow[];
+  readonly universeSize: number;
+  readonly scannedCount: number;
+  readonly fetchedAt: number;
+}
+
+export interface ScannerCoinDetailResponse {
+  readonly symbol: string;
+  readonly lastPrice: number;
+  readonly dailyBtcBias: DailyBtcBiasResult;
+  readonly derivatives: DerivativesSnapshot | null;
+  readonly mtfTrends: {
+    readonly d1: TrendDirection;
+    readonly h4: TrendDirection;
+    readonly h1: TrendDirection;
+    readonly m15: TrendDirection;
+  };
+  readonly liveEntries: readonly MtfLiveEntry[];
+  readonly scenarioMap: ScenarioMapResult;
+  readonly aiSnapshot: string;
+  readonly fetchedAt: number;
+}
+
+export async function fetchDailyBtcBias(
+  signal?: AbortSignal
+): Promise<DailyBtcBiasResponse> {
+  const resp = await fetch("/api/btc-bias", { signal });
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch BTC bias (${String(resp.status)})`);
+  }
+  return (await resp.json()) as DailyBtcBiasResponse;
+}
+
+export async function refreshDailyBtcBias(): Promise<DailyBtcBiasResponse> {
+  const resp = await fetch("/api/btc-bias/refresh", {
+    method: "POST",
+    credentials: "include",
+  });
+  const data = (await resp.json().catch(() => ({}))) as DailyBtcBiasResponse & {
+    error?: string;
+  };
+  if (!resp.ok) {
+    throw new Error(
+      data.error ?? `Failed to refresh BTC bias (${String(resp.status)})`
+    );
+  }
+  return data;
+}
+
+export async function fetchScanner(
+  options: {
+    readonly minVolume?: number;
+    readonly limit?: number;
+    readonly forceRefresh?: boolean;
+  } = {},
+  signal?: AbortSignal
+): Promise<ScreenerResponse> {
+  const params = new URLSearchParams();
+  if (options.minVolume !== undefined) {
+    params.set("minVolume", String(options.minVolume));
+  }
+  if (options.limit !== undefined) {
+    params.set("limit", String(options.limit));
+  }
+  if (options.forceRefresh) {
+    params.set("forceRefresh", "true");
+  }
+  const query = params.toString();
+  const resp = await fetch(`/api/scanner${query ? `?${query}` : ""}`, {
+    signal,
+  });
+  if (!resp.ok) {
+    throw new Error(`Failed to load scanner (${String(resp.status)})`);
+  }
+  return (await resp.json()) as ScreenerResponse;
+}
+
+export async function fetchScannerCoinDetail(
+  symbol: string,
+  forceRefresh = false,
+  signal?: AbortSignal
+): Promise<ScannerCoinDetailResponse> {
+  const query = forceRefresh ? "?forceRefresh=true" : "";
+  const resp = await fetch(
+    `/api/scanner/coin/${encodeURIComponent(symbol)}${query}`,
+    { signal }
+  );
+  if (!resp.ok) {
+    throw new Error(
+      `Failed to load scanner detail for ${symbol} (${String(resp.status)})`
+    );
+  }
+  return (await resp.json()) as ScannerCoinDetailResponse;
 }

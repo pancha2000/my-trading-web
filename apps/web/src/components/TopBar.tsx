@@ -7,11 +7,16 @@ function formatTimeframeLabel(tf: Timeframe): string {
 }
 
 export interface TopBarProps {
+  readonly onOpenScanner?: () => void;
   readonly onOpenReplay?: () => void;
   readonly onOpenBacktest?: () => void;
 }
 
-export function TopBar({ onOpenReplay, onOpenBacktest }: TopBarProps) {
+export function TopBar({
+  onOpenScanner,
+  onOpenReplay,
+  onOpenBacktest,
+}: TopBarProps) {
   const symbol = useChartStore((s) => s.symbol);
   const timeframe = useChartStore((s) => s.timeframe);
   const logScale = useChartStore((s) => s.logScale);
@@ -192,6 +197,19 @@ export function TopBar({ onOpenReplay, onOpenBacktest }: TopBarProps) {
       <div className="tv-topbar-spacer" />
 
       <div className="tv-scale-controls">
+        {onOpenScanner && (
+          <a
+            href="/scanner"
+            className="tv-scale-btn tv-replay-link"
+            onClick={(e) => {
+              e.preventDefault();
+              onOpenScanner();
+            }}
+            title="Open Pro Coin Screener & Daily BTC Bias"
+          >
+            Scanner
+          </a>
+        )}
         {onOpenBacktest && (
           <a
             href="/dev/backtest"

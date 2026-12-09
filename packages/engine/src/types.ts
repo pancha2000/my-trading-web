@@ -670,6 +670,107 @@ export interface EvaluatedPinnedItem extends PinnedItem {
   readonly tested: boolean;
 }
 
+export type DailyBtcBiasVerdict = "BUY" | "SELL" | "RANGING";
+
+export interface DailyBtcBiasResult {
+  readonly dayKey: string;
+  readonly bias: DailyBtcBiasVerdict;
+  readonly btcPrice: number;
+  readonly d1Trend: TrendDirection;
+  readonly h4Trend: TrendDirection;
+  readonly inDiscount: boolean;
+  readonly inPremium: boolean;
+  readonly pdhSwept: boolean;
+  readonly pdlSwept: boolean;
+  readonly prevWeekHigh: number | null;
+  readonly prevWeekLow: number | null;
+  readonly prevMonthHigh: number | null;
+  readonly prevMonthLow: number | null;
+  readonly keyLevels: readonly { readonly label: string; readonly price: number }[];
+  readonly reasons: readonly string[];
+  readonly computedAt: number;
+}
+
+export interface ScenarioMagnet {
+  readonly label: string;
+  readonly price: number;
+  readonly distancePct: number;
+  readonly timeframe: Timeframe | "1w" | "1M";
+  readonly kind: string;
+}
+
+export interface IfThenScenario {
+  readonly direction: "bullish" | "bearish";
+  readonly zoneLabel: string;
+  readonly zoneLow: number;
+  readonly zoneHigh: number;
+  readonly condition: string;
+  readonly targetLabel: string;
+  readonly targetPrice: number;
+  readonly invalidation: number;
+}
+
+export interface ScenarioMapResult {
+  readonly symbol: string;
+  readonly currentPrice: number;
+  readonly upsideMagnets: readonly ScenarioMagnet[];
+  readonly downsideMagnets: readonly ScenarioMagnet[];
+  readonly bullishScenario: IfThenScenario | null;
+  readonly bearishScenario: IfThenScenario | null;
+  readonly invalidationLevel: number | null;
+  readonly summaryLines: readonly string[];
+}
+
+export interface DerivativesContextSummary {
+  readonly fundingRate: number;
+  readonly fundingExtreme: boolean;
+  readonly openInterest?: number;
+  readonly oiChange24hPct?: number | null;
+}
+
+export type MtfEntryCategory = "Swing" | "MTF Scalp";
+
+export interface MtfEntryConfirmation {
+  readonly id: string;
+  readonly label: string;
+  readonly passed: boolean;
+}
+
+export interface MtfInspectArtifacts {
+  readonly srZone?: SrZone;
+  readonly trendline?: Trendline;
+  readonly poi?: {
+    readonly kind: "ob" | "fvg" | "breaker";
+    readonly low: number;
+    readonly high: number;
+    readonly startTime: number;
+    readonly formedAt: number;
+    readonly direction: "bullish" | "bearish";
+    readonly label: string;
+  };
+  readonly vp?: {
+    readonly poc: number;
+    readonly vah: number;
+    readonly val: number;
+    readonly formedAt: number;
+  } | null;
+  readonly sweepTime?: number;
+  readonly chochTime?: number;
+  readonly confirmations: readonly MtfEntryConfirmation[];
+}
+
+export interface MtfLiveEntry {
+  readonly id: string;
+  readonly category: MtfEntryCategory;
+  readonly sourceTf: Timeframe;
+  readonly htfAlignedWith: readonly Timeframe[];
+  readonly setup: TradeSetup;
+  readonly riskTier: TradeRiskTier;
+  readonly riskMultiplier: 1 | 0.5;
+  readonly warnings: readonly string[];
+  readonly inspectArtifacts: MtfInspectArtifacts;
+}
+
 export interface AnalysisResult {
   readonly atr: readonly number[];
   readonly swings: {

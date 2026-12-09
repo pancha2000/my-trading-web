@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SeriesMarker } from "lightweight-charts";
 import {
   CandlestickSeries,
   ColorType,
@@ -33,15 +34,19 @@ import {
   selectTopSrZones,
   selectTopTrendlines,
   selectTradeSetups,
+  type BreakerBlock,
   type Candle,
   type EngineConfig,
+  type FvgZone,
   type HtfBreakerItem,
   type HtfFvgItem,
   type HtfIfvgItem,
   type HtfLiquidityItem,
   type HtfOrderBlockItem,
   type HtfOverlayOptions,
+  type OrderBlock,
   type Timeframe,
+  type VolumeProfileResult,
 } from "@trading-app/engine";
 import { BreakersPrimitive } from "../chart/breakersPrimitive.js";
 import { FvgPrimitive } from "../chart/fvgPrimitive.js";
@@ -79,7 +84,11 @@ import {
   upsertRecentCandles,
 } from "../lib/candles.js";
 import { BinanceKlineSocket } from "../lib/wsClient.js";
-import { layersToEngineConfig, useChartStore } from "../store/useChartStore.js";
+import {
+  layersToEngineConfig,
+  useChartStore,
+  type InspectLayerToggles,
+} from "../store/useChartStore.js";
 import type { OhlcvReadout } from "../types.js";
 
 const UP_COLOR = "#26a69a";
@@ -128,6 +137,18 @@ export function ChartCanvas() {
   const setAnalysisResult = useChartStore((s) => s.setAnalysisResult);
   const setHtfOverlays = useChartStore((s) => s.setHtfOverlays);
   const setAutoScale = useChartStore((s) => s.setAutoScale);
+  const chartMode = useChartStore((s) => s.chartMode);
+  const inspectState = useChartStore((s) => s.inspectState);
+  const toggleInspectLayer = useChartStore((s) => s.toggleInspectLayer);
+  const exitInspectMode = useChartStore((s) => s.exitInspectMode);
+  const pinItem = useChartStore((s) => s.pinItem);
+
+  const isInspectActive =
+    chartMode === "inspect" &&
+    inspectState !== null &&
+    inspectState.symbol === symbol &&
+    inspectState.timeframe === timeframe;
+  const activeInspect = isInspectActive ? inspectState : null;
 
   const symbolMeta = useMemo(
     () => symbols.find((item) => item.symbol === symbol),
@@ -867,11 +888,230 @@ export function ChartCanvas() {
 
   // Sync visual layers (markers + S/R primitives) whenever result or layer settings change
   useEffect(() => {
+    const lastCandle = candlesRef.current[candlesRef.current.length - 1];
+    const currentPrice = lastCandle?.close ?? 0;
+
+    if (activeInspect) {
+      const { entry, toggles } = activeInspect;
+      const art = entry.inspectArtifacts;
+      const isLong = entry.setup.direction === "long";
+
+      const inspectMarkers: SeriesMarker<Time>[] = [];
+      if (toggles.trigger) {
+        if (art.sweepTime !== undefined) {
+          inspectMarkers.push({
+            time: toChartTime(art.sweepTime),
+            position: isLong ? "belowBar" : "aboveBar",
+            color: "#f7a600",
+            shape: isLong ? "arrowUp" : "arrowDown",
+            text: "Sweep",
+            size: 1,
+          });
+        }
+        if (art.chochTime !== undefined) {
+          inspectMarkers.push({
+            time: toChartTime(art.chochTime),
+            position: isLong ? "belowBar" : "aboveBar",
+            color: "#26c6da",
+            shape: isLong ? "arrowUp" : "arrowDown",
+            text: "CHoCH",
+            size: 1,
+          });
+        }
+        inspectMarkers.sort((a, b) => Number(a.time) - Number(b.time));
+      }
+      markersPluginRef.current?.setMarkers(inspectMarkers);
+
+      srPrimitiveRef.current?.setZones({
+        zones: toggles.srZone && art.srZone ? [art.srZone] : [],
+        supportColor: layers.sr.supportColor,
+        resistanceColor: layers.sr.resistanceColor,
+      });
+
+      bosChochPrimitiveRef.current?.setBreaks({
+        breaks: [],
+        showLabels: false,
+        bullishColor: layers.bosChoch.bullishColor,
+        bearishColor: layers.bosChoch.bearishColor,
+      });
+
+      const poiFvg: FvgZone[] =
+        toggles.poi && art.poi && art.poi.kind === "fvg"
+          ? [
+              {
+                id: `inspect:${entry.id}:fvg`,
+                direction: art.poi.direction,
+                initialLow: art.poi.low,
+                initialHigh: art.poi.high,
+                low: art.poi.low,
+                high: art.poi.high,
+                formedAt: art.poi.formedAt,
+                formIndex: 0,
+                startTime: art.poi.startTime,
+                status: "open",
+              },
+            ]
+          : [];
+      fvgPrimitiveRef.current?.setFvgs({
+        fvgs: poiFvg,
+        htfFvgs: [],
+        bullishColor: layers.fvg.bullishColor,
+        bearishColor: layers.fvg.bearishColor,
+      });
+
+      ifvgPrimitiveRef.current?.setIfvgs({
+        ifvgs: [],
+        htfIfvgs: [],
+        bullishColor: layers.ifvg.bullishColor,
+        bearishColor: layers.ifvg.bearishColor,
+      });
+
+      const poiOb: OrderBlock[] =
+        toggles.poi && art.poi && art.poi.kind === "ob"
+          ? [
+              {
+                id: `inspect:${entry.id}:ob`,
+                direction: art.poi.direction,
+                scope: "major",
+                quality: "valid",
+                originTime: art.poi.startTime,
+                obTime: art.poi.startTime,
+                low: art.poi.low,
+                high: art.poi.high,
+                bodyLow: art.poi.low,
+                bodyHigh: art.poi.high,
+                wickLow: art.poi.low,
+                wickHigh: art.poi.high,
+                startTime: art.poi.startTime,
+                formedAt: art.poi.formedAt,
+                formIndex: 0,
+                testCount: 0,
+                status: "active",
+              },
+            ]
+          : [];
+      obPrimitiveRef.current?.setOrderBlocks({
+        orderBlocks: poiOb,
+        htfOrderBlocks: [],
+        bullishColor: layers.ob.bullishColor,
+        bearishColor: layers.ob.bearishColor,
+      });
+
+      const poiBreaker: BreakerBlock[] =
+        toggles.poi && art.poi && art.poi.kind === "breaker"
+          ? [
+              {
+                id: `inspect:${entry.id}:brk`,
+                direction: art.poi.direction,
+                scope: "major",
+                quality: "confirmed",
+                sourceObId: entry.setup.poiId,
+                originTime: art.poi.startTime,
+                obTime: art.poi.startTime,
+                low: art.poi.low,
+                high: art.poi.high,
+                bodyLow: art.poi.low,
+                bodyHigh: art.poi.high,
+                wickLow: art.poi.low,
+                wickHigh: art.poi.high,
+                startTime: art.poi.startTime,
+                formedAt: art.poi.formedAt,
+                formIndex: 0,
+                testCount: 0,
+                status: "active",
+              },
+            ]
+          : [];
+      breakersPrimitiveRef.current?.setBreakers({
+        breakers: poiBreaker,
+        htfBreakers: [],
+        bullishColor: layers.breakers.bullishColor,
+        bearishColor: layers.breakers.bearishColor,
+      });
+
+      liqPrimitiveRef.current?.setLevels({
+        levels: [],
+        htfLevels: [],
+        sweeps: [],
+        eqhColor: layers.liquidity.eqhColor,
+        eqlColor: layers.liquidity.eqlColor,
+        pdColor: layers.liquidity.pdColor,
+        sweepColor: layers.liquidity.sweepColor,
+      });
+      inducementPrimitiveRef.current?.setInducements({
+        inducements: [],
+        activeColor: layers.inducement.activeColor,
+        takenColor: layers.inducement.takenColor,
+      });
+      pdPrimitiveRef.current?.setRange({
+        range: null,
+        showOte: false,
+        premiumColor: layers.premiumDiscount.premiumColor,
+        discountColor: layers.premiumDiscount.discountColor,
+      });
+      sessionsPrimitiveRef.current?.setSessions(
+        buildSessionsRenderConfig(null, timeframe, layers.sessions, currentPrice)
+      );
+      tradeSetupPrimitiveRef.current?.setSetups({
+        setups: toggles.setupBox ? [entry.setup] : [],
+        entryColor: layers.tradeSetup.entryColor,
+        slColor: layers.tradeSetup.slColor,
+        tpColor: layers.tradeSetup.tpColor,
+      });
+
+      const inspectVp: VolumeProfileResult | null =
+        toggles.vp && art.vp
+          ? {
+              startTime: 0,
+              endTime: art.vp.formedAt,
+              formedAt: art.vp.formedAt,
+              lookbackUsed: 200,
+              totalVolume: 1,
+              poc: art.vp.poc,
+              vah: art.vp.vah,
+              val: art.vp.val,
+              lvns: [],
+              bins: [],
+            }
+          : null;
+      volumeProfilePrimitiveRef.current?.setProfile({
+        profile: inspectVp,
+        enabled: Boolean(inspectVp),
+        showHistogram: false,
+        showValueArea: true,
+      });
+
+      orderFlowPrimitiveRef.current?.setOrderFlow({
+        absorptions: [],
+        shocks: [],
+        estimatedLiquidations: [],
+        enabled: false,
+        showAbsorption: false,
+        showShocks: false,
+        showEstLiq: false,
+      });
+
+      trendlinesPrimitiveRef.current?.setTrendlines({
+        lines: toggles.trendline && art.trendline ? [art.trendline] : [],
+        supportColor: layers.trendlines.supportColor,
+        resistanceColor: layers.trendlines.resistanceColor,
+      });
+
+      const closedCandles = getClosedCandles();
+      const evaluatedPins = evaluatePinnedItems(
+        pinnedItems,
+        timeframe,
+        closedCandles,
+        analysisResult ? analysisResult.atr : []
+      );
+      pinnedItemsPrimitiveRef.current?.setPinnedItems(evaluatedPins, showPinned);
+      setEvaluatedPinnedItems(evaluatedPins);
+      return;
+    }
+
     const markers = buildChartMarkers(analysisResult, layers);
     markersPluginRef.current?.setMarkers(markers);
 
-    const lastCandle = candlesRef.current[candlesRef.current.length - 1];
-    const currentPrice = lastCandle?.close ?? 0;
     const zones =
       layers.sr.enabled && analysisResult
         ? selectTopSrZones(
@@ -1157,6 +1397,7 @@ export function ChartCanvas() {
     showPinned,
     getClosedCandles,
     setEvaluatedPinnedItems,
+    activeInspect,
   ]);
 
   useEffect(() => {
@@ -1482,6 +1723,207 @@ export function ChartCanvas() {
       </div>
 
       <div ref={containerRef} className="tv-chart-canvas" />
+
+      {activeInspect && (() => {
+        const currentInspect = activeInspect;
+        return (
+        <div
+          style={{
+            position: "absolute",
+            top: 44,
+            right: 76,
+            zIndex: 20,
+            background: "rgba(19, 23, 34, 0.94)",
+            border: "1px solid #2962ff",
+            borderRadius: "6px",
+            padding: "8px 10px",
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: "8px 10px",
+            fontSize: "11px",
+            color: "#d1d4dc",
+            maxWidth: "760px",
+            boxShadow: "0 6px 20px rgba(0,0,0,0.45)",
+          }}
+          role="region"
+          aria-label="Auto Inspect Bar"
+        >
+          <span style={{ fontWeight: 700, color: "#70a2ff" }}>
+            AUTO INSPECT · {currentInspect.symbol} {currentInspect.timeframe} ·{" "}
+            {currentInspect.entry.setup.direction.toUpperCase()} (
+            {currentInspect.entry.setup.score})
+          </span>
+          {(
+            [
+              { key: "srZone", label: "S/R" },
+              { key: "trendline", label: "Trendline" },
+              { key: "vp", label: "VP" },
+              { key: "poi", label: "POI" },
+              { key: "trigger", label: "Trigger" },
+              { key: "setupBox", label: "Setup" },
+            ] as const satisfies readonly {
+              key: keyof InspectLayerToggles;
+              label: string;
+            }[]
+          ).map((item) => (
+            <label
+              key={item.key}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "4px",
+                cursor: "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={currentInspect.toggles[item.key]}
+                onChange={() => {
+                  toggleInspectLayer(item.key);
+                }}
+              />
+              <span>{item.label}</span>
+            </label>
+          ))}
+
+          {currentInspect.entry.inspectArtifacts.srZone && (
+            <button
+              type="button"
+              className="tv-btn-sm"
+              style={{
+                fontSize: "10px",
+                padding: "2px 6px",
+                borderRadius: "3px",
+                border: "1px solid #f7a600",
+                background: "rgba(247, 166, 0, 0.14)",
+                color: "#f7a600",
+                cursor: "pointer",
+              }}
+              onClick={() => {
+                const z = currentInspect.entry.inspectArtifacts.srZone;
+                if (!z) return;
+                void pinItem({
+                  id: `pin:${currentInspect.symbol}:${currentInspect.timeframe}:sr:${z.id}`,
+                  symbol: currentInspect.symbol,
+                  sourceTf: currentInspect.timeframe,
+                  kind: "sr",
+                  label: `${currentInspect.timeframe} ${z.role === "support" ? "BUY ZONE" : "SELL ZONE"}`,
+                  direction: z.role === "support" ? "bullish" : "bearish",
+                  payload: {
+                    shape: "band",
+                    low: z.low,
+                    high: z.high,
+                    mid: z.mid,
+                    startTime: z.startTime,
+                    formedAt: z.formedAt,
+                  },
+                });
+              }}
+            >
+              Pin S/R 📌
+            </button>
+          )}
+
+          {currentInspect.entry.inspectArtifacts.trendline && (
+            <button
+              type="button"
+              className="tv-btn-sm"
+              style={{
+                fontSize: "10px",
+                padding: "2px 6px",
+                borderRadius: "3px",
+                border: "1px solid #f7a600",
+                background: "rgba(247, 166, 0, 0.14)",
+                color: "#f7a600",
+                cursor: "pointer",
+              }}
+              onClick={() => {
+                const tl = currentInspect.entry.inspectArtifacts.trendline;
+                if (!tl) return;
+                void pinItem({
+                  id: `pin:${currentInspect.symbol}:${currentInspect.timeframe}:tl:${tl.id}`,
+                  symbol: currentInspect.symbol,
+                  sourceTf: currentInspect.timeframe,
+                  kind: "trendline",
+                  label: `${currentInspect.timeframe} ${tl.side === "support" ? "Support TL" : "Resistance TL"}`,
+                  direction: tl.side === "support" ? "bullish" : "bearish",
+                  payload: {
+                    shape: "trendline",
+                    side: tl.side,
+                    startTime: tl.startTime,
+                    startPrice: tl.startPrice,
+                    anchorTime: tl.anchorTime,
+                    anchorPrice: tl.anchorPrice,
+                    slopePerSec: tl.slopePerSec,
+                    formedAt: tl.formedAt,
+                  },
+                });
+              }}
+            >
+              Pin TL 📌
+            </button>
+          )}
+
+          {currentInspect.entry.inspectArtifacts.poi && (
+            <button
+              type="button"
+              className="tv-btn-sm"
+              style={{
+                fontSize: "10px",
+                padding: "2px 6px",
+                borderRadius: "3px",
+                border: "1px solid #f7a600",
+                background: "rgba(247, 166, 0, 0.14)",
+                color: "#f7a600",
+                cursor: "pointer",
+              }}
+              onClick={() => {
+                const p = currentInspect.entry.inspectArtifacts.poi;
+                if (!p) return;
+                void pinItem({
+                  id: `pin:${currentInspect.symbol}:${currentInspect.timeframe}:${p.kind}:${currentInspect.entry.setup.poiId}`,
+                  symbol: currentInspect.symbol,
+                  sourceTf: currentInspect.timeframe,
+                  kind: p.kind === "fvg" ? "fvg" : "ob",
+                  label: `${currentInspect.timeframe} ${p.label}`,
+                  direction: p.direction,
+                  payload: {
+                    shape: "band",
+                    low: p.low,
+                    high: p.high,
+                    mid: (p.low + p.high) / 2,
+                    startTime: p.startTime,
+                    formedAt: p.formedAt,
+                  },
+                });
+              }}
+            >
+              Pin POI 📌
+            </button>
+          )}
+
+          <button
+            type="button"
+            style={{
+              fontSize: "11px",
+              padding: "3px 8px",
+              borderRadius: "4px",
+              border: "1px solid #434651",
+              background: "#2a2e39",
+              color: "#ffffff",
+              cursor: "pointer",
+              fontWeight: 600,
+            }}
+            onClick={() => {
+              exitInspectMode();
+            }}
+          >
+            Exit Inspect → Manual
+          </button>
+        </div>
+        );
+      })()}
 
       {!loading && isAwayFromLatest && (
         <button
