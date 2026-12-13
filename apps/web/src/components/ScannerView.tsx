@@ -267,7 +267,8 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
   return (
     <div
       style={{
-        minHeight: "100vh",
+        height: "100vh",
+        overflow: "hidden",
         background: "#131722",
         color: "#d1d4dc",
         display: "flex",
@@ -278,6 +279,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
     >
       <header
         style={{
+          flexShrink: 0,
           display: "flex",
           flexWrap: "wrap",
           alignItems: "center",
@@ -424,6 +426,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
       {/* Daily BTC Bias Card */}
       <section
         style={{
+          flexShrink: 0,
           margin: "12px 16px 0",
           padding: "12px 14px",
           background: "#1e222d",
@@ -552,11 +555,13 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
       <div
         style={{
           flex: 1,
+          minHeight: 0,
+          overflow: "hidden",
           display: "grid",
           gridTemplateColumns: "minmax(500px, 1.35fr) minmax(380px, 1fr)",
           gap: "12px",
           padding: "12px 16px 16px",
-          alignItems: "start",
+          alignItems: "stretch",
         }}
       >
         {/* Left: Screener Table */}
@@ -566,10 +571,14 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
             border: "1px solid #2a2e39",
             borderRadius: "6px",
             overflow: "hidden",
+            display: "flex",
+            flexDirection: "column",
+            minHeight: 0,
           }}
         >
           <div
             style={{
+              flexShrink: 0,
               padding: "10px 12px",
               borderBottom: "1px solid #2a2e39",
               display: "flex",
@@ -586,7 +595,14 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
             </span>
           </div>
 
-          <div style={{ overflowX: "auto" }}>
+          <div
+            style={{
+              flex: 1,
+              minHeight: 0,
+              overflowY: "auto",
+              overflowX: "auto",
+            }}
+          >
             <table
               style={{
                 width: "100%",
@@ -595,7 +611,14 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
                 textAlign: "left",
               }}
             >
-              <thead>
+              <thead
+                style={{
+                  position: "sticky",
+                  top: 0,
+                  zIndex: 2,
+                  background: "#1e222d",
+                }}
+              >
                 <tr
                   style={{
                     borderBottom: "1px solid #2a2e39",
@@ -750,6 +773,9 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
             display: "flex",
             flexDirection: "column",
             gap: "10px",
+            minHeight: 0,
+            maxHeight: "100%",
+            overflowY: "auto",
           }}
         >
           <div

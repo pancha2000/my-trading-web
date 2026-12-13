@@ -476,4 +476,90 @@ describe("evaluateMtfLiveEntries & formatAiSnapshot", () => {
     expect(snapshot).toContain("Pre-Entry Watch Plans");
     expect(snapshot).toContain("APPROACHING");
   });
+
+  it("assigns riskTier 'half' when Watch Plan score < 70 even with aligned trends and matching BTC bias", () => {
+    const empty = analyze([], DEFAULT_ENGINE_CONFIG);
+    const d1Bull: AnalysisResult = {
+      ...empty,
+      atr: [2, 2, 2],
+      structure: { labels: [], trend: "bullish" },
+      liquidity: {
+        levels: [
+          {
+            id: "liq:eqh:lowscore",
+            kind: "EQH",
+            side: "high",
+            price: 112,
+            startTime: 1_699_500_000,
+            formedAt: 1_699_800_000,
+            formIndex: 2,
+            pivotCount: 2,
+            status: "active",
+          },
+        ],
+        sweeps: [],
+      },
+    };
+    const h4Bull: AnalysisResult = {
+      ...empty,
+      atr: [1.8, 1.8, 1.8],
+      structure: { labels: [], trend: "bullish" },
+      orderBlocks: {
+        internal: [],
+        major: [
+          {
+            id: "ob:lowscore",
+            direction: "bullish",
+            scope: "major",
+            quality: "valid",
+            originTime: 1_699_800_000,
+            obTime: 1_699_820_000,
+            startTime: 1_699_820_000,
+            low: 97.5,
+            high: 98.5,
+            bodyLow: 97.6,
+            bodyHigh: 98.4,
+            wickLow: 97.5,
+            wickHigh: 98.5,
+            formedAt: 1_699_920_000,
+            formIndex: 6,
+            testCount: 0,
+            status: "active",
+          },
+        ],
+      },
+    };
+    const buyBias: DailyBtcBiasResult = {
+      dayKey: "2026-03-15",
+      bias: "BUY",
+      btcPrice: 65000,
+      d1Trend: "bullish",
+      h4Trend: "bullish",
+      inDiscount: true,
+      inPremium: false,
+      pdhSwept: false,
+      pdlSwept: false,
+      prevWeekHigh: null,
+      prevWeekLow: null,
+      prevMonthHigh: null,
+      prevMonthLow: null,
+      keyLevels: [],
+      reasons: ["Bullish"],
+      computedAt: 1_700_000_000_000,
+    };
+
+    const plans = detectPreEntryWatchPlans({
+      symbol: "SOLUSDT",
+      currentPrice: 99.0,
+      d1Analysis: d1Bull,
+      h4Analysis: h4Bull,
+      dailyBtcBias: buyBias,
+    });
+
+    // ob (40) + 1D+4h aligned (15) = 55 (< 70) -> must be half risk
+    expect(plans).toHaveLength(1);
+    expect(plans[0]?.score).toBeLessThan(70);
+    expect(plans[0]?.riskTier).toBe("half");
+    expect(plans[0]?.riskMultiplier).toBe(0.5);
+  });
 });

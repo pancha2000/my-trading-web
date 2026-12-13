@@ -790,12 +790,15 @@ export function detectPreEntryWatchPlans(
     }
     score = Math.min(100, score);
 
-    let riskTier: TradeRiskTier = alignedTrends ? "full" : "half";
-    let riskMultiplier: 1 | 0.5 = alignedTrends ? 1 : 0.5;
+    const fullQuality = alignedTrends && score >= 70;
+    let riskTier: TradeRiskTier = fullQuality ? "full" : "half";
+    let riskMultiplier: 1 | 0.5 = fullQuality ? 1 : 0.5;
     const warnings: string[] = [];
 
     if (!alignedTrends) {
       warnings.push("1D & 4h trends conflicting/ranging — 0.5x risk");
+    } else if (score < 70) {
+      warnings.push("Watch Plan score < 70 — 0.5x risk");
     }
 
     if (dailyBtcBias.bias === "RANGING") {
