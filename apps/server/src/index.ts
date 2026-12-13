@@ -1,3 +1,4 @@
+import "./runtime.js";
 import express, { type Request, type Response, type NextFunction } from "express";
 import helmet from "helmet";
 import compression from "compression";
@@ -11,14 +12,13 @@ import {
   PHASE_93B_MATRIX_VARIANTS,
   TIMEFRAME_SECONDS,
   computeJournalStats,
-  evaluateWalkForwardComparisonMatrix,
   formatTradeSignalMessage,
   formatTradeUpdateMessage,
   isTimeframe,
-  runBacktestSuite,
   watchPlanToInspectEntry,
   type BacktestParams,
   type BacktestSuiteOptions,
+  type BacktestSuiteResult,
   type Candle,
   type MatrixComparisonRow,
   type Timeframe,
@@ -60,7 +60,12 @@ import {
   createTradesStore,
   startTradeMonitorScheduler,
 } from "./trades.js";
+import { assertSupportedNodeVersion } from "./runtime.js";
+import type { CpuWorkerTask } from "./cpuWorker.js";
+import { createCpuWorkerPool } from "./workerPool.js";
 import type { DerivativesSnapshot, SymbolInfo } from "./types.js";
+
+export { assertSupportedNodeVersion };
 
 export type FetchLike = (
   url: string,
@@ -79,11 +84,21 @@ export interface ServerOptions {
   readonly dbPath?: string;
   readonly ownerPassword?: string;
   readonly authSecret?: string;
+  readonly nodeEnv?: string;
   readonly enableScheduler?: boolean;
+  readonly enableDebugIp?: boolean;
+  readonly logClientIp?: boolean;
   readonly botApiKey?: string;
   readonly webhookUrl?: string;
   readonly webhookSecret?: string;
   readonly maxDailySignals?: number;
+  readonly workerPoolSize?: number;
+  readonly workerQueueMax?: number;
+  readonly workerTimeoutMs?: number;
+  readonly maxBacktestCandles?: number;
+  readonly backtestRateLimit?: number;
+  readonly scannerRefreshRateLimit?: number;
+  readonly testBacktestBurnMs?: number;
 }
 
 interface SymbolsPayload {
@@ -121,6 +136,14 @@ export function createApp(options: ServerOptions = {}) {
     options.fetcher ?? ((url: string) => fetch(url));
   const now = options.now ?? (() => Date.now());
   const allowedOrigins = resolveAllowedOrigins(options.allowedOrigins);
+  const hasPlaceholderOrigin = [...allowedOrigins].some((origin) =>
+    origin.toLowerCase().includes("example.com")
+  );
+  if (hasPlaceholderOrigin) {
+    console.warn(
+      "[SECURITY WARNING] CORS_ORIGIN still contains placeholder 'example.com'. Set your real apex and www origins (e.g. https://yourdomain.com,https://www.yourdomain.com)."
+    );
+  }
 
   const symbolsCache = new TtlCache<SymbolsPayload>({ maxEntries: 2, now });
   const klinesCache = new TtlCache<Candle[]>({ maxEntries: 500, now });
@@ -138,15 +161,38 @@ export function createApp(options: ServerOptions = {}) {
   const drawingsStore = createDrawingsStore(db);
   const tradesStore = createTradesStore(db);
   const botKeysStore = createBotKeysStore(db);
+  const envMaxCandles = Number(process.env["BACKTEST_MAX_CANDLES"] ?? "");
+  const maxBacktestCandles = Math.max(
+    200,
+    Math.min(
+      50_000,
+      Math.floor(
+        options.maxBacktestCandles !== undefined &&
+          Number.isFinite(options.maxBacktestCandles)
+          ? options.maxBacktestCandles
+          : Number.isFinite(envMaxCandles) && envMaxCandles > 0
+            ? envMaxCandles
+            : 20_000
+      )
+    )
+  );
+  const cpuPool = createCpuWorkerPool({
+    poolSize: options.workerPoolSize,
+    maxBacktestQueue: options.workerQueueMax,
+    timeoutMs: options.workerTimeoutMs,
+  });
   const ownerAuth = createOwnerAuth({
     ownerPassword: options.ownerPassword,
     authSecret: options.authSecret,
+    nodeEnv: options.nodeEnv,
+    db,
     now,
   });
   const botAuth = createBotAuth({
     botApiKey: options.botApiKey,
     botKeysStore,
     ownerAuth,
+    nodeEnv: options.nodeEnv,
     now,
   });
   const botEvents = createBotEventService(db, {
@@ -164,6 +210,17 @@ export function createApp(options: ServerOptions = {}) {
   app.use(compression());
   app.use(express.json({ limit: "256kb" }));
 
+  const logClientIp =
+    options.logClientIp ?? process.env["LOG_CLIENT_IP"] === "true";
+  if (logClientIp) {
+    app.use((req: Request, _res: Response, next: NextFunction) => {
+      console.log(
+        `[CLIENT IP] ${req.method} ${req.path} req.ip=${req.ip ?? "unknown"}`
+      );
+      next();
+    });
+  }
+
   app.use((req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
     if (!origin) {
@@ -178,7 +235,7 @@ export function createApp(options: ServerOptions = {}) {
     res.setHeader("Vary", "Origin");
     res.setHeader(
       "Access-Control-Allow-Methods",
-      "GET, POST, DELETE, OPTIONS"
+      "GET, POST, PUT, DELETE, OPTIONS"
     );
     res.setHeader(
       "Access-Control-Allow-Headers",
@@ -455,302 +512,386 @@ export function createApp(options: ServerOptions = {}) {
     return closedOnly;
   }
 
-  app.post("/api/backtest", async (req, res) => {
-    const body = (typeof req.body === "object" && req.body !== null
-      ? req.body
-      : {}) as Record<string, unknown>;
+  const passThroughLimiter = (
+    _req: Request,
+    _res: Response,
+    next: NextFunction
+  ) => {
+    next();
+  };
 
-    const rawSymbol =
-      typeof body["symbol"] === "string"
-        ? body["symbol"].trim().toUpperCase()
-        : "BTCUSDT";
-    const rawInterval =
-      typeof body["interval"] === "string" ? body["interval"].trim() : "15m";
+  const backtestLimiter = options.disableRateLimit
+    ? passThroughLimiter
+    : rateLimit({
+        windowMs: 60 * 60 * 1000,
+        limit: options.backtestRateLimit ?? 5,
+        standardHeaders: "draft-7",
+        legacyHeaders: false,
+        message: {
+          error: "Too many backtest requests from this IP (max 5 per hour).",
+        },
+      });
 
-    if (!SYMBOL_RE.test(rawSymbol)) {
-      res.status(400).json({ error: "Invalid symbol" });
+  const scannerRefreshLimiter = options.disableRateLimit
+    ? passThroughLimiter
+    : rateLimit({
+        windowMs: 60 * 60 * 1000,
+        limit: options.scannerRefreshRateLimit ?? 6,
+        skip: (req) => req.query["forceRefresh"] !== "true",
+        standardHeaders: "draft-7",
+        legacyHeaders: false,
+        message: {
+          error:
+            "Too many scanner force-refresh requests from this IP (max 6 per hour).",
+        },
+      });
+
+  const requireOwnerOnForceRefresh = (
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ) => {
+    if (req.query["forceRefresh"] === "true") {
+      ownerAuth.requireOwnerAuth(req, res, next);
       return;
     }
-    if (!isTimeframe(rawInterval)) {
-      res.status(400).json({ error: "Invalid interval" });
-      return;
-    }
+    next();
+  };
 
-    const parseOptionalMs = (val: unknown): number | undefined => {
-      if (typeof val === "number" && Number.isFinite(val) && val > 0) {
-        return Math.floor(val);
+  app.post(
+    "/api/backtest",
+    ownerAuth.requireOwnerAuth,
+    backtestLimiter,
+    async (req, res) => {
+      const body = (typeof req.body === "object" && req.body !== null
+        ? req.body
+        : {}) as Record<string, unknown>;
+
+      const rawSymbol =
+        typeof body["symbol"] === "string"
+          ? body["symbol"].trim().toUpperCase()
+          : "BTCUSDT";
+      const rawInterval =
+        typeof body["interval"] === "string" ? body["interval"].trim() : "15m";
+
+      if (!SYMBOL_RE.test(rawSymbol)) {
+        res.status(400).json({ error: "Invalid symbol" });
+        return;
       }
-      if (typeof val === "string" && val.trim().length > 0) {
-        const parsed = Date.parse(val);
-        if (Number.isFinite(parsed) && parsed > 0) return parsed;
-      }
-      return undefined;
-    };
-
-    const startTimeMs = parseOptionalMs(body["startDate"]);
-    const endTimeMs = parseOptionalMs(body["endDate"]);
-    if (
-      startTimeMs !== undefined &&
-      endTimeMs !== undefined &&
-      startTimeMs >= endTimeMs
-    ) {
-      res.status(400).json({ error: "startDate must be earlier than endDate" });
-      return;
-    }
-
-    const rawLimit =
-      typeof body["candleLimit"] === "number" &&
-      Number.isFinite(body["candleLimit"])
-        ? Math.floor(body["candleLimit"])
-        : 10_000;
-    const candleLimit = Math.max(200, Math.min(25_000, rawLimit));
-
-    const parseNumberList = (val: unknown): number[] | undefined => {
-      if (!Array.isArray(val)) return undefined;
-      const out = val.filter(
-        (n): n is number => typeof n === "number" && Number.isFinite(n)
-      );
-      return out.length > 0 ? out : undefined;
-    };
-    const parseBoolList = (val: unknown): boolean[] | undefined => {
-      if (!Array.isArray(val)) return undefined;
-      const out = val.filter((b): b is boolean => typeof b === "boolean");
-      return out.length > 0 ? out : undefined;
-    };
-    const parseEntryModes = (val: unknown): TradeEntryMode[] | undefined => {
-      if (!Array.isArray(val)) return undefined;
-      const out = val.filter(
-        (m): m is TradeEntryMode => m === "midpoint" || m === "nearEdge"
-      );
-      return out.length > 0 ? out : undefined;
-    };
-
-    try {
-      const candles = await fetchPaginatedKlines(
-        rawSymbol,
-        rawInterval,
-        candleLimit,
-        startTimeMs,
-        endTimeMs
-      );
-
-      if (candles.length < 50) {
-        res.status(400).json({
-          error: `Insufficient historical candles returned (${String(candles.length)})`,
-        });
+      if (!isTimeframe(rawInterval)) {
+        res.status(400).json({ error: "Invalid interval" });
         return;
       }
 
-      const htfList = DEFAULT_HTF_MAPPING[rawInterval];
-      const htfSeries = [];
-      const firstCandleMs = (candles[0]?.time ?? 0) * 1000;
-      const lastCandleMs = (candles[candles.length - 1]?.time ?? 0) * 1000;
-      for (const htf of htfList) {
-        const warmupMs = TIMEFRAME_SECONDS[htf] * 100 * 1000;
-        const htfCandles = await fetchPaginatedKlines(
-          rawSymbol,
-          htf,
-          5000,
-          Math.max(0, firstCandleMs - warmupMs),
-          lastCandleMs + TIMEFRAME_SECONDS[rawInterval] * 1000
-        );
-        htfSeries.push({ htf, candles: htfCandles });
-      }
-
-      const rawBase =
-        typeof body["baselineParams"] === "object" &&
-        body["baselineParams"] !== null
-          ? (body["baselineParams"] as Record<string, unknown>)
-          : undefined;
-      const parsedBaseline: Partial<BacktestParams> | undefined = rawBase
-        ? {
-            ...(typeof rawBase["strictMode"] === "boolean"
-              ? { strictMode: rawBase["strictMode"] }
-              : {}),
-            ...(rawBase["exitMode"] === "singleTp" ||
-            rawBase["exitMode"] === "partialBe" ||
-            rawBase["exitMode"] === "structureBe"
-              ? { exitMode: rawBase["exitMode"] }
-              : {}),
-            ...(typeof rawBase["triggerLookbackBars"] === "number"
-              ? { triggerLookbackBars: rawBase["triggerLookbackBars"] }
-              : {}),
-            ...(rawBase["htfMode"] === "required" ||
-            rawBase["htfMode"] === "score"
-              ? { htfMode: rawBase["htfMode"] }
-              : {}),
-            ...(typeof rawBase["maxRiskAtr"] === "number"
-              ? { maxRiskAtr: rawBase["maxRiskAtr"] }
-              : {}),
-            ...(typeof rawBase["minRiskPct"] === "number"
-              ? { minRiskPct: rawBase["minRiskPct"] }
-              : {}),
-            ...(typeof rawBase["minScore"] === "number"
-              ? { minScore: rawBase["minScore"] }
-              : {}),
-            ...(typeof rawBase["requireRejectionBody"] === "boolean"
-              ? { requireRejectionBody: rawBase["requireRejectionBody"] }
-              : {}),
-            ...(typeof rawBase["shockGuard"] === "boolean"
-              ? { shockGuard: rawBase["shockGuard"] }
-              : {}),
-            ...(typeof rawBase["useHybridConfluence"] === "boolean"
-              ? { useHybridConfluence: rawBase["useHybridConfluence"] }
-              : {}),
-            ...(typeof rawBase["twoZoneSplit"] === "boolean"
-              ? { twoZoneSplit: rawBase["twoZoneSplit"] }
-              : {}),
-            ...(typeof rawBase["feeRatePerSide"] === "number"
-              ? { feeRatePerSide: rawBase["feeRatePerSide"] }
-              : {}),
-            ...(typeof rawBase["slippageRatePerSide"] === "number"
-              ? { slippageRatePerSide: rawBase["slippageRatePerSide"] }
-              : {}),
-          }
-        : undefined;
-
-      const suiteOpts: BacktestSuiteOptions = {
-        htfSeries,
-        baselineParams: parsedBaseline,
-        minRrValues: parseNumberList(body["minRrValues"]),
-        entryModes: parseEntryModes(body["entryModes"]),
-        slAtrBuffers: parseNumberList(body["slAtrBuffers"]),
-        requireHtfOptions: parseBoolList(body["requireHtfOptions"]),
-        requireKillZoneOptions: parseBoolList(body["requireKillZoneOptions"]),
-        dcaOptions: parseBoolList(body["dcaOptions"]),
-        runWalkForward: body["runWalkForward"] !== false,
+      const parseOptionalMs = (val: unknown): number | undefined => {
+        if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+          return Math.floor(val);
+        }
+        if (typeof val === "string" && val.trim().length > 0) {
+          const parsed = Date.parse(val);
+          if (Number.isFinite(parsed) && parsed > 0) return parsed;
+        }
+        return undefined;
       };
 
-      const result = runBacktestSuite(candles, suiteOpts);
-      res.json({
-        symbol: rawSymbol,
-        interval: rawInterval,
-        ...result,
-      });
-    } catch (err) {
-      const statusCode =
-        err instanceof Error &&
-        "statusCode" in err &&
-        typeof err.statusCode === "number"
-          ? err.statusCode
-          : 502;
-      res.status(statusCode).json({
-        error: err instanceof Error ? err.message : "Backtest execution failed",
-      });
-    }
-  });
+      const startTimeMs = parseOptionalMs(body["startDate"]);
+      const endTimeMs = parseOptionalMs(body["endDate"]);
+      if (
+        startTimeMs !== undefined &&
+        endTimeMs !== undefined &&
+        startTimeMs >= endTimeMs
+      ) {
+        res.status(400).json({ error: "startDate must be earlier than endDate" });
+        return;
+      }
 
-  app.post("/api/backtest/matrix", async (req, res) => {
-    const body = (typeof req.body === "object" && req.body !== null
-      ? req.body
-      : {}) as Record<string, unknown>;
+      const rawLimit =
+        typeof body["candleLimit"] === "number" &&
+        Number.isFinite(body["candleLimit"])
+          ? Math.floor(body["candleLimit"])
+          : 10_000;
+      const candleLimit = Math.max(200, Math.min(maxBacktestCandles, rawLimit));
 
-    const defaultSymbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"];
-    const defaultTimeframes: Timeframe[] = ["15m", "1h", "4h"];
+      const parseNumberList = (val: unknown): number[] | undefined => {
+        if (!Array.isArray(val)) return undefined;
+        const out = val.filter(
+          (n): n is number => typeof n === "number" && Number.isFinite(n)
+        );
+        return out.length > 0 ? out : undefined;
+      };
+      const parseBoolList = (val: unknown): boolean[] | undefined => {
+        if (!Array.isArray(val)) return undefined;
+        const out = val.filter((b): b is boolean => typeof b === "boolean");
+        return out.length > 0 ? out : undefined;
+      };
+      const parseEntryModes = (val: unknown): TradeEntryMode[] | undefined => {
+        if (!Array.isArray(val)) return undefined;
+        const out = val.filter(
+          (m): m is TradeEntryMode => m === "midpoint" || m === "nearEdge"
+        );
+        return out.length > 0 ? out : undefined;
+      };
 
-    const symbols = Array.isArray(body["symbols"])
-      ? body["symbols"]
-          .filter((s): s is string => typeof s === "string")
-          .map((s) => s.trim().toUpperCase())
-          .filter((s) => SYMBOL_RE.test(s))
-      : defaultSymbols;
-    const timeframes = Array.isArray(body["timeframes"])
-      ? body["timeframes"].filter(
-          (tf): tf is Timeframe => typeof tf === "string" && isTimeframe(tf)
-        )
-      : defaultTimeframes;
+      try {
+        const result = await cpuPool.runBacktestExclusive(async (deadlineMs) => {
+          const candles = await fetchPaginatedKlines(
+            rawSymbol,
+            rawInterval,
+            candleLimit,
+            startTimeMs,
+            endTimeMs
+          );
 
-    if (symbols.length === 0 || timeframes.length === 0) {
-      res.status(400).json({ error: "Invalid symbols or timeframes list" });
-      return;
-    }
+          if (candles.length < 50) {
+            const err = new Error(
+              `Insufficient historical candles returned (${String(candles.length)})`
+            ) as Error & { statusCode?: number };
+            err.statusCode = 400;
+            throw err;
+          }
 
-    const rawLimit =
-      typeof body["candleLimit"] === "number" &&
-      Number.isFinite(body["candleLimit"])
-        ? Math.floor(body["candleLimit"])
-        : 10_000;
-    const candleLimit = Math.max(200, Math.min(25_000, rawLimit));
-    const variants =
-      body["preset"] === "phase93b"
-        ? PHASE_93B_MATRIX_VARIANTS
-        : body["preset"] === "phase93"
-          ? PHASE_93_MATRIX_VARIANTS
-          : DEFAULT_MATRIX_VARIANTS;
-
-    try {
-      const rows: MatrixComparisonRow[] = [];
-      for (const sym of symbols) {
-        const htfCache = new Map<Timeframe, Candle[]>();
-        for (const tf of timeframes) {
-          const candles = await fetchPaginatedKlines(sym, tf, candleLimit);
-          if (candles.length < 40) continue;
-
+          const htfList = DEFAULT_HTF_MAPPING[rawInterval];
+          const htfSeries = [];
           const firstCandleMs = (candles[0]?.time ?? 0) * 1000;
           const lastCandleMs = (candles[candles.length - 1]?.time ?? 0) * 1000;
-          const htfSeries = [];
-          for (const htf of DEFAULT_HTF_MAPPING[tf]) {
+          for (const htf of htfList) {
             const warmupMs = TIMEFRAME_SECONDS[htf] * 100 * 1000;
-            const requiredStartMs = Math.max(0, firstCandleMs - warmupMs);
-            const requiredEndMs = lastCandleMs + TIMEFRAME_SECONDS[tf] * 1000;
-            const toleranceMs = TIMEFRAME_SECONDS[htf] * 2000;
-            const cachedHtf = htfCache.get(htf);
-            const firstHtfMs = (cachedHtf?.[0]?.time ?? Number.POSITIVE_INFINITY) * 1000;
-            const lastHtfMs =
-              (cachedHtf?.[cachedHtf.length - 1]?.time ??
-                Number.NEGATIVE_INFINITY) * 1000;
-            const coversRange =
-              cachedHtf !== undefined &&
-              cachedHtf.length > 0 &&
-              firstHtfMs <= requiredStartMs + toleranceMs &&
-              lastHtfMs >= lastCandleMs - toleranceMs;
-
-            let htfCandles = coversRange ? cachedHtf : undefined;
-            if (!htfCandles) {
-              htfCandles = await fetchPaginatedKlines(
-                sym,
-                htf,
-                5000,
-                requiredStartMs,
-                requiredEndMs
-              );
-              htfCache.set(htf, htfCandles);
-            }
+            const htfCandles = await fetchPaginatedKlines(
+              rawSymbol,
+              htf,
+              5000,
+              Math.max(0, firstCandleMs - warmupMs),
+              lastCandleMs + TIMEFRAME_SECONDS[rawInterval] * 1000
+            );
             htfSeries.push({ htf, candles: htfCandles });
           }
 
-          rows.push(
-            ...evaluateWalkForwardComparisonMatrix(
-              sym,
-              tf,
+          const rawBase =
+            typeof body["baselineParams"] === "object" &&
+            body["baselineParams"] !== null
+              ? (body["baselineParams"] as Record<string, unknown>)
+              : undefined;
+          const parsedBaseline: Partial<BacktestParams> | undefined = rawBase
+            ? {
+                ...(typeof rawBase["strictMode"] === "boolean"
+                  ? { strictMode: rawBase["strictMode"] }
+                  : {}),
+                ...(rawBase["exitMode"] === "singleTp" ||
+                rawBase["exitMode"] === "partialBe" ||
+                rawBase["exitMode"] === "structureBe"
+                  ? { exitMode: rawBase["exitMode"] }
+                  : {}),
+                ...(typeof rawBase["triggerLookbackBars"] === "number"
+                  ? { triggerLookbackBars: rawBase["triggerLookbackBars"] }
+                  : {}),
+                ...(rawBase["htfMode"] === "required" ||
+                rawBase["htfMode"] === "score"
+                  ? { htfMode: rawBase["htfMode"] }
+                  : {}),
+                ...(typeof rawBase["maxRiskAtr"] === "number"
+                  ? { maxRiskAtr: rawBase["maxRiskAtr"] }
+                  : {}),
+                ...(typeof rawBase["minRiskPct"] === "number"
+                  ? { minRiskPct: rawBase["minRiskPct"] }
+                  : {}),
+                ...(typeof rawBase["minScore"] === "number"
+                  ? { minScore: rawBase["minScore"] }
+                  : {}),
+                ...(typeof rawBase["requireRejectionBody"] === "boolean"
+                  ? { requireRejectionBody: rawBase["requireRejectionBody"] }
+                  : {}),
+                ...(typeof rawBase["shockGuard"] === "boolean"
+                  ? { shockGuard: rawBase["shockGuard"] }
+                  : {}),
+                ...(typeof rawBase["useHybridConfluence"] === "boolean"
+                  ? { useHybridConfluence: rawBase["useHybridConfluence"] }
+                  : {}),
+                ...(typeof rawBase["twoZoneSplit"] === "boolean"
+                  ? { twoZoneSplit: rawBase["twoZoneSplit"] }
+                  : {}),
+                ...(typeof rawBase["feeRatePerSide"] === "number"
+                  ? { feeRatePerSide: rawBase["feeRatePerSide"] }
+                  : {}),
+                ...(typeof rawBase["slippageRatePerSide"] === "number"
+                  ? { slippageRatePerSide: rawBase["slippageRatePerSide"] }
+                  : {}),
+              }
+            : undefined;
+
+          const suiteOpts: BacktestSuiteOptions = {
+            htfSeries,
+            baselineParams: parsedBaseline,
+            minRrValues: parseNumberList(body["minRrValues"]),
+            entryModes: parseEntryModes(body["entryModes"]),
+            slAtrBuffers: parseNumberList(body["slAtrBuffers"]),
+            requireHtfOptions: parseBoolList(body["requireHtfOptions"]),
+            requireKillZoneOptions: parseBoolList(body["requireKillZoneOptions"]),
+            dcaOptions: parseBoolList(body["dcaOptions"]),
+            runWalkForward: body["runWalkForward"] !== false,
+          };
+
+          const remainingMs = Math.max(1, deadlineMs - Date.now());
+          return cpuPool.runTask<BacktestSuiteResult>(
+            {
+              type: "backtestSuite",
               candles,
-              htfSeries,
-              variants
-            )
+              suiteOpts,
+              ...(options.testBacktestBurnMs !== undefined
+                ? { testBurnMs: options.testBacktestBurnMs }
+                : {}),
+            },
+            remainingMs
           );
-        }
+        });
+
+        res.json({
+          symbol: rawSymbol,
+          interval: rawInterval,
+          ...result,
+        });
+      } catch (err) {
+        const statusCode =
+          err instanceof Error &&
+          "statusCode" in err &&
+          typeof err.statusCode === "number"
+            ? err.statusCode
+            : 502;
+        res.status(statusCode).json({
+          error: err instanceof Error ? err.message : "Backtest execution failed",
+        });
+      }
+    }
+  );
+
+  app.post(
+    "/api/backtest/matrix",
+    ownerAuth.requireOwnerAuth,
+    backtestLimiter,
+    async (req, res) => {
+      const body = (typeof req.body === "object" && req.body !== null
+        ? req.body
+        : {}) as Record<string, unknown>;
+
+      const defaultSymbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"];
+      const defaultTimeframes: Timeframe[] = ["15m", "1h", "4h"];
+
+      const symbols = Array.isArray(body["symbols"])
+        ? body["symbols"]
+            .filter((s): s is string => typeof s === "string")
+            .map((s) => s.trim().toUpperCase())
+            .filter((s) => SYMBOL_RE.test(s))
+        : defaultSymbols;
+      const timeframes = Array.isArray(body["timeframes"])
+        ? body["timeframes"].filter(
+            (tf): tf is Timeframe => typeof tf === "string" && isTimeframe(tf)
+          )
+        : defaultTimeframes;
+
+      if (symbols.length === 0 || timeframes.length === 0) {
+        res.status(400).json({ error: "Invalid symbols or timeframes list" });
+        return;
       }
 
-      res.json({
-        feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
-        slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
-        rows,
-      });
-    } catch (err) {
-      const statusCode =
-        err instanceof Error &&
-        "statusCode" in err &&
-        typeof err.statusCode === "number"
-          ? err.statusCode
-          : 502;
-      res.status(statusCode).json({
-        error:
-          err instanceof Error
-            ? err.message
-            : "Matrix backtest execution failed",
-      });
+      const rawLimit =
+        typeof body["candleLimit"] === "number" &&
+        Number.isFinite(body["candleLimit"])
+          ? Math.floor(body["candleLimit"])
+          : 10_000;
+      const candleLimit = Math.max(200, Math.min(maxBacktestCandles, rawLimit));
+      const variants =
+        body["preset"] === "phase93b"
+          ? PHASE_93B_MATRIX_VARIANTS
+          : body["preset"] === "phase93"
+            ? PHASE_93_MATRIX_VARIANTS
+            : DEFAULT_MATRIX_VARIANTS;
+
+      try {
+        const rows = await cpuPool.runBacktestExclusive(async (deadlineMs) => {
+          const collected: MatrixComparisonRow[] = [];
+          for (const sym of symbols) {
+            const htfCache = new Map<Timeframe, Candle[]>();
+            for (const tf of timeframes) {
+              const candles = await fetchPaginatedKlines(sym, tf, candleLimit);
+              if (candles.length < 40) continue;
+
+              const firstCandleMs = (candles[0]?.time ?? 0) * 1000;
+              const lastCandleMs =
+                (candles[candles.length - 1]?.time ?? 0) * 1000;
+              const htfSeries = [];
+              for (const htf of DEFAULT_HTF_MAPPING[tf]) {
+                const warmupMs = TIMEFRAME_SECONDS[htf] * 100 * 1000;
+                const requiredStartMs = Math.max(0, firstCandleMs - warmupMs);
+                const requiredEndMs =
+                  lastCandleMs + TIMEFRAME_SECONDS[tf] * 1000;
+                const toleranceMs = TIMEFRAME_SECONDS[htf] * 2000;
+                const cachedHtf = htfCache.get(htf);
+                const firstHtfMs =
+                  (cachedHtf?.[0]?.time ?? Number.POSITIVE_INFINITY) * 1000;
+                const lastHtfMs =
+                  (cachedHtf?.[cachedHtf.length - 1]?.time ??
+                    Number.NEGATIVE_INFINITY) * 1000;
+                const coversRange =
+                  cachedHtf !== undefined &&
+                  cachedHtf.length > 0 &&
+                  firstHtfMs <= requiredStartMs + toleranceMs &&
+                  lastHtfMs >= lastCandleMs - toleranceMs;
+
+                let htfCandles = coversRange ? cachedHtf : undefined;
+                if (!htfCandles) {
+                  htfCandles = await fetchPaginatedKlines(
+                    sym,
+                    htf,
+                    5000,
+                    requiredStartMs,
+                    requiredEndMs
+                  );
+                  htfCache.set(htf, htfCandles);
+                }
+                htfSeries.push({ htf, candles: htfCandles });
+              }
+
+              const remainingMs = Math.max(1, deadlineMs - Date.now());
+              const matrixRows = await cpuPool.runTask<MatrixComparisonRow[]>(
+                {
+                  type: "matrixEval",
+                  symbol: sym,
+                  timeframe: tf,
+                  candles,
+                  htfSeries,
+                  variants,
+                  ...(options.testBacktestBurnMs !== undefined
+                    ? { testBurnMs: options.testBacktestBurnMs }
+                    : {}),
+                },
+                remainingMs
+              );
+              collected.push(...matrixRows);
+            }
+          }
+          return collected;
+        });
+
+        res.json({
+          feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
+          slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+          rows,
+        });
+      } catch (err) {
+        const statusCode =
+          err instanceof Error &&
+          "statusCode" in err &&
+          typeof err.statusCode === "number"
+            ? err.statusCode
+            : 502;
+        res.status(statusCode).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : "Matrix backtest execution failed",
+        });
+      }
     }
-  });
+  );
 
   async function getDerivativesSnapshot(
     rawSymbol: string
@@ -924,9 +1065,45 @@ export function createApp(options: ServerOptions = {}) {
   });
 
   app.post("/api/auth/logout", (req, res) => {
+    const body = (typeof req.body === "object" && req.body !== null
+      ? req.body
+      : {}) as Record<string, unknown>;
+    const everywhere =
+      req.query["everywhere"] === "true" || body["everywhere"] === true;
+
+    if (everywhere) {
+      if (ownerAuth.authRequired && !ownerAuth.getStatus(req).authenticated) {
+        res.status(401).json({ error: "Owner authentication required" });
+        return;
+      }
+      const tokenVersion = ownerAuth.logoutEverywhere();
+      ownerAuth.clearSessionCookie(req, res);
+      res.json({ authenticated: !ownerAuth.authRequired, tokenVersion });
+      return;
+    }
+
     ownerAuth.clearSessionCookie(req, res);
     res.json({ authenticated: !ownerAuth.authRequired });
   });
+
+  app.post("/api/auth/logout-all", ownerAuth.requireOwnerAuth, (req, res) => {
+    const tokenVersion = ownerAuth.logoutEverywhere();
+    ownerAuth.clearSessionCookie(req, res);
+    res.json({ authenticated: !ownerAuth.authRequired, tokenVersion });
+  });
+
+  const enableDebugIp =
+    options.enableDebugIp ?? process.env["DEBUG_IP"] === "true";
+  if (enableDebugIp) {
+    app.get("/api/debug/ip", ownerAuth.requireOwnerAuth, (req, res) => {
+      res.json({
+        ip: req.ip ?? null,
+        ips: req.ips,
+        cfConnectingIp: req.get("cf-connecting-ip") ?? null,
+        xForwardedFor: req.get("x-forwarded-for") ?? null,
+      });
+    });
+  }
 
   app.get("/api/pins", (req, res) => {
     const rawSymbol =
@@ -1084,6 +1261,7 @@ export function createApp(options: ServerOptions = {}) {
     },
     getDerivatives: getDerivativesSnapshot,
     now,
+    runCpuTask: <T>(task: CpuWorkerTask) => cpuPool.runTask<T>(task),
   });
 
   const tradeMonitorService = createTradeMonitorService(tradesStore, {
@@ -1342,50 +1520,73 @@ export function createApp(options: ServerOptions = {}) {
     }
   });
 
-  app.get("/api/scanner", async (req, res) => {
-    const rawMinVol = Number(req.query["minVolume"]);
-    const rawLimit = Number(req.query["limit"]);
-    const cryptoOnly = req.query["cryptoOnly"] !== "false";
-    const forceRefresh = req.query["forceRefresh"] === "true";
-    try {
-      const result = await screenerService.scanMarket({
-        ...(Number.isFinite(rawMinVol) && rawMinVol > 0
-          ? { minVolumeUsd: rawMinVol }
-          : {}),
-        ...(Number.isFinite(rawLimit) && rawLimit > 0 ? { limit: rawLimit } : {}),
-        cryptoOnly,
-        forceRefresh,
-      });
-      res.json(result);
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : "Failed to run market scanner",
-      });
+  app.get(
+    "/api/scanner",
+    requireOwnerOnForceRefresh,
+    scannerRefreshLimiter,
+    async (req, res) => {
+      const rawMinVol = Number(req.query["minVolume"]);
+      const rawLimit = Number(req.query["limit"]);
+      const cryptoOnly = req.query["cryptoOnly"] !== "false";
+      const forceRefresh = req.query["forceRefresh"] === "true";
+      try {
+        const result = await screenerService.scanMarket({
+          ...(Number.isFinite(rawMinVol) && rawMinVol > 0
+            ? { minVolumeUsd: rawMinVol }
+            : {}),
+          ...(Number.isFinite(rawLimit) && rawLimit > 0 ? { limit: rawLimit } : {}),
+          cryptoOnly,
+          forceRefresh,
+        });
+        res.json(result);
+      } catch (err) {
+        const statusCode =
+          err instanceof Error &&
+          "statusCode" in err &&
+          typeof err.statusCode === "number"
+            ? err.statusCode
+            : 502;
+        res.status(statusCode).json({
+          error:
+            err instanceof Error ? err.message : "Failed to run market scanner",
+        });
+      }
     }
-  });
+  );
 
-  app.get("/api/scanner/coin/:symbol", async (req, res) => {
-    const rawSymbol =
-      typeof req.params["symbol"] === "string"
-        ? req.params["symbol"].trim().toUpperCase()
-        : "";
-    if (!SYMBOL_RE.test(rawSymbol)) {
-      res.status(400).json({ error: "Invalid symbol" });
-      return;
+  app.get(
+    "/api/scanner/coin/:symbol",
+    requireOwnerOnForceRefresh,
+    scannerRefreshLimiter,
+    async (req, res) => {
+      const rawSymbol =
+        typeof req.params["symbol"] === "string"
+          ? req.params["symbol"].trim().toUpperCase()
+          : "";
+      if (!SYMBOL_RE.test(rawSymbol)) {
+        res.status(400).json({ error: "Invalid symbol" });
+        return;
+      }
+      const forceRefresh = req.query["forceRefresh"] === "true";
+      try {
+        const result = await screenerService.getCoinDetail(rawSymbol, forceRefresh);
+        res.json(result);
+      } catch (err) {
+        const statusCode =
+          err instanceof Error &&
+          "statusCode" in err &&
+          typeof err.statusCode === "number"
+            ? err.statusCode
+            : 502;
+        res.status(statusCode).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : "Failed to load scanner coin detail",
+        });
+      }
     }
-    const forceRefresh = req.query["forceRefresh"] === "true";
-    try {
-      const result = await screenerService.getCoinDetail(rawSymbol, forceRefresh);
-      res.json(result);
-    } catch (err) {
-      res.status(502).json({
-        error:
-          err instanceof Error
-            ? err.message
-            : "Failed to load scanner coin detail",
-      });
-    }
-  });
+  );
 
   function normalizeBotSymbol(raw: unknown): string {
     if (typeof raw !== "string") return "";

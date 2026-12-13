@@ -22,6 +22,12 @@ function run() {
         NODE_ENV: "production",
         HOST: "127.0.0.1",
         PORT: "0",
+        DB_PATH: ":memory:",
+        OWNER_PASSWORD:
+          process.env["OWNER_PASSWORD"] ?? "verify-built-server-password-123",
+        AUTH_SECRET:
+          process.env["AUTH_SECRET"] ??
+          "verify-built-server-auth-secret-32-characters-min",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });

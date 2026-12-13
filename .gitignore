@@ -3,6 +3,8 @@ dist/
 coverage/
 logs/
 data/
+backups/
+.deploy-prev
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

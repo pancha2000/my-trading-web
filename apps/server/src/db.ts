@@ -4,6 +4,7 @@ import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 
 const require = createRequire(import.meta.url);
+// Built-in node:sqlite is still experimental in Node 22 (requires >=22.13, emits a startup warning).
 const { DatabaseSync } = require("node:sqlite") as {
   readonly DatabaseSync: typeof DatabaseSyncType;
 };
@@ -110,6 +111,14 @@ export function createAppDatabase(explicitPath?: string): DatabaseSyncType {
 
     CREATE INDEX IF NOT EXISTS idx_bot_events_created
       ON bot_events (created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS app_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
+    INSERT OR IGNORE INTO app_meta (key, value)
+      VALUES ('owner_token_version', '1');
   `);
 
   return db;

@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.13"
   },
   "scripts": {
     "dev": "pnpm --filter @trading-app/engine build && pnpm --stream --parallel --filter @trading-app/server --filter @trading-app/web dev",

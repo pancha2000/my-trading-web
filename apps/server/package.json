@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p tsconfig.build.json",
@@ -12,7 +15,7 @@
   "dependencies": {
     "@trading-app/engine": "workspace:*",
     "compression": "^1.7.5",
-    "express": "^4.21.2",
+    "express": "5.1.0",
     "express-rate-limit": "^7.4.1",
     "helmet": "^8.0.0"
   },

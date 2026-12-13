@@ -36,13 +36,28 @@ const defaultDbPath =
   fileEnv.DB_PATH ||
   path.join(repoRoot, "data", "trading-app.sqlite");
 
+// PM2 memory limits (with worker_threads running heavy backtests/scans in a child V8 isolate):
+// - 1 GB RAM VPS (+ 1 GB swap): PM2_MAX_OLD_SPACE_MB=480, PM2_MAX_MEMORY_RESTART=550M, CPU_WORKER_POOL_SIZE=1
+// - 2 GB RAM VPS:              PM2_MAX_OLD_SPACE_MB=768, PM2_MAX_MEMORY_RESTART=900M, CPU_WORKER_POOL_SIZE=1 (or 2)
+const rawMaxOldSpace = Number(
+  process.env.PM2_MAX_OLD_SPACE_MB || fileEnv.PM2_MAX_OLD_SPACE_MB || 480
+);
+const maxOldSpaceMb =
+  Number.isFinite(rawMaxOldSpace) && rawMaxOldSpace >= 256
+    ? Math.floor(rawMaxOldSpace)
+    : 480;
+const maxMemoryRestart =
+  process.env.PM2_MAX_MEMORY_RESTART ||
+  fileEnv.PM2_MAX_MEMORY_RESTART ||
+  "550M";
+
 module.exports = {
   apps: [
     {
       name: "trading-app-server",
       cwd: path.join(repoRoot, "apps", "server"),
       script: "./dist/index.js",
-      node_args: "--max-old-space-size=480",
+      node_args: `--max-old-space-size=${String(maxOldSpaceMb)}`,
       instances: 1,
       exec_mode: "fork",
       autorestart: true,
@@ -51,7 +66,7 @@ module.exports = {
       min_uptime: "10s",
       restart_delay: 2000,
       exp_backoff_restart_delay: 200,
-      max_memory_restart: "450M",
+      max_memory_restart: maxMemoryRestart,
       kill_timeout: 5000,
       merge_logs: true,
       time: true,

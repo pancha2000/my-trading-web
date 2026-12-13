@@ -61,6 +61,9 @@ describe("built server plain-node runtime", () => {
         env: {
           ...process.env,
           NODE_ENV: "production",
+          DB_PATH: ":memory:",
+          OWNER_PASSWORD: "built-runtime-test-password-123",
+          AUTH_SECRET: "built-runtime-test-auth-secret-at-least-32-chars",
         },
       }
     );

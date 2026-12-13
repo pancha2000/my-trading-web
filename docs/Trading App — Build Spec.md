@@ -258,3 +258,59 @@ Use the stack in section 2 and the data rules in section 3.
 Do not start Phase 2 until I confirm Phase 1 works on a live chart.
 Follow the agent rules in section 10.
 ```
+
+## 11. Next phases (after deployment)
+
+The v1 chart is live on the owner's VPS, so these phases come next, one at a time with the same gates as section 8.
+
+| Phase | Scope | Done when |
+| --- | --- | --- |
+| 4 (finish) | Performance report, `docs/differences.md`, all tests green | Chart stays responsive with all layers on at 10,000 candles |
+| 6a | Multi-timeframe overlay (rules below) | HTF zones appear on a lower timeframe without look-ahead |
+| 6b | Breaker blocks and inverse FVG (IFVG) | Rules written and approved first |
+| 6c | Sessions and kill zones (Asia, London, New York) with session highs/lows | Rules written and approved first |
+| 6d | Inducement and displacement | Rules written and approved first |
+| 6e | Trade setup: entry, stop loss, take profit, confidence | Rules written and approved first |
+| 7 | Login/register, landing page, public hardening | Separate spec |
+
+**6a. Multi-timeframe overlay: rules**
+
+- The user picks up to two higher timeframes (HTF) and which layers to overlay: Order Blocks, FVG, liquidity levels (EQH/EQL, PDH/PDL). Default mapping when set to Auto: 1m to 15m, 3m and 5m to 1h, 15m and 30m to 4h, 1h to 4h and 1d, 2h and 4h to 1d. Timeframes of 6h and above have no HTF.
+- Run the same engine on the HTF candles (separate kline fetch, cached, 1,500 candles) with the same rules as sections 5 and 6. Do not re-implement or approximate.
+- **No look-ahead:** an HTF item appears on the lower-timeframe chart only from the first lower-timeframe candle whose time is at or after the HTF candle's close time. An HTF candle that is still forming is never analysed.
+- Mitigation and invalidation of HTF items use HTF candle closes, not lower-timeframe closes.
+- HTF items are drawn with a dashed outline, a lighter fill and a small tag such as `4h OB` or `1d FVG`, so they are never confused with local items. Show at most 5 per HTF per layer, nearest to price first.
+- HTF boundaries use UTC candle opens, the same as Binance.
+- Tests: the overlay result at any lower-timeframe candle must equal the result of running the HTF chart on the HTF candles closed by then (prefix test across timeframes); plus a boundary test for candle alignment.
+
+## 12. Standard rules for phases 6b to 6e
+
+The owner has no personal definitions for these concepts, so they use the common, widely taught ICT/SMC definitions below. All rules stay causal (closed candles only, no look-ahead) and each item has a `formedAt`.
+
+**6b. IFVG and Breaker blocks**
+
+- **IFVG:** when an FVG becomes filled (a candle body closes beyond its far edge), it flips into an inverse FVG of the opposite direction. A bullish FVG closed below becomes a bearish IFVG (resistance); a bearish FVG closed above becomes a bullish IFVG (support). Zone = the original full gap. `formedAt` = the filling candle's close. It is tested when price enters it and invalidated by a body close beyond its far edge in the opposite direction.
+- **Breaker block:** when an Order Block is invalidated (a candle closes beyond its far edge), it becomes a breaker of the opposite direction (a failed bullish OB becomes a bearish breaker, and the reverse). Zone = the OB zone (same body or wick setting). `formedAt` = the invalidating candle's close. Tagged **confirmed** if a BOS or CHoCH of the opposite direction (same scope) formed between the OB's formation and the invalidation, otherwise **weak**. Tested and invalidated like an OB, in the new direction.
+- Separate layers `IFVG` and `Breakers`, each with colour, max items (default 10, nearest to price), hide weak (breakers), hide invalidated (default on).
+
+**6c. Sessions and kill zones**
+
+- Sessions in UTC, fixed: Asia 00:00 to 08:00, London 07:00 to 16:00, New York 12:00 to 21:00. Shown as shaded vertical bands on intraday timeframes (1m to 4h).
+- Kill zones in New York time (`America/New_York`, daylight saving aware): London 02:00 to 05:00, New York AM 07:00 to 10:00, London close 10:00 to 12:00.
+- For each session, record its high and low. They are final when the session ends; draw them as lines from the session start that extend right until swept or consumed, using the same sweep rules as liquidity (6.4). Sweeps are labelled, for example `Asia high swept`.
+- Settings: each session and kill zone on/off, colours, show session high/low, show sweeps.
+
+**6d. Displacement and inducement**
+
+- **Displacement candle:** body at least 1.5 x ATR(14) and body at least 70% of the candle's range. Marked with a small marker; optionally only when it leaves an FVG (setting, default on).
+- **Inducement (IDM):** after a confirmed major BOS or CHoCH, the inducement is the nearest internal swing low (for a bullish break) or internal swing high (bearish break) formed in the pullback after the break. It is **taken** when a candle wick trades beyond it. Drawn as a short dashed line labelled `IDM`, changed to `IDM taken` at that candle.
+- Layers `Displacement` and `Inducement`, each with colour and max items.
+
+**6e. Trade setup (signals)**
+
+- Direction follows the trend of the major structure and, when HTF overlay is on, is only counted as aligned when the HTF trend agrees.
+- A **setup** forms when, at a candle close, price is trading into a point of interest (a valid OB, an FVG, or a confirmed breaker) in the trade direction, after a liquidity sweep or a CHoCH in that direction. Longs are only valid in the discount half of the premium/discount range, shorts in the premium half.
+- **Entry** = the zone's 50% level (setting: near edge). **Stop loss** = beyond the zone's far edge plus 0.1 x ATR. **TP1** = the nearest opposing liquidity or swing level at least 1R away; **TP2** = the next one. Minimum reward to risk 2 (setting).
+- **Confidence score** (0 to 100) adds points for: HTF alignment, a sweep before entry, OB marked valid (or breaker confirmed), correct premium/discount side, inside a kill zone, and a displacement candle at the origin. Show the score and a one-line reason list.
+- Each setup has a status: `pending`, `active` (entry filled), `tp1`, `tp2`, `stopped`, `expired` (not filled within 100 candles). When one candle touches both stop and target, count the stop first (conservative).
+- A small statistics panel shows win rate and average R over the loaded history. Label the layer as analysis, not financial advice.
