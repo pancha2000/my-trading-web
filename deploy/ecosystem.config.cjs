@@ -31,6 +31,10 @@ function loadEnvFile(filePath) {
 const fileEnv = loadEnvFile(path.join(repoRoot, ".env"));
 const logDir =
   process.env.LOG_DIR || fileEnv.LOG_DIR || path.join(repoRoot, "logs");
+const defaultDbPath =
+  process.env.DB_PATH ||
+  fileEnv.DB_PATH ||
+  path.join(repoRoot, "data", "trading-app.sqlite");
 
 module.exports = {
   apps: [
@@ -38,6 +42,7 @@ module.exports = {
       name: "trading-app-server",
       cwd: path.join(repoRoot, "apps", "server"),
       script: "./dist/index.js",
+      node_args: "--max-old-space-size=480",
       instances: 1,
       exec_mode: "fork",
       autorestart: true,
@@ -46,7 +51,7 @@ module.exports = {
       min_uptime: "10s",
       restart_delay: 2000,
       exp_backoff_restart_delay: 200,
-      max_memory_restart: "512M",
+      max_memory_restart: "450M",
       kill_timeout: 5000,
       merge_logs: true,
       time: true,
@@ -56,6 +61,7 @@ module.exports = {
         NODE_ENV: "production",
         HOST: "127.0.0.1",
         PORT: "3001",
+        DB_PATH: defaultDbPath,
         ...fileEnv,
       },
     },

@@ -24,6 +24,7 @@ git fetch --all --prune
 git pull --ff-only
 
 mkdir -p "${LOG_DIR:-$REPO_DIR/logs}"
+mkdir -p "$(dirname "${DB_PATH:-$REPO_DIR/data/trading-app.sqlite}")"
 
 pnpm install --frozen-lockfile
 pnpm run build

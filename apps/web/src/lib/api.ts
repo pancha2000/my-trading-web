@@ -3,6 +3,7 @@ import type {
   BacktestSuiteResult,
   Candle,
   DailyBtcBiasResult,
+  JournalStats,
   ManualDrawing,
   ManualDrawingKind,
   ManualDrawingPayload,
@@ -16,6 +17,10 @@ import type {
   PreEntryWatchPlan,
   ScenarioMapResult,
   Timeframe,
+  TrackedTrade,
+  TrackedTradeMode,
+  TrackedTradeSource,
+  TradeDirection,
   TradeEntryMode,
   TrendDirection,
 } from "@trading-app/engine";
@@ -524,4 +529,115 @@ export async function clearDrawings(symbol: string): Promise<number> {
     );
   }
   return data.deletedCount ?? 0;
+}
+
+export interface TrackTradeInput {
+  readonly id?: string;
+  readonly symbol: string;
+  readonly timeframe: Timeframe;
+  readonly source: TrackedTradeSource;
+  readonly mode?: TrackedTradeMode;
+  readonly direction: TradeDirection;
+  readonly status?: "pending" | "active";
+  readonly entry1: number;
+  readonly zone2Entry?: number | null;
+  readonly initialStopLoss: number;
+  readonly tp1: number;
+  readonly tp2?: number | null;
+  readonly riskMultiplier?: 1 | 0.5;
+  readonly notes?: string;
+}
+
+export interface TradesListResponse {
+  readonly trades: readonly TrackedTrade[];
+  readonly stats: JournalStats;
+}
+
+export async function fetchTrades(
+  signal?: AbortSignal
+): Promise<TradesListResponse> {
+  const resp = await fetch("/api/trades", {
+    credentials: "include",
+    signal,
+  });
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch tracked trades (${String(resp.status)})`);
+  }
+  return (await resp.json()) as TradesListResponse;
+}
+
+export async function createTrackedTrade(
+  input: TrackTradeInput
+): Promise<TrackedTrade> {
+  const resp = await fetch("/api/trades", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(input),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    trade?: TrackedTrade;
+    error?: string;
+  };
+  if (!resp.ok || !data.trade) {
+    throw new Error(
+      data.error ?? `Failed to track trade (${String(resp.status)})`
+    );
+  }
+  return data.trade;
+}
+
+export async function runTradeAction(
+  id: string,
+  action: "cancel" | "move_be" | "skip_zone2" | "close_now",
+  closePrice?: number
+): Promise<TrackedTrade> {
+  const resp = await fetch(`/api/trades/${encodeURIComponent(id)}/action`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({
+      action,
+      ...(closePrice !== undefined ? { closePrice } : {}),
+    }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    trade?: TrackedTrade;
+    error?: string;
+  };
+  if (!resp.ok || !data.trade) {
+    throw new Error(
+      data.error ?? `Failed to update trade (${String(resp.status)})`
+    );
+  }
+  return data.trade;
+}
+
+export async function evaluateTrackedTrades(): Promise<TradesListResponse> {
+  const resp = await fetch("/api/trades/evaluate", {
+    method: "POST",
+    credentials: "include",
+  });
+  const data = (await resp.json().catch(() => ({}))) as TradesListResponse & {
+    error?: string;
+  };
+  if (!resp.ok) {
+    throw new Error(
+      data.error ?? `Failed to evaluate tracked trades (${String(resp.status)})`
+    );
+  }
+  return data;
+}
+
+export async function deleteTrackedTrade(id: string): Promise<void> {
+  const resp = await fetch(`/api/trades/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!resp.ok && resp.status !== 404) {
+    const data = (await resp.json().catch(() => ({}))) as { error?: string };
+    throw new Error(
+      data.error ?? `Failed to delete trade (${String(resp.status)})`
+    );
+  }
 }

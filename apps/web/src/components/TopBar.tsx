@@ -8,12 +8,14 @@ function formatTimeframeLabel(tf: Timeframe): string {
 
 export interface TopBarProps {
   readonly onOpenScanner?: () => void;
+  readonly onOpenTrades?: () => void;
   readonly onOpenReplay?: () => void;
   readonly onOpenBacktest?: () => void;
 }
 
 export function TopBar({
   onOpenScanner,
+  onOpenTrades,
   onOpenReplay,
   onOpenBacktest,
 }: TopBarProps) {
@@ -208,6 +210,19 @@ export function TopBar({
             title="Open Pro Coin Screener & Daily BTC Bias"
           >
             Scanner
+          </a>
+        )}
+        {onOpenTrades && (
+          <a
+            href="/trades"
+            className="tv-scale-btn tv-replay-link"
+            onClick={(e) => {
+              e.preventDefault();
+              onOpenTrades();
+            }}
+            title="Open Paper / Trade Monitor & Journal"
+          >
+            Trades
           </a>
         )}
         {onOpenBacktest && (

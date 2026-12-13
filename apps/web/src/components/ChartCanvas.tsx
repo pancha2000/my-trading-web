@@ -87,7 +87,11 @@ import { TrendlinesPrimitive } from "../chart/trendlinesPrimitive.js";
 import { VolumeProfilePrimitive } from "../chart/volumeProfilePrimitive.js";
 import { AnalysisWorkerClient } from "../lib/analysisClient.js";
 import type { HtfSeriesPayload } from "../workers/analysis.worker.js";
-import { fetchKlines, type DrawingUpsertInput } from "../lib/api.js";
+import {
+  fetchKlines,
+  createTrackedTrade,
+  type DrawingUpsertInput,
+} from "../lib/api.js";
 import {
   MAX_CANDLES,
   applyLiveKline,
@@ -435,6 +439,7 @@ export function ChartCanvas() {
     null
   );
   const [labelDraft, setLabelDraft] = useState("");
+  const [trackedDrawId, setTrackedDrawId] = useState<string | null>(null);
 
   const activeContextRef = useRef({ symbol, timeframe });
   activeContextRef.current = { symbol, timeframe };
@@ -2592,11 +2597,62 @@ export function ChartCanvas() {
             return (
               <>
                 {posMetrics && posMetrics.valid && (
-                  <span style={{ fontWeight: 700, color: "#ffffff" }}>
-                    {selectedDrawing.kind === "long_position" ? "LONG" : "SHORT"}{" "}
-                    · {posMetrics.rr.toFixed(2)}R ({posMetrics.riskPct.toFixed(2)}
-                    % / {posMetrics.rewardPct.toFixed(2)}%)
-                  </span>
+                  <>
+                    <span style={{ fontWeight: 700, color: "#ffffff" }}>
+                      {selectedDrawing.kind === "long_position" ? "LONG" : "SHORT"}{" "}
+                      · {posMetrics.rr.toFixed(2)}R ({posMetrics.riskPct.toFixed(2)}
+                      % / {posMetrics.rewardPct.toFixed(2)}%)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const p = selectedDrawing.payload;
+                        if (
+                          p.kind !== "long_position" &&
+                          p.kind !== "short_position"
+                        ) {
+                          return;
+                        }
+                        void createTrackedTrade({
+                          id: `trade:manual:${selectedDrawing.id}`,
+                          symbol: selectedDrawing.symbol,
+                          timeframe: selectedDrawing.sourceTf,
+                          source: "manual_position",
+                          mode: "paper",
+                          direction:
+                            p.kind === "long_position" ? "long" : "short",
+                          status: "pending",
+                          entry1: p.entry,
+                          initialStopLoss: p.stopLoss,
+                          tp1: p.takeProfit,
+                          riskMultiplier: 1,
+                          notes: selectedDrawing.label,
+                        }).then(() => {
+                          setTrackedDrawId(selectedDrawing.id);
+                        });
+                      }}
+                      style={{
+                        background:
+                          trackedDrawId === selectedDrawing.id
+                            ? "#26a69a"
+                            : "rgba(38, 166, 154, 0.2)",
+                        color:
+                          trackedDrawId === selectedDrawing.id
+                            ? "#ffffff"
+                            : "#26a69a",
+                        border: "1px solid #26a69a",
+                        borderRadius: "3px",
+                        padding: "2px 6px",
+                        fontSize: "11px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {trackedDrawId === selectedDrawing.id
+                        ? "Tracked ✓"
+                        : "Track Trade"}
+                    </button>
+                  </>
                 )}
 
                 <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>

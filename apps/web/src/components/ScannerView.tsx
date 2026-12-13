@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  createTrackedTrade,
   fetchDailyBtcBias,
   fetchScanner,
   fetchScannerCoinDetail,
@@ -106,6 +107,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
   const [detailErr, setDetailErr] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>("entries");
   const [copiedSnapshot, setCopiedSnapshot] = useState(false);
+  const [trackedIds, setTrackedIds] = useState<ReadonlySet<string>>(new Set());
 
   const loadBiasAndScreener = useCallback(
     async (forceRefresh = false) => {
@@ -255,6 +257,61 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
     exitInspectMode();
     setSymbol(sym);
     onBackToChart();
+  };
+
+  const handleTrackLiveEntry = async (entry: MtfLiveEntry) => {
+    if (!detailData) return;
+    setErrorMsg(null);
+    const s = entry.setup;
+    try {
+      await createTrackedTrade({
+        id: `trade:live:${detailData.symbol}:${entry.id}`,
+        symbol: detailData.symbol,
+        timeframe: entry.sourceTf,
+        source: "scanner_live",
+        mode: "paper",
+        direction: s.direction,
+        status: s.status === "active" ? "active" : "pending",
+        entry1: s.effectiveEntry,
+        zone2Entry: s.zone2Entry ?? null,
+        initialStopLoss: s.stopLoss,
+        tp1: s.tp1,
+        tp2: s.tp2,
+        riskMultiplier: entry.riskMultiplier,
+        notes: `${entry.category} | ${s.reasonsLine}`,
+      });
+      setTrackedIds((prev) => new Set(prev).add(entry.id));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to track trade");
+    }
+  };
+
+  const handleTrackWatchPlan = async (plan: PreEntryWatchPlan) => {
+    if (!detailData) return;
+    setErrorMsg(null);
+    try {
+      await createTrackedTrade({
+        id: `trade:watch:${detailData.symbol}:${plan.id}`,
+        symbol: detailData.symbol,
+        timeframe: plan.sourceTf,
+        source: "scanner_watch",
+        mode: "paper",
+        direction: plan.direction,
+        status: "pending",
+        entry1: plan.entry1,
+        zone2Entry: plan.zone2Entry,
+        initialStopLoss: plan.stopLoss,
+        tp1: plan.tp1,
+        tp2: plan.tp2,
+        riskMultiplier: plan.riskMultiplier,
+        notes: `${plan.zoneLabel} | ${plan.reasons.join(" · ")}`,
+      });
+      setTrackedIds((prev) => new Set(prev).add(plan.id));
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to track watch plan"
+      );
+    }
   };
 
   const todayBias = biasData?.today ?? screenerData?.dailyBtcBias ?? null;
@@ -1038,7 +1095,37 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
                           ))}
                         </div>
 
-                        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "flex-end",
+                            gap: "6px",
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void handleTrackLiveEntry(entry);
+                            }}
+                            style={{
+                              background: trackedIds.has(entry.id)
+                                ? "#26a69a"
+                                : "rgba(38, 166, 154, 0.16)",
+                              color: trackedIds.has(entry.id)
+                                ? "#ffffff"
+                                : "#26a69a",
+                              border: "1px solid #26a69a",
+                              borderRadius: "4px",
+                              padding: "4px 10px",
+                              fontSize: "11px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            {trackedIds.has(entry.id)
+                              ? "Tracked ✓"
+                              : "Track Paper"}
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -1209,7 +1296,37 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
                           </ul>
                         </details>
 
-                        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "flex-end",
+                            gap: "6px",
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void handleTrackWatchPlan(plan);
+                            }}
+                            style={{
+                              background: trackedIds.has(plan.id)
+                                ? "#26a69a"
+                                : "rgba(38, 166, 154, 0.16)",
+                              color: trackedIds.has(plan.id)
+                                ? "#ffffff"
+                                : "#26a69a",
+                              border: "1px solid #26a69a",
+                              borderRadius: "4px",
+                              padding: "4px 10px",
+                              fontSize: "11px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            {trackedIds.has(plan.id)
+                              ? "Tracked ✓"
+                              : "Track Paper"}
+                          </button>
                           <button
                             type="button"
                             onClick={() => {

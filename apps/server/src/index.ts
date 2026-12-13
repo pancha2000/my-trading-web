@@ -10,6 +10,7 @@ import {
   PHASE_93_MATRIX_VARIANTS,
   PHASE_93B_MATRIX_VARIANTS,
   TIMEFRAME_SECONDS,
+  computeJournalStats,
   evaluateWalkForwardComparisonMatrix,
   isTimeframe,
   runBacktestSuite,
@@ -46,6 +47,12 @@ import {
   createScreenerService,
   startScannerPrewarmScheduler,
 } from "./screener.js";
+import {
+  TradeValidationError,
+  createTradeMonitorService,
+  createTradesStore,
+  startTradeMonitorScheduler,
+} from "./trades.js";
 import type { DerivativesSnapshot, SymbolInfo } from "./types.js";
 
 export type FetchLike = (url: string) => Promise<{
@@ -115,6 +122,7 @@ export function createApp(options: ServerOptions = {}) {
   const db = createAppDatabase(options.dbPath);
   const pinsStore = createPinsStore(db);
   const drawingsStore = createDrawingsStore(db);
+  const tradesStore = createTradesStore(db);
   const ownerAuth = createOwnerAuth({
     ownerPassword: options.ownerPassword,
     authSecret: options.authSecret,
@@ -1050,10 +1058,88 @@ export function createApp(options: ServerOptions = {}) {
     now,
   });
 
+  const tradeMonitorService = createTradeMonitorService(tradesStore, {
+    fetchSeries,
+    now,
+  });
+
   if (options.enableScheduler) {
     startDailyBtcBiasScheduler(db, fetchSeries, now);
     startScannerPrewarmScheduler(screenerService, now);
+    startTradeMonitorScheduler(tradeMonitorService, now);
   }
+
+  app.get("/api/trades", (_req, res) => {
+    const trades = tradesStore.listTrades();
+    res.json({ trades, stats: computeJournalStats(trades) });
+  });
+
+  app.post("/api/trades", ownerAuth.requireOwnerAuth, (req, res) => {
+    try {
+      const trade = tradesStore.createTrade(req.body, now());
+      res.status(201).json({ trade });
+    } catch (err) {
+      if (err instanceof TradeValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: "Failed to track trade" });
+    }
+  });
+
+  app.post("/api/trades/evaluate", ownerAuth.requireOwnerAuth, async (_req, res) => {
+    try {
+      const trades = await tradeMonitorService.evaluateOpenTrades(now());
+      res.json({ trades, stats: computeJournalStats(trades) });
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error ? err.message : "Failed to evaluate tracked trades",
+      });
+    }
+  });
+
+  app.post("/api/trades/:id/action", ownerAuth.requireOwnerAuth, (req, res) => {
+    const rawId = req.params["id"];
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id) {
+      res.status(400).json({ error: "Missing trade id" });
+      return;
+    }
+    const body = (typeof req.body === "object" && req.body !== null
+      ? req.body
+      : {}) as Record<string, unknown>;
+    try {
+      const trade = tradesStore.applyManualAction(
+        id,
+        body["action"],
+        body["closePrice"],
+        now()
+      );
+      res.json({ trade });
+    } catch (err) {
+      if (err instanceof TradeValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: "Failed to update tracked trade" });
+    }
+  });
+
+  app.delete("/api/trades/:id", ownerAuth.requireOwnerAuth, (req, res) => {
+    const rawId = req.params["id"];
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id) {
+      res.status(400).json({ error: "Missing trade id" });
+      return;
+    }
+    const deleted = tradesStore.deleteTrade(id);
+    if (!deleted) {
+      res.status(404).json({ error: "Tracked trade not found" });
+      return;
+    }
+    res.json({ deleted: true });
+  });
 
   app.get("/api/btc-bias", async (_req, res) => {
     try {

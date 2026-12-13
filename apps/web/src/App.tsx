@@ -9,6 +9,7 @@ import { StatusBar } from "./components/StatusBar.js";
 import { ReplayView } from "./components/ReplayView.js";
 import { BacktestView } from "./components/BacktestView.js";
 import { ScannerView } from "./components/ScannerView.js";
+import { TradesView } from "./components/TradesView.js";
 
 const SYMBOLS_REFRESH_MS = 60 * 60 * 1000;
 const TIME_SYNC_MS = 60 * 1000;
@@ -132,11 +133,24 @@ export function App() {
     );
   }
 
+  if (pathname === "/trades") {
+    return (
+      <TradesView
+        onBackToChart={() => {
+          navigate("/");
+        }}
+      />
+    );
+  }
+
   return (
     <div className="tv-shell">
       <TopBar
         onOpenScanner={() => {
           navigate("/scanner");
+        }}
+        onOpenTrades={() => {
+          navigate("/trades");
         }}
         onOpenReplay={() => {
           navigate("/dev/replay");

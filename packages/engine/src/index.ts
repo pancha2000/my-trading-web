@@ -188,3 +188,15 @@ export {
   type MeasureMetrics,
   type PositionMetrics,
 } from "./drawings.js";
+export {
+  computeJournalStats,
+  evaluateTrackedTradeLifecycle,
+  type EvaluateTrackedTradeContext,
+  type JournalStats,
+  type TrackedTrade,
+  type TrackedTradeAlert,
+  type TrackedTradeAlertCode,
+  type TrackedTradeMode,
+  type TrackedTradeSource,
+  type TrackedTradeStatus,
+} from "./tradeMonitor.js";
