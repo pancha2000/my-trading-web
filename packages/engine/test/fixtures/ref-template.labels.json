@@ -1,0 +1,77 @@
+{
+  "window": "btc-15m-uptrend",
+  "symbol": "BTCUSDT",
+  "timeframe": "15m",
+  "profile": "default",
+  "notes": "Example reference label template. Copy to ref-<name>.labels.json next to ref-<name>.json candles.",
+  "priceTolerancePct": 0.0015,
+  "timeToleranceBars": 0,
+  "labels": [
+    {
+      "time": "2026-06-01T00:15:00Z",
+      "type": "swing",
+      "scope": "major",
+      "price": 104250.0,
+      "direction": "low",
+      "note": "Major swing low (N=10): pivot candle timestamp"
+    },
+    {
+      "time": 1780281900,
+      "type": "swing",
+      "scope": "internal",
+      "price": 104980.0,
+      "direction": "high",
+      "note": "Internal swing high (N=3): pivot candle timestamp (UTC seconds)"
+    },
+    {
+      "time": "2026-06-01T02:30:00Z",
+      "type": "bos",
+      "scope": "major",
+      "price": 105400.0,
+      "direction": "bullish",
+      "note": "Break candle close time; price is the broken swing level"
+    },
+    {
+      "time": "2026-06-01T05:45:00Z",
+      "type": "choch",
+      "scope": "major",
+      "price": 104250.0,
+      "protectedPrice": 104250.0,
+      "direction": "bearish",
+      "note": "CHoCH break candle time; price is the broken protected low/high"
+    },
+    {
+      "time": "2026-06-01T01:45:00Z",
+      "type": "fvg",
+      "price": 104820.0,
+      "priceLow": 104750.0,
+      "priceHigh": 104890.0,
+      "direction": "bullish",
+      "note": "3rd (confirmation) candle time of the FVG; priceLow/priceHigh optional"
+    },
+    {
+      "time": "2026-06-01T01:15:00Z",
+      "type": "ob",
+      "scope": "major",
+      "price": 104520.0,
+      "priceLow": 104460.0,
+      "priceHigh": 104580.0,
+      "direction": "bullish",
+      "note": "The OB candle timestamp itself (obTime)"
+    },
+    {
+      "time": "2026-06-01T04:00:00Z",
+      "type": "eqh",
+      "price": 106120.0,
+      "direction": "high",
+      "note": "Equal Highs: second equal pivot time (or cluster formedAt)"
+    },
+    {
+      "time": "2026-06-01T04:30:00Z",
+      "type": "sweep",
+      "price": 106120.0,
+      "direction": "high",
+      "note": "Wick-through candle time; direction is 'high' (BSL swept) or 'low' (SSL swept)"
+    }
+  ]
+}
