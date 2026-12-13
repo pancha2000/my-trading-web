@@ -14,6 +14,7 @@ import { useChartStore } from "../store/useChartStore.js";
 import {
   STRATEGY_PROFILES,
   STRATEGY_PROFILE_NAMES,
+  isStrategyProfileName,
   watchPlanToInspectEntry,
   type MtfLiveEntry,
   type PreEntryWatchPlan,
@@ -398,7 +399,9 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
             <select
               value={profile}
               onChange={(e) => {
-                setProfile(e.target.value as StrategyProfileName);
+                if (isStrategyProfileName(e.target.value)) {
+                  setProfile(e.target.value);
+                }
               }}
               style={{
                 background: "#131722",

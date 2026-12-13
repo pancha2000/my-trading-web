@@ -4,7 +4,11 @@ import {
   type TradeHtfMode,
 } from "./types.js";
 
-export type StrategyProfileName = "default" | "quality93b";
+export type StrategyProfileName =
+  | "default"
+  | "quality93b"
+  | "confirm_trail"
+  | "trail_atr";
 
 export interface StrategyProfile {
   readonly name: StrategyProfileName;
@@ -16,6 +20,8 @@ export interface StrategyProfile {
 export const STRATEGY_PROFILE_NAMES: readonly StrategyProfileName[] = [
   "default",
   "quality93b",
+  "confirm_trail",
+  "trail_atr",
 ];
 
 export const DEFAULT_STRATEGY_CONFIG: EngineConfig = DEFAULT_ENGINE_CONFIG;
@@ -34,6 +40,23 @@ export const QUALITY93B_STRATEGY_CONFIG: EngineConfig = {
   setupMinRr: 2,
 };
 
+export const CONFIRM_TRAIL_STRATEGY_CONFIG: EngineConfig = {
+  ...QUALITY93B_STRATEGY_CONFIG,
+  setupConfirmEntryMode: "micro_bos",
+  setupExitMode: "structureBe",
+  setupTrailRunnerOnSwing: true,
+  setupExcludeInternalSwingTargets: true,
+};
+
+export const TRAIL_ATR_STRATEGY_CONFIG: EngineConfig = {
+  ...QUALITY93B_STRATEGY_CONFIG,
+  setupExitMode: "structureBe",
+  setupTrailRunnerOnSwing: true,
+  setupExcludeInternalSwingTargets: true,
+  setupMinAtrPct: 0.0025,
+  setupMaxBarRangeAtr: 2.5,
+};
+
 export const DEFAULT_STRATEGY_PROFILE: StrategyProfile = {
   name: "default",
   label: "Default",
@@ -50,15 +73,38 @@ export const QUALITY93B_STRATEGY_PROFILE: StrategyProfile = {
   config: QUALITY93B_STRATEGY_CONFIG,
 };
 
+export const CONFIRM_TRAIL_STRATEGY_PROFILE: StrategyProfile = {
+  name: "confirm_trail",
+  label: "Confirm + Trail",
+  description:
+    "Quality 9.3b + Micro-BOS confirmation & structure swing-trail runner (H1b+H5a)",
+  config: CONFIRM_TRAIL_STRATEGY_CONFIG,
+};
+
+export const TRAIL_ATR_STRATEGY_PROFILE: StrategyProfile = {
+  name: "trail_atr",
+  label: "Trail + ATR Gate",
+  description:
+    "Quality 9.3b + structure swing-trail runner & ATR volatility regime gate (H5a+H4a)",
+  config: TRAIL_ATR_STRATEGY_CONFIG,
+};
+
 export const STRATEGY_PROFILES: Record<StrategyProfileName, StrategyProfile> = {
   default: DEFAULT_STRATEGY_PROFILE,
   quality93b: QUALITY93B_STRATEGY_PROFILE,
+  confirm_trail: CONFIRM_TRAIL_STRATEGY_PROFILE,
+  trail_atr: TRAIL_ATR_STRATEGY_PROFILE,
 };
 
 export function isStrategyProfileName(
   val: unknown
 ): val is StrategyProfileName {
-  return val === "default" || val === "quality93b";
+  return (
+    val === "default" ||
+    val === "quality93b" ||
+    val === "confirm_trail" ||
+    val === "trail_atr"
+  );
 }
 
 export function getStrategyProfile(name?: unknown): StrategyProfile {

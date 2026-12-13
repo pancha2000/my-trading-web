@@ -13,6 +13,7 @@ import {
   formatProfitFactor,
   getCurrentMarketTrend,
   isInShockCooldown,
+  isStrategyProfileName,
   resolveHtfTimeframes,
   selectFvgs,
   selectOrderBlocks,
@@ -2834,7 +2835,7 @@ export function AnalysisPanel() {
                   value={strategyProfile}
                   onChange={(e) => {
                     const val = e.target.value;
-                    if (val === "default" || val === "quality93b") {
+                    if (isStrategyProfileName(val)) {
                       applyStrategyProfile(val);
                     }
                   }}

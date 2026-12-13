@@ -167,6 +167,11 @@ describe("useChartStore persistence and presets", () => {
         useHybridConfluence: false,
         twoZoneSplit: true,
         fvgMaxMitigationPct: 0.65,
+        confirmEntryMode: "micro_bos",
+        minAtrPct: 0.0025,
+        maxBarRangeAtr: 2.5,
+        trailRunnerOnSwing: true,
+        excludeInternalSwingTargets: true,
         showHistory: true,
         maxItems: 8,
         entryColor: "#555555",
@@ -544,5 +549,23 @@ describe("useChartStore persistence and presets", () => {
     expect(
       inferStrategyProfileFromLayers(useChartStore.getState().layers)
     ).toBe("default");
+
+    useChartStore.getState().applyStrategyProfile("confirm_trail");
+    const ctState = useChartStore.getState();
+    expect(ctState.strategyProfile).toBe("confirm_trail");
+    expect(ctState.layers.tradeSetup.confirmEntryMode).toBe("micro_bos");
+    expect(ctState.layers.tradeSetup.exitMode).toBe("structureBe");
+    expect(ctState.layers.tradeSetup.trailRunnerOnSwing).toBe(true);
+    expect(ctState.layers.tradeSetup.excludeInternalSwingTargets).toBe(true);
+    expect(inferStrategyProfileFromLayers(ctState.layers)).toBe("confirm_trail");
+
+    useChartStore.getState().applyStrategyProfile("trail_atr");
+    const taState = useChartStore.getState();
+    expect(taState.strategyProfile).toBe("trail_atr");
+    expect(taState.layers.tradeSetup.minAtrPct).toBe(0.0025);
+    expect(taState.layers.tradeSetup.maxBarRangeAtr).toBe(2.5);
+    expect(taState.layers.tradeSetup.trailRunnerOnSwing).toBe(true);
+    expect(taState.layers.tradeSetup.excludeInternalSwingTargets).toBe(true);
+    expect(inferStrategyProfileFromLayers(taState.layers)).toBe("trail_atr");
   });
 });

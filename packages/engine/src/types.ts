@@ -238,6 +238,20 @@ export interface EngineConfig {
   readonly setupFvgMaxMitigationPct: number;
   readonly setupTpTradeThroughAtr: number;
   readonly setupTpTradeThroughTick: number;
+  readonly setupConfirmEntryMode: TradeConfirmEntryMode;
+  readonly setupMinNetRr: number;
+  readonly setupTriggerScope: TradeTriggerScope;
+  readonly setupMinAtrPct: number;
+  readonly setupMaxAtrPct: number;
+  readonly setupMaxBarRangeAtr: number;
+  readonly setupTrailRunnerOnSwing: boolean;
+  readonly setupExcludeInternalSwingTargets: boolean;
+  readonly setupHtfEmaPeriod: number;
+  readonly setupPoiMaxAgeBars: number;
+  readonly setupFvgPoiMinAtr: number;
+  readonly setupMaxConsecutiveLosses: number;
+  readonly setupLossCooldownBars: number;
+  readonly setupDailyLossLimitR: number;
   readonly vpLookbackCandles: number;
   readonly vpBins: number;
   readonly shockAtrMultiple: number;
@@ -280,6 +294,20 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   setupFvgMaxMitigationPct: 0.7,
   setupTpTradeThroughAtr: 0,
   setupTpTradeThroughTick: 0,
+  setupConfirmEntryMode: "none",
+  setupMinNetRr: 0,
+  setupTriggerScope: "all",
+  setupMinAtrPct: 0,
+  setupMaxAtrPct: 0,
+  setupMaxBarRangeAtr: 0,
+  setupTrailRunnerOnSwing: false,
+  setupExcludeInternalSwingTargets: false,
+  setupHtfEmaPeriod: 0,
+  setupPoiMaxAgeBars: 0,
+  setupFvgPoiMinAtr: 0,
+  setupMaxConsecutiveLosses: 0,
+  setupLossCooldownBars: 0,
+  setupDailyLossLimitR: 0,
   vpLookbackCandles: 200,
   vpBins: 48,
   shockAtrMultiple: 3.5,
@@ -424,6 +452,8 @@ export type TradeExitMode = "singleTp" | "partialBe" | "structureBe";
 export type TradeRiskTier = "full" | "half";
 export type TradeDirection = "long" | "short";
 export type TradeEntryMode = "midpoint" | "nearEdge";
+export type TradeConfirmEntryMode = "none" | "engulfing" | "micro_bos";
+export type TradeTriggerScope = "all" | "external";
 export type TradePoiKind = "ob" | "fvg" | "breaker";
 export type TradeSetupStatus =
   | "pending"

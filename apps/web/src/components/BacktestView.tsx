@@ -7,10 +7,12 @@ import {
   computeTradeNetR,
   formatProfitFactor,
   getStrategyProfile,
+  isStrategyProfileName,
   type BacktestMetrics,
   type EquityPoint,
   type StrategyProfileName,
   type Timeframe,
+  type TradeConfirmEntryMode,
   type TradeEntryMode,
   type TradeExitMode,
   type TradeHtfMode,
@@ -166,37 +168,64 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
 
   const [symbol, setSymbol] = useState(storeSymbol || "BTCUSDT");
   const [interval, setInterval] = useState<Timeframe>(storeTimeframe);
-  const [profile, setProfile] = useState<StrategyProfileName>("default");
+  const [profile, setProfile] = useState<StrategyProfileName>("quality93b");
+  const initialCfg = getStrategyProfile("quality93b").config;
   const [candleLimit, setCandleLimit] = useState(10_000);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
 
-  const [minRrValues, setMinRrValues] = useState<number[]>([1, 1.5, 2, 2.5]);
+  const [minRrValues, setMinRrValues] = useState<number[]>([2]);
   const [entryModes, setEntryModes] = useState<TradeEntryMode[]>([
-    "midpoint",
-    "nearEdge",
+    initialCfg.setupEntryMode,
   ]);
-  const [slAtrBuffers, setSlAtrBuffers] = useState<number[]>([0.1, 0.2, 0.3]);
+  const [slAtrBuffers, setSlAtrBuffers] = useState<number[]>([
+    initialCfg.setupSlAtrBuffer,
+  ]);
   const [htfModes, setHtfModes] = useState<TradeHtfMode[]>([
-    "score",
-    "required",
+    initialCfg.setupHtfMode,
   ]);
   const [requireKillZoneOptions, setRequireKillZoneOptions] = useState<
     boolean[]
-  >([false, true]);
-  const [dcaOptions, setDcaOptions] = useState<boolean[]>([false, true]);
+  >([initialCfg.setupRequireKillZone]);
+  const [dcaOptions, setDcaOptions] = useState<boolean[]>([
+    initialCfg.setupDcaEnabled,
+  ]);
   const [runWalkForward, setRunWalkForward] = useState(true);
-  const [strictMode, setStrictMode] = useState(true);
-  const [exitMode, setExitMode] = useState<TradeExitMode>("singleTp");
-  const [triggerLookbackBars, setTriggerLookbackBars] = useState(15);
-  const [maxRiskAtr, setMaxRiskAtr] = useState(3.0);
-  const [minRiskPct, setMinRiskPct] = useState(0.004);
-  const [minScore, setMinScore] = useState(0);
-  const [requireRejectionBody, setRequireRejectionBody] = useState(false);
-  const [shockGuard, setShockGuard] = useState(true);
-  const [useHybridConfluence, setUseHybridConfluence] = useState(true);
-  const [twoZoneSplit, setTwoZoneSplit] = useState(false);
-  const [tpTradeThroughAtr, setTpTradeThroughAtr] = useState(0);
+  const [strictMode, setStrictMode] = useState(initialCfg.setupStrictMode);
+  const [exitMode, setExitMode] = useState<TradeExitMode>(
+    initialCfg.setupExitMode
+  );
+  const [triggerLookbackBars, setTriggerLookbackBars] = useState(
+    initialCfg.triggerLookbackBars
+  );
+  const [maxRiskAtr, setMaxRiskAtr] = useState(initialCfg.setupMaxRiskAtr);
+  const [minRiskPct, setMinRiskPct] = useState(initialCfg.setupMinRiskPct);
+  const [minScore, setMinScore] = useState(initialCfg.setupMinScore);
+  const [requireRejectionBody, setRequireRejectionBody] = useState(
+    initialCfg.setupRequireRejectionBody
+  );
+  const [shockGuard, setShockGuard] = useState(initialCfg.setupShockGuard);
+  const [useHybridConfluence, setUseHybridConfluence] = useState(
+    initialCfg.setupUseHybridConfluence
+  );
+  const [twoZoneSplit, setTwoZoneSplit] = useState(
+    initialCfg.setupTwoZoneSplit
+  );
+  const [confirmEntryMode, setConfirmEntryMode] = useState<TradeConfirmEntryMode>(
+    initialCfg.setupConfirmEntryMode
+  );
+  const [minAtrPct, setMinAtrPct] = useState(initialCfg.setupMinAtrPct);
+  const [maxBarRangeAtr, setMaxBarRangeAtr] = useState(
+    initialCfg.setupMaxBarRangeAtr
+  );
+  const [trailRunnerOnSwing, setTrailRunnerOnSwing] = useState(
+    initialCfg.setupTrailRunnerOnSwing
+  );
+  const [excludeInternalSwingTargets, setExcludeInternalSwingTargets] =
+    useState(initialCfg.setupExcludeInternalSwingTargets);
+  const [tpTradeThroughAtr, setTpTradeThroughAtr] = useState(
+    initialCfg.setupTpTradeThroughAtr
+  );
   const [includeFunding, setIncludeFunding] = useState(false);
   const [stressTest15x, setStressTest15x] = useState(false);
   const [matrixTfFilter, setMatrixTfFilter] = useState<
@@ -216,6 +245,14 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
     setShockGuard(cfg.setupShockGuard);
     setUseHybridConfluence(cfg.setupUseHybridConfluence);
     setTwoZoneSplit(cfg.setupTwoZoneSplit);
+    setConfirmEntryMode(cfg.setupConfirmEntryMode);
+    setMinAtrPct(cfg.setupMinAtrPct);
+    setMaxBarRangeAtr(cfg.setupMaxBarRangeAtr);
+    setTrailRunnerOnSwing(cfg.setupTrailRunnerOnSwing);
+    setExcludeInternalSwingTargets(cfg.setupExcludeInternalSwingTargets);
+    setSlAtrBuffers([cfg.setupSlAtrBuffer]);
+    setMinRrValues([cfg.setupMinRr]);
+    setEntryModes([cfg.setupEntryMode]);
     setHtfModes([cfg.setupHtfMode]);
   };
 
@@ -263,6 +300,11 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
           shockGuard,
           useHybridConfluence,
           twoZoneSplit,
+          confirmEntryMode,
+          minAtrPct,
+          maxBarRangeAtr,
+          trailRunnerOnSwing,
+          excludeInternalSwingTargets,
         },
         minRrValues,
         entryModes,
@@ -405,7 +447,9 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
               <select
                 value={profile}
                 onChange={(e) => {
-                  handleSelectProfile(e.target.value as StrategyProfileName);
+                  if (isStrategyProfileName(e.target.value)) {
+                    handleSelectProfile(e.target.value);
+                  }
                 }}
                 style={{
                   background: "#131722",

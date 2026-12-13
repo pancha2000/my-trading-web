@@ -720,7 +720,7 @@ export function createApp(options: ServerOptions = {}) {
         body["profile"]
       )
         ? body["profile"]
-        : "default";
+        : "quality93b";
 
       try {
         const result = await cpuPool.runBacktestExclusive(async (deadlineMs) => {
@@ -808,6 +808,54 @@ export function createApp(options: ServerOptions = {}) {
                   : {}),
                 ...(typeof rawBase["twoZoneSplit"] === "boolean"
                   ? { twoZoneSplit: rawBase["twoZoneSplit"] }
+                  : {}),
+                ...(rawBase["confirmEntryMode"] === "none" ||
+                rawBase["confirmEntryMode"] === "engulfing" ||
+                rawBase["confirmEntryMode"] === "micro_bos"
+                  ? { confirmEntryMode: rawBase["confirmEntryMode"] }
+                  : {}),
+                ...(typeof rawBase["minNetRr"] === "number"
+                  ? { minNetRr: rawBase["minNetRr"] }
+                  : {}),
+                ...(rawBase["triggerScope"] === "all" ||
+                rawBase["triggerScope"] === "external"
+                  ? { triggerScope: rawBase["triggerScope"] }
+                  : {}),
+                ...(typeof rawBase["minAtrPct"] === "number"
+                  ? { minAtrPct: rawBase["minAtrPct"] }
+                  : {}),
+                ...(typeof rawBase["maxAtrPct"] === "number"
+                  ? { maxAtrPct: rawBase["maxAtrPct"] }
+                  : {}),
+                ...(typeof rawBase["maxBarRangeAtr"] === "number"
+                  ? { maxBarRangeAtr: rawBase["maxBarRangeAtr"] }
+                  : {}),
+                ...(typeof rawBase["trailRunnerOnSwing"] === "boolean"
+                  ? { trailRunnerOnSwing: rawBase["trailRunnerOnSwing"] }
+                  : {}),
+                ...(typeof rawBase["excludeInternalSwingTargets"] === "boolean"
+                  ? {
+                      excludeInternalSwingTargets:
+                        rawBase["excludeInternalSwingTargets"],
+                    }
+                  : {}),
+                ...(typeof rawBase["htfEmaPeriod"] === "number"
+                  ? { htfEmaPeriod: rawBase["htfEmaPeriod"] }
+                  : {}),
+                ...(typeof rawBase["poiMaxAgeBars"] === "number"
+                  ? { poiMaxAgeBars: rawBase["poiMaxAgeBars"] }
+                  : {}),
+                ...(typeof rawBase["fvgPoiMinAtr"] === "number"
+                  ? { fvgPoiMinAtr: rawBase["fvgPoiMinAtr"] }
+                  : {}),
+                ...(typeof rawBase["maxConsecutiveLosses"] === "number"
+                  ? { maxConsecutiveLosses: rawBase["maxConsecutiveLosses"] }
+                  : {}),
+                ...(typeof rawBase["lossCooldownBars"] === "number"
+                  ? { lossCooldownBars: rawBase["lossCooldownBars"] }
+                  : {}),
+                ...(typeof rawBase["dailyLossLimitR"] === "number"
+                  ? { dailyLossLimitR: rawBase["dailyLossLimitR"] }
                   : {}),
                 ...(typeof rawBase["feeRatePerSide"] === "number"
                   ? { feeRatePerSide: rawBase["feeRatePerSide"] }

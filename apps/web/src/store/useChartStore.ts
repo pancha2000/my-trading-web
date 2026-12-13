@@ -2,7 +2,9 @@ import { create } from "zustand";
 import {
   DEFAULT_ENGINE_CONFIG,
   STRATEGY_PROFILES,
+  STRATEGY_PROFILE_NAMES,
   getStrategyProfile,
+  isStrategyProfileName,
   isTimeframe,
   migrateLegacyTradeHtfMode,
   type AnalysisResult,
@@ -19,6 +21,7 @@ import {
   type StructureBreakScopeSetting,
   type SwingScope,
   type Timeframe,
+  type TradeConfirmEntryMode,
   type TradeEntryMode,
   type TradeExitMode,
   type TradeHtfMode,
@@ -208,6 +211,11 @@ export interface LayerSettings {
     useHybridConfluence: boolean;
     twoZoneSplit: boolean;
     fvgMaxMitigationPct: number;
+    confirmEntryMode: TradeConfirmEntryMode;
+    minAtrPct: number;
+    maxBarRangeAtr: number;
+    trailRunnerOnSwing: boolean;
+    excludeInternalSwingTargets: boolean;
     showHistory: boolean;
     maxItems: number;
     entryColor: string;
@@ -377,6 +385,12 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     useHybridConfluence: DEFAULT_ENGINE_CONFIG.setupUseHybridConfluence,
     twoZoneSplit: DEFAULT_ENGINE_CONFIG.setupTwoZoneSplit,
     fvgMaxMitigationPct: DEFAULT_ENGINE_CONFIG.setupFvgMaxMitigationPct,
+    confirmEntryMode: DEFAULT_ENGINE_CONFIG.setupConfirmEntryMode,
+    minAtrPct: DEFAULT_ENGINE_CONFIG.setupMinAtrPct,
+    maxBarRangeAtr: DEFAULT_ENGINE_CONFIG.setupMaxBarRangeAtr,
+    trailRunnerOnSwing: DEFAULT_ENGINE_CONFIG.setupTrailRunnerOnSwing,
+    excludeInternalSwingTargets:
+      DEFAULT_ENGINE_CONFIG.setupExcludeInternalSwingTargets,
     showHistory: false,
     maxItems: 5,
     entryColor: "#2962ff",
@@ -1006,6 +1020,32 @@ function mergeLayerSettings(
         1.0,
         DEFAULT_LAYER_SETTINGS.tradeSetup.fvgMaxMitigationPct
       ),
+      confirmEntryMode:
+        setup?.confirmEntryMode === "none" ||
+        setup?.confirmEntryMode === "engulfing" ||
+        setup?.confirmEntryMode === "micro_bos"
+          ? setup.confirmEntryMode
+          : DEFAULT_LAYER_SETTINGS.tradeSetup.confirmEntryMode,
+      minAtrPct: clampFloat(
+        setup?.minAtrPct,
+        0.0,
+        0.2,
+        DEFAULT_LAYER_SETTINGS.tradeSetup.minAtrPct
+      ),
+      maxBarRangeAtr: clampFloat(
+        setup?.maxBarRangeAtr,
+        0.0,
+        20.0,
+        DEFAULT_LAYER_SETTINGS.tradeSetup.maxBarRangeAtr
+      ),
+      trailRunnerOnSwing:
+        typeof setup?.trailRunnerOnSwing === "boolean"
+          ? setup.trailRunnerOnSwing
+          : DEFAULT_LAYER_SETTINGS.tradeSetup.trailRunnerOnSwing,
+      excludeInternalSwingTargets:
+        typeof setup?.excludeInternalSwingTargets === "boolean"
+          ? setup.excludeInternalSwingTargets
+          : DEFAULT_LAYER_SETTINGS.tradeSetup.excludeInternalSwingTargets,
       showHistory: pickEnabled(
         setup?.showHistory,
         DEFAULT_LAYER_SETTINGS.tradeSetup.showHistory
@@ -1104,7 +1144,7 @@ export function inferStrategyProfileFromLayers(
   layers: LayerSettings
 ): StrategyProfileName | "custom" {
   const ts = layers.tradeSetup;
-  for (const name of ["default", "quality93b"] as const) {
+  for (const name of STRATEGY_PROFILE_NAMES) {
     const cfg = STRATEGY_PROFILES[name].config;
     if (
       ts.strictMode === cfg.setupStrictMode &&
@@ -1122,7 +1162,12 @@ export function inferStrategyProfileFromLayers(
       ts.shockGuard === cfg.setupShockGuard &&
       ts.useHybridConfluence === cfg.setupUseHybridConfluence &&
       ts.twoZoneSplit === cfg.setupTwoZoneSplit &&
-      ts.fvgMaxMitigationPct === cfg.setupFvgMaxMitigationPct
+      ts.fvgMaxMitigationPct === cfg.setupFvgMaxMitigationPct &&
+      ts.confirmEntryMode === cfg.setupConfirmEntryMode &&
+      ts.minAtrPct === cfg.setupMinAtrPct &&
+      ts.maxBarRangeAtr === cfg.setupMaxBarRangeAtr &&
+      ts.trailRunnerOnSwing === cfg.setupTrailRunnerOnSwing &&
+      ts.excludeInternalSwingTargets === cfg.setupExcludeInternalSwingTargets
     ) {
       return name;
     }
@@ -1162,8 +1207,7 @@ export function migratePersistedSettings(
     resetTradeSetupEnabled
   );
   const strategyProfile =
-    parsed.strategyProfile === "default" ||
-    parsed.strategyProfile === "quality93b" ||
+    isStrategyProfileName(parsed.strategyProfile) ||
     parsed.strategyProfile === "custom"
       ? parsed.strategyProfile
       : inferStrategyProfileFromLayers(layers);
@@ -1387,6 +1431,22 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     setupFvgMaxMitigationPct: layers.tradeSetup.fvgMaxMitigationPct,
     setupTpTradeThroughAtr: DEFAULT_ENGINE_CONFIG.setupTpTradeThroughAtr,
     setupTpTradeThroughTick: DEFAULT_ENGINE_CONFIG.setupTpTradeThroughTick,
+    setupConfirmEntryMode: layers.tradeSetup.confirmEntryMode,
+    setupMinNetRr: DEFAULT_ENGINE_CONFIG.setupMinNetRr,
+    setupTriggerScope: DEFAULT_ENGINE_CONFIG.setupTriggerScope,
+    setupMinAtrPct: layers.tradeSetup.minAtrPct,
+    setupMaxAtrPct: DEFAULT_ENGINE_CONFIG.setupMaxAtrPct,
+    setupMaxBarRangeAtr: layers.tradeSetup.maxBarRangeAtr,
+    setupTrailRunnerOnSwing: layers.tradeSetup.trailRunnerOnSwing,
+    setupExcludeInternalSwingTargets:
+      layers.tradeSetup.excludeInternalSwingTargets,
+    setupHtfEmaPeriod: DEFAULT_ENGINE_CONFIG.setupHtfEmaPeriod,
+    setupPoiMaxAgeBars: DEFAULT_ENGINE_CONFIG.setupPoiMaxAgeBars,
+    setupFvgPoiMinAtr: DEFAULT_ENGINE_CONFIG.setupFvgPoiMinAtr,
+    setupMaxConsecutiveLosses:
+      DEFAULT_ENGINE_CONFIG.setupMaxConsecutiveLosses,
+    setupLossCooldownBars: DEFAULT_ENGINE_CONFIG.setupLossCooldownBars,
+    setupDailyLossLimitR: DEFAULT_ENGINE_CONFIG.setupDailyLossLimitR,
     vpLookbackCandles: layers.volumeProfile.lookbackCandles,
     vpBins: layers.volumeProfile.bins,
     shockAtrMultiple: DEFAULT_ENGINE_CONFIG.shockAtrMultiple,
@@ -1659,6 +1719,11 @@ export const useChartStore = create<ChartState>((set, get) => ({
         useHybridConfluence: cfg.setupUseHybridConfluence,
         twoZoneSplit: cfg.setupTwoZoneSplit,
         fvgMaxMitigationPct: cfg.setupFvgMaxMitigationPct,
+        confirmEntryMode: cfg.setupConfirmEntryMode,
+        minAtrPct: cfg.setupMinAtrPct,
+        maxBarRangeAtr: cfg.setupMaxBarRangeAtr,
+        trailRunnerOnSwing: cfg.setupTrailRunnerOnSwing,
+        excludeInternalSwingTargets: cfg.setupExcludeInternalSwingTargets,
       },
     };
     set({ layers: nextLayers, strategyProfile: profile });

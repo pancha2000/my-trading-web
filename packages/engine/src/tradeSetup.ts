@@ -21,6 +21,7 @@ import {
   type StructureBreak,
   type StructureLabel,
   type SwingPoint,
+  type TradeConfirmEntryMode,
   type TradeDcaAdd,
   type TradeDirection,
   type TradeEntryMode,
@@ -32,6 +33,7 @@ import {
   type TradeSetupFunnel,
   type TradeSetupStats,
   type TradeSetupStatus,
+  type TradeTriggerScope,
   type TrendDirection,
 } from "./types.js";
 import { computeVolumeProfileWindow } from "./volumeProfile.js";
@@ -39,6 +41,7 @@ import { computeVolumeProfileWindow } from "./volumeProfile.js";
 export interface TradeSetupHtfInput {
   readonly htf: Timeframe;
   readonly rawAnalysis: AnalysisResult | null;
+  readonly candles?: readonly Candle[];
 }
 
 export interface TradeSetupHtfContext {
@@ -68,6 +71,21 @@ export interface TradeSetupConfig {
   readonly setupFvgMaxMitigationPct?: number;
   readonly setupTpTradeThroughAtr?: number;
   readonly setupTpTradeThroughTick?: number;
+  readonly setupConfirmEntryMode?: TradeConfirmEntryMode;
+  readonly setupMinNetRr?: number;
+  readonly setupCostRatePerSide?: number;
+  readonly setupTriggerScope?: TradeTriggerScope;
+  readonly setupMinAtrPct?: number;
+  readonly setupMaxAtrPct?: number;
+  readonly setupMaxBarRangeAtr?: number;
+  readonly setupTrailRunnerOnSwing?: boolean;
+  readonly setupExcludeInternalSwingTargets?: boolean;
+  readonly setupHtfEmaPeriod?: number;
+  readonly setupPoiMaxAgeBars?: number;
+  readonly setupFvgPoiMinAtr?: number;
+  readonly setupMaxConsecutiveLosses?: number;
+  readonly setupLossCooldownBars?: number;
+  readonly setupDailyLossLimitR?: number;
   readonly vpLookbackCandles?: number;
   readonly vpBins?: number;
   readonly htfContext?: TradeSetupHtfContext;
@@ -82,6 +100,7 @@ const LEGACY_TRIGGER_LOOKBACK_BARS = 50;
 const EXPIRY_BARS = 100;
 const MAX_DCA_ADDS = 2;
 const MAX_DCA_WORST_CASE_R = 1.5;
+const DEFAULT_COST_RATE_PER_SIDE = 0.0005;
 const SCORE_HTF = 20;
 const SCORE_SWEEP = 20;
 const SCORE_VALID_POI = 20;
@@ -104,6 +123,8 @@ interface PoiCandidate {
   readonly legOriginLow: number;
   readonly legOriginHigh: number;
   readonly formedAt: number;
+  readonly formBarIdx: number;
+  readonly initialAtrRatio: number;
   readonly goneAt?: number;
   readonly hasValidBonus: boolean;
   readonly hasDisplacementOrigin: boolean;
@@ -184,6 +205,7 @@ interface MutableSetup {
   zone2Entry?: number;
   atrValue?: number;
   runnerBeArmed: boolean;
+  trailingStopLoss?: number;
   readonly formedAt: number;
   readonly formIndex: number;
   status: TradeSetupStatus;
@@ -340,6 +362,66 @@ function findCausalHtfTrend(
   return "ranging";
 }
 
+interface HtfEmaPoint {
+  readonly visibleAt: number;
+  readonly close: number;
+  readonly ema: number;
+  readonly prevEma: number;
+}
+
+function buildHtfEmaTimeline(
+  htf: Timeframe,
+  candles: readonly Candle[],
+  period: number
+): HtfEmaPoint[] {
+  if (period <= 0 || candles.length === 0) return [];
+  const duration = TIMEFRAME_SECONDS[htf];
+  const k = 2 / (period + 1);
+  const first = candles[0];
+  if (!first) return [];
+  let ema = first.close;
+  const out: HtfEmaPoint[] = [];
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    if (!c) continue;
+    const prevEma = ema;
+    ema = i === 0 ? c.close : c.close * k + ema * (1 - k);
+    out.push({
+      visibleAt: c.time + duration,
+      close: c.close,
+      ema,
+      prevEma,
+    });
+  }
+  return out;
+}
+
+function findCausalHtfEmaDirection(
+  timeline: readonly HtfEmaPoint[],
+  asOfLtfTime: number
+): TrendDirection {
+  if (timeline.length < 2) return "ranging";
+  let lo = 0;
+  let hi = timeline.length - 1;
+  let matchIdx = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const pt = timeline[mid];
+    if (pt && pt.visibleAt <= asOfLtfTime) {
+      matchIdx = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (matchIdx < 1) return "ranging";
+  const pt = timeline[matchIdx];
+  if (!pt) return "ranging";
+  if (pt.close > pt.ema && pt.ema > pt.prevEma) return "bullish";
+  if (pt.close < pt.ema && pt.ema < pt.prevEma) return "bearish";
+  return "ranging";
+}
+
 function hasDisplacementNearTime(
   displacements: readonly DisplacementCandle[],
   direction: "bullish" | "bearish",
@@ -466,6 +548,76 @@ function isRejectionCandle(
   return true;
 }
 
+function matchesConfirmEntry(
+  candles: readonly Candle[],
+  idx: number,
+  direction: TradeDirection,
+  poi: PoiCandidate,
+  internalBreaksByIdx: ReadonlyMap<number, readonly StructureBreak[]>,
+  mode: TradeConfirmEntryMode
+): boolean {
+  if (mode === "none") return true;
+  const curr = candles[idx];
+  if (!curr) return false;
+
+  if (mode === "engulfing") {
+    if (idx < 1) return false;
+    const prev = candles[idx - 1];
+    if (!prev) return false;
+    if (direction === "long") {
+      return (
+        curr.close > curr.open &&
+        prev.close < prev.open &&
+        curr.close > prev.open &&
+        curr.open <= prev.close
+      );
+    }
+    return (
+      curr.close < curr.open &&
+      prev.close > prev.open &&
+      curr.close < prev.open &&
+      curr.open >= prev.close
+    );
+  }
+
+  // "micro_bos": directional close accompanied by recent internal break (<= 2 bars) or 2-bar high/low close-out
+  const wantedDir: "bullish" | "bearish" =
+    direction === "long" ? "bullish" : "bearish";
+  if (direction === "long" ? curr.close <= curr.open : curr.close >= curr.open) {
+    return false;
+  }
+  for (let look = Math.max(0, idx - 2); look <= idx; look++) {
+    const breaksHere = internalBreaksByIdx.get(look);
+    if (
+      breaksHere?.some(
+        (b) => b.direction === wantedDir && b.formedAt > poi.formedAt
+      )
+    ) {
+      return true;
+    }
+  }
+  if (idx >= 2) {
+    const p1 = candles[idx - 1];
+    const p2 = candles[idx - 2];
+    if (p1 && p2) {
+      if (direction === "long") {
+        return curr.close > Math.max(p1.high, p2.high);
+      }
+      return curr.close < Math.min(p1.low, p2.low);
+    }
+  }
+  return false;
+}
+
+function computeEstimatedWinCostR(
+  entry: number,
+  risk: number,
+  costRatePerSide: number
+): number {
+  if (risk <= 0 || !Number.isFinite(risk)) return Number.POSITIVE_INFINITY;
+  return (2 * costRatePerSide * entry) / risk;
+}
+
 function computeWorstCaseLossR(
   setup: MutableSetup,
   candidateAddPrice: number
@@ -499,7 +651,9 @@ function evaluateStopAndTargets(
   candle: Candle,
   internalBosList: readonly StructureBreak[] = [],
   tpTradeThroughAtr = 0,
-  tpTradeThroughTick = 0
+  tpTradeThroughTick = 0,
+  internalSwingsAtBar: readonly SwingPoint[] = [],
+  trailRunnerOnSwing = false
 ): boolean {
   const dir = setup.direction;
   const wantedDir: "bullish" | "bearish" =
@@ -598,7 +752,13 @@ function evaluateStopAndTargets(
 
   if (setup.status === "tp1") {
     const useBeStop = setup.exitMode !== "structureBe" || setup.runnerBeArmed;
-    const runnerSl = useBeStop ? setup.effectiveEntry : setup.stopLoss;
+    const baseRunnerSl = useBeStop ? setup.effectiveEntry : setup.stopLoss;
+    const runnerSl =
+      trailRunnerOnSwing && setup.trailingStopLoss !== undefined
+        ? dir === "long"
+          ? Math.max(baseRunnerSl, setup.trailingStopLoss)
+          : Math.min(baseRunnerSl, setup.trailingStopLoss)
+        : baseRunnerSl;
     const hitRunnerSl =
       dir === "long" ? candle.low <= runnerSl : candle.high >= runnerSl;
     if (hitRunnerSl) {
@@ -626,6 +786,24 @@ function evaluateStopAndTargets(
         dir === "long" ? candle.close > setup.tp1 : candle.close < setup.tp1;
       if (closeBeyondTp1 || hasAlignedBosAfterFill) {
         setup.runnerBeArmed = true;
+      }
+    }
+    if (trailRunnerOnSwing) {
+      for (const sw of internalSwingsAtBar) {
+        if (setup.filledAt !== undefined && sw.pivotTime <= setup.filledAt) {
+          continue;
+        }
+        if (dir === "long" && sw.type === "low") {
+          const curFloor = setup.trailingStopLoss ?? setup.effectiveEntry;
+          if (sw.price > curFloor && sw.price < candle.close) {
+            setup.trailingStopLoss = sw.price;
+          }
+        } else if (dir === "short" && sw.type === "high") {
+          const curCeil = setup.trailingStopLoss ?? setup.effectiveEntry;
+          if (sw.price < curCeil && sw.price > candle.close) {
+            setup.trailingStopLoss = sw.price;
+          }
+        }
       }
     }
   }
@@ -746,6 +924,65 @@ export function detectTradeSetupsWithDiagnostics(
     config.setupTpTradeThroughTick ??
       DEFAULT_ENGINE_CONFIG.setupTpTradeThroughTick
   );
+  const confirmEntryMode: TradeConfirmEntryMode =
+    config.setupConfirmEntryMode ?? DEFAULT_ENGINE_CONFIG.setupConfirmEntryMode;
+  const minNetRr = Math.max(
+    0,
+    config.setupMinNetRr ?? DEFAULT_ENGINE_CONFIG.setupMinNetRr
+  );
+  const costRatePerSide = Math.max(
+    0,
+    config.setupCostRatePerSide ?? DEFAULT_COST_RATE_PER_SIDE
+  );
+  const triggerScope: TradeTriggerScope =
+    config.setupTriggerScope ?? DEFAULT_ENGINE_CONFIG.setupTriggerScope;
+  const minAtrPct = Math.max(
+    0,
+    config.setupMinAtrPct ?? DEFAULT_ENGINE_CONFIG.setupMinAtrPct
+  );
+  const maxAtrPct = Math.max(
+    0,
+    config.setupMaxAtrPct ?? DEFAULT_ENGINE_CONFIG.setupMaxAtrPct
+  );
+  const maxBarRangeAtr = Math.max(
+    0,
+    config.setupMaxBarRangeAtr ?? DEFAULT_ENGINE_CONFIG.setupMaxBarRangeAtr
+  );
+  const trailRunnerOnSwing =
+    config.setupTrailRunnerOnSwing ??
+    DEFAULT_ENGINE_CONFIG.setupTrailRunnerOnSwing;
+  const excludeInternalSwingTargets =
+    config.setupExcludeInternalSwingTargets ??
+    DEFAULT_ENGINE_CONFIG.setupExcludeInternalSwingTargets;
+  const htfEmaPeriod = Math.max(
+    0,
+    Math.floor(config.setupHtfEmaPeriod ?? DEFAULT_ENGINE_CONFIG.setupHtfEmaPeriod)
+  );
+  const poiMaxAgeBars = Math.max(
+    0,
+    Math.floor(config.setupPoiMaxAgeBars ?? DEFAULT_ENGINE_CONFIG.setupPoiMaxAgeBars)
+  );
+  const fvgPoiMinAtr = Math.max(
+    0,
+    config.setupFvgPoiMinAtr ?? DEFAULT_ENGINE_CONFIG.setupFvgPoiMinAtr
+  );
+  const maxConsecutiveLosses = Math.max(
+    0,
+    Math.floor(
+      config.setupMaxConsecutiveLosses ??
+        DEFAULT_ENGINE_CONFIG.setupMaxConsecutiveLosses
+    )
+  );
+  const lossCooldownBars = Math.max(
+    0,
+    Math.floor(
+      config.setupLossCooldownBars ?? DEFAULT_ENGINE_CONFIG.setupLossCooldownBars
+    )
+  );
+  const dailyLossLimitR = Math.max(
+    0,
+    config.setupDailyLossLimitR ?? DEFAULT_ENGINE_CONFIG.setupDailyLossLimitR
+  );
   const vpLookbackCandles =
     config.vpLookbackCandles ?? DEFAULT_ENGINE_CONFIG.vpLookbackCandles;
   const vpBins = config.vpBins ?? DEFAULT_ENGINE_CONFIG.vpBins;
@@ -762,9 +999,21 @@ export function detectTradeSetupsWithDiagnostics(
           ): o is {
             readonly htf: Timeframe;
             readonly rawAnalysis: AnalysisResult;
+            readonly candles?: readonly Candle[];
           } => o.rawAnalysis !== null
         )
       : [];
+  const htfEmaTimelines = new Map<Timeframe, readonly HtfEmaPoint[]>();
+  if (htfEmaPeriod > 0) {
+    for (const overlay of activeHtfOverlays) {
+      if (overlay.candles && overlay.candles.length > 0) {
+        htfEmaTimelines.set(
+          overlay.htf,
+          buildHtfEmaTimeline(overlay.htf, overlay.candles, htfEmaPeriod)
+        );
+      }
+    }
+  }
 
   const timeToIndex = new Map<number, number>();
   for (let i = 0; i < candles.length; i++) {
@@ -823,6 +1072,8 @@ export function detectTradeSetupsWithDiagnostics(
       legOriginLow: legExt.low,
       legOriginHigh: legExt.high,
       formedAt: ob.formedAt,
+      formBarIdx: timeToIndex.get(ob.formedAt) ?? ob.formIndex,
+      initialAtrRatio: Number.POSITIVE_INFINITY,
       ...(ob.invalidatedAt !== undefined ? { goneAt: ob.invalidatedAt } : {}),
       hasValidBonus: true,
       hasDisplacementOrigin: false,
@@ -848,6 +1099,8 @@ export function detectTradeSetupsWithDiagnostics(
       legOriginLow: legExt.low,
       legOriginHigh: legExt.high,
       formedAt: brk.formedAt,
+      formBarIdx: timeToIndex.get(brk.formedAt) ?? brk.formIndex,
+      initialAtrRatio: Number.POSITIVE_INFINITY,
       ...(brk.invalidatedAt !== undefined
         ? { goneAt: brk.invalidatedAt }
         : {}),
@@ -869,6 +1122,12 @@ export function detectTradeSetupsWithDiagnostics(
       fvg.initialLow,
       fvg.initialHigh
     );
+    const fvgFormBarIdx = timeToIndex.get(fvg.formedAt) ?? fvg.formIndex;
+    const fvgAtr = atr[fvgFormBarIdx] ?? 0;
+    const initialAtrRatio =
+      fvgAtr > 0
+        ? (fvg.initialHigh - fvg.initialLow) / fvgAtr
+        : Number.POSITIVE_INFINITY;
     pois.push({
       kind: "fvg",
       id: fvg.id,
@@ -880,6 +1139,8 @@ export function detectTradeSetupsWithDiagnostics(
       legOriginLow: legExt.low,
       legOriginHigh: legExt.high,
       formedAt: fvg.formedAt,
+      formBarIdx: fvgFormBarIdx,
+      initialAtrRatio,
       ...(goneAt !== undefined ? { goneAt } : {}),
       hasValidBonus: false,
       hasDisplacementOrigin: fvgDisplacementSet.has(fvg.id),
@@ -912,19 +1173,23 @@ export function detectTradeSetupsWithDiagnostics(
   for (const s of inputs.majorSweeps) {
     pushTrigger(s.formedAt, s.side === "low" ? "bullish" : "bearish", true);
   }
-  for (const s of inputs.internalSweeps) {
-    pushTrigger(s.formedAt, s.side === "low" ? "bullish" : "bearish", true);
+  if (triggerScope !== "external") {
+    for (const s of inputs.internalSweeps) {
+      pushTrigger(s.formedAt, s.side === "low" ? "bullish" : "bearish", true);
+    }
   }
   for (const s of inputs.sessionSweeps) {
     pushTrigger(s.formedAt, s.side === "low" ? "bullish" : "bearish", true);
   }
-  for (const idm of inputs.inducements) {
-    if (idm.status === "taken" && idm.takenAt !== undefined) {
-      pushTrigger(
-        idm.takenAt,
-        idm.side === "low" ? "bullish" : "bearish",
-        true
-      );
+  if (triggerScope !== "external") {
+    for (const idm of inputs.inducements) {
+      if (idm.status === "taken" && idm.takenAt !== undefined) {
+        pushTrigger(
+          idm.takenAt,
+          idm.side === "low" ? "bullish" : "bearish",
+          true
+        );
+      }
     }
   }
   for (const b of inputs.majorBreaks) {
@@ -932,19 +1197,36 @@ export function detectTradeSetupsWithDiagnostics(
       pushTrigger(b.formedAt, b.direction, false);
     }
   }
-  for (const b of inputs.internalBreaks) {
-    if (b.type === "CHoCH") {
-      pushTrigger(b.formedAt, b.direction, false);
+  if (triggerScope !== "external") {
+    for (const b of inputs.internalBreaks) {
+      if (b.type === "CHoCH") {
+        pushTrigger(b.formedAt, b.direction, false);
+      }
     }
   }
   triggers.sort((a, b) => a.index - b.index || a.time - b.time);
 
-  // Index internal CHoCHs per candle index for Strict Smart DCA & internal BOS for Structure BE
+  // Index internal swings by confirmIndex for H5 trailing runner stop
+  const internalSwingsByConfirmIdx = new Map<number, SwingPoint[]>();
+  if (trailRunnerOnSwing) {
+    for (const sw of inputs.internalSwings) {
+      const idx = timeToIndex.get(sw.formedAt) ?? sw.confirmIndex;
+      const list = internalSwingsByConfirmIdx.get(idx);
+      if (list) list.push(sw);
+      else internalSwingsByConfirmIdx.set(idx, [sw]);
+    }
+  }
+
+  // Index internal CHoCHs per candle index for Strict Smart DCA, internal BOS for Structure BE, and all internal breaks for H1
   const internalChochByIdx = new Map<number, StructureBreak[]>();
   const internalBosByIdx = new Map<number, StructureBreak[]>();
+  const internalBreaksByIdx = new Map<number, StructureBreak[]>();
   for (const b of inputs.internalBreaks) {
     const idx = timeToIndex.get(b.formedAt);
     if (idx === undefined) continue;
+    const allList = internalBreaksByIdx.get(idx);
+    if (allList) allList.push(b);
+    else internalBreaksByIdx.set(idx, [b]);
     if (b.type === "CHoCH") {
       const list = internalChochByIdx.get(idx);
       if (list) list.push(b);
@@ -964,8 +1246,10 @@ export function detectTradeSetupsWithDiagnostics(
 
   // Build causal opposing targets list
   const targets: TargetCandidate[] = [];
-  for (const sw of inputs.internalSwings) {
-    targets.push({ side: sw.type, price: sw.price, formedAt: sw.formedAt });
+  if (!excludeInternalSwingTargets) {
+    for (const sw of inputs.internalSwings) {
+      targets.push({ side: sw.type, price: sw.price, formedAt: sw.formedAt });
+    }
   }
   for (const sw of inputs.majorSwings) {
     targets.push({ side: sw.type, price: sw.price, formedAt: sw.formedAt });
@@ -1020,10 +1304,62 @@ export function detectTradeSetupsWithDiagnostics(
   let lastBearTriggerIdx = -1;
   let lastBullSweepIdx = -1;
   let lastBearSweepIdx = -1;
+  const circuit = {
+    consecutiveLosses: 0,
+    cooldownUntilIdx: -1,
+    currentUtcDay: -1,
+    dayRealizedR: 0,
+    dailyHalted: false,
+  };
+
+  const recordClosedOutcome = (
+    setup: MutableSetup,
+    barIdx: number,
+    barTime: number
+  ): void => {
+    if (maxConsecutiveLosses <= 0 && dailyLossLimitR <= 0) return;
+    if (
+      setup.status !== "stopped" &&
+      setup.status !== "tp1" &&
+      setup.status !== "tp2"
+    ) {
+      return;
+    }
+    const tradeR =
+      setup.realizedR ?? (setup.status === "stopped" ? -1 : 0);
+    const resDay = Math.floor(barTime / 86400);
+    if (resDay !== circuit.currentUtcDay) {
+      circuit.currentUtcDay = resDay;
+      circuit.dayRealizedR = 0;
+      circuit.dailyHalted = false;
+    }
+    circuit.dayRealizedR += tradeR;
+    if (dailyLossLimitR > 0 && circuit.dayRealizedR <= -dailyLossLimitR + 1e-9) {
+      circuit.dailyHalted = true;
+    }
+    if (tradeR < 0) {
+      circuit.consecutiveLosses += 1;
+      if (
+        maxConsecutiveLosses > 0 &&
+        circuit.consecutiveLosses >= maxConsecutiveLosses
+      ) {
+        circuit.cooldownUntilIdx = barIdx + Math.max(1, lossCooldownBars);
+        circuit.consecutiveLosses = 0;
+      }
+    } else if (tradeR > 0) {
+      circuit.consecutiveLosses = 0;
+    }
+  };
 
   for (let i = 0; i < candles.length; i++) {
     const candle = candles[i];
     if (!candle) continue;
+    const barDay = Math.floor(candle.time / 86400);
+    if (barDay !== circuit.currentUtcDay) {
+      circuit.currentUtcDay = barDay;
+      circuit.dayRealizedR = 0;
+      circuit.dailyHalted = false;
+    }
 
     // 1. Advance existing pending/active/tp1 setups against this candle
     for (let sIdx = openSetups.length - 1; sIdx >= 0; sIdx--) {
@@ -1062,8 +1398,18 @@ export function detectTradeSetupsWithDiagnostics(
             exitMode === "singleTp"
               ? newTp1Rr < minRr
               : newTp1Rr < 1.2 || newRewardRisk < minRr;
+          const estWinCostOpen = validRisk
+            ? computeEstimatedWinCostR(openPrice, newRisk, costRatePerSide)
+            : Number.POSITIVE_INFINITY;
+          const invalidNetRrOpen =
+            minNetRr > 0 && newTp1Rr - estWinCostOpen < minNetRr;
 
-          if (gappedPastBoundary || !validRisk || invalidRrAfterOpen) {
+          if (
+            gappedPastBoundary ||
+            !validRisk ||
+            invalidRrAfterOpen ||
+            invalidNetRrOpen
+          ) {
             setup.status = "expired";
             setup.expiredAt = candle.time;
             setup.resolvedAt = candle.time;
@@ -1107,9 +1453,12 @@ export function detectTradeSetupsWithDiagnostics(
             candle,
             internalBosByIdx.get(i) ?? [],
             tpTradeThroughAtr,
-            tpTradeThroughTick
+            tpTradeThroughTick,
+            internalSwingsByConfirmIdx.get(i) ?? [],
+            trailRunnerOnSwing
           );
           if (done) {
+            recordClosedOutcome(setup, i, candle.time);
             openSetups.splice(sIdx, 1);
           }
           continue;
@@ -1146,6 +1495,7 @@ export function detectTradeSetupsWithDiagnostics(
           setup.stoppedAt = candle.time;
           setup.resolvedAt = candle.time;
           setup.realizedR = computePositionR(setup, stopFill);
+          recordClosedOutcome(setup, i, candle.time);
           openSetups.splice(sIdx, 1);
         }
         continue;
@@ -1187,9 +1537,12 @@ export function detectTradeSetupsWithDiagnostics(
         candle,
         internalBosByIdx.get(i) ?? [],
         tpTradeThroughAtr,
-        tpTradeThroughTick
+        tpTradeThroughTick,
+        internalSwingsByConfirmIdx.get(i) ?? [],
+        trailRunnerOnSwing
       );
       if (done) {
+        recordClosedOutcome(setup, i, candle.time);
         openSetups.splice(sIdx, 1);
       }
     }
@@ -1416,9 +1769,32 @@ export function detectTradeSetupsWithDiagnostics(
       continue;
     }
 
+    if (
+      (circuit.cooldownUntilIdx >= 0 && i <= circuit.cooldownUntilIdx) ||
+      circuit.dailyHalted
+    ) {
+      funnel.alreadyInTrade += 1;
+      continue;
+    }
+
     if (shockGuard && isInShockCooldown(shocks, i)) {
       funnel.blockedByShock += 1;
       continue;
+    }
+
+    if (minAtrPct > 0 || maxAtrPct > 0 || maxBarRangeAtr > 0) {
+      const regAtr = atr[i] ?? 0;
+      const atrPct = candle.close > 0 ? regAtr / candle.close : 0;
+      const barRangeAtr =
+        regAtr > 0 ? (candle.high - candle.low) / regAtr : Number.POSITIVE_INFINITY;
+      const tooLow = minAtrPct > 0 && (regAtr <= 0 || atrPct < minAtrPct);
+      const tooHigh = maxAtrPct > 0 && atrPct > maxAtrPct;
+      const barSpike =
+        maxBarRangeAtr > 0 && (regAtr <= 0 || barRangeAtr > maxBarRangeAtr);
+      if (tooLow || tooHigh || barSpike) {
+        funnel.blockedByShock += 1;
+        continue;
+      }
     }
 
     if (majorTrend !== "bullish" && majorTrend !== "bearish") {
@@ -1464,12 +1840,31 @@ export function detectTradeSetupsWithDiagnostics(
     for (const p of activePois) {
       if (p.direction !== majorTrend) continue;
       if (!isPoiEligibleForSetup(p, fvgMaxMitigationPct)) continue;
+      if (poiMaxAgeBars > 0 && p.formBarIdx >= 0 && i - p.formBarIdx > poiMaxAgeBars) {
+        continue;
+      }
+      if (fvgPoiMinAtr > 0 && p.kind === "fvg" && p.initialAtrRatio < fvgPoiMinAtr) {
+        continue;
+      }
       if (triggeredPoiIds.has(p.id)) continue;
       if (candle.low > p.high || candle.high < p.low) continue;
       touchedAnyPoi = true;
       if (
         strictMode &&
         !isRejectionCandle(candle, tradeDir, p, requireRejectionBody)
+      ) {
+        continue;
+      }
+      if (
+        confirmEntryMode !== "none" &&
+        !matchesConfirmEntry(
+          candles,
+          i,
+          tradeDir,
+          p,
+          internalBreaksByIdx,
+          confirmEntryMode
+        )
       ) {
         continue;
       }
@@ -1641,6 +2036,14 @@ export function detectTradeSetupsWithDiagnostics(
     const tp2Rr = tp2 !== null ? Math.abs(tp2 - entry) / risk : null;
     const rewardRisk = tp2Rr ?? tp1Rr;
 
+    if (minNetRr > 0) {
+      const estWinCost = computeEstimatedWinCostR(entry, risk, costRatePerSide);
+      if (tp1Rr - estWinCost < minNetRr) {
+        funnel.noTargetOrLowRr += 1;
+        continue;
+      }
+    }
+
     const inKillZone = isInsideKillZone(inputs.killZones, candle.time);
     if (requireKillZone && !inKillZone) {
       funnel.failedKillZone += 1;
@@ -1654,7 +2057,9 @@ export function detectTradeSetupsWithDiagnostics(
           activeHtfOverlays,
           htfContext.enabled,
           htfContext.overlays.length > 0,
-          htfContext.mode
+          htfContext.mode,
+          htfEmaPeriod,
+          htfEmaTimelines
         )
       : { passed: true, htfAligned: false };
     if (!htfEval.passed) {
@@ -1808,7 +2213,9 @@ function evaluateCausalHtfAlignment(
   }[],
   enabled: boolean,
   hasAnyOverlay: boolean,
-  mode: TradeHtfMode
+  mode: TradeHtfMode,
+  htfEmaPeriod = 0,
+  htfEmaTimelines?: ReadonlyMap<Timeframe, readonly HtfEmaPoint[]>
 ): { readonly passed: boolean; readonly htfAligned: boolean } {
   if (activeOverlays.length === 0) {
     if (mode === "required" && enabled && hasAnyOverlay) {
@@ -1833,6 +2240,15 @@ function evaluateCausalHtfAlignment(
     } else if (htfTrend !== "ranging") {
       disagrees = true;
       break;
+    }
+    if (htfEmaPeriod > 0 && htfEmaTimelines) {
+      const timeline = htfEmaTimelines.get(overlay.htf);
+      if (timeline && timeline.length > 0) {
+        const emaDir = findCausalHtfEmaDirection(timeline, formedAt);
+        if (emaDir !== wantedTrend) {
+          return { passed: false, htfAligned: false };
+        }
+      }
     }
   }
 

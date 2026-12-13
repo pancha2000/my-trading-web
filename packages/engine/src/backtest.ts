@@ -28,6 +28,7 @@ import {
   type AnalysisResult,
   type Candle,
   type EngineConfig,
+  type TradeConfirmEntryMode,
   type TradeDirection,
   type TradeEntryMode,
   type TradeExitMode,
@@ -35,6 +36,7 @@ import {
   type TradeSetup,
   type TradeSetupFunnel,
   type TradeSetupStatus,
+  type TradeTriggerScope,
 } from "./types.js";
 import {
   getStrategyProfile,
@@ -103,6 +105,20 @@ export interface BacktestParams {
   readonly fvgMaxMitigationPct?: number;
   readonly tpTradeThroughAtr?: number;
   readonly tpTradeThroughTick?: number;
+  readonly confirmEntryMode?: TradeConfirmEntryMode;
+  readonly minNetRr?: number;
+  readonly triggerScope?: TradeTriggerScope;
+  readonly minAtrPct?: number;
+  readonly maxAtrPct?: number;
+  readonly maxBarRangeAtr?: number;
+  readonly trailRunnerOnSwing?: boolean;
+  readonly excludeInternalSwingTargets?: boolean;
+  readonly htfEmaPeriod?: number;
+  readonly poiMaxAgeBars?: number;
+  readonly fvgPoiMinAtr?: number;
+  readonly maxConsecutiveLosses?: number;
+  readonly lossCooldownBars?: number;
+  readonly dailyLossLimitR?: number;
   readonly feeRatePerSide?: number;
   readonly slippageRatePerSide?: number;
   readonly stopSlippageMultiplier?: number;
@@ -399,6 +415,7 @@ export function prepareBacktestContext(
           closedHtf.length > 0
             ? buildMinimalHtfAnalysis(closedHtf, baseConfig, nyTimeResolver)
             : null,
+        candles: closedHtf,
       });
     }
   }
@@ -852,6 +869,23 @@ export function evaluateBacktestParams(
     setupFvgMaxMitigationPct: params.fvgMaxMitigationPct,
     setupTpTradeThroughAtr: params.tpTradeThroughAtr,
     setupTpTradeThroughTick: params.tpTradeThroughTick,
+    setupConfirmEntryMode: params.confirmEntryMode,
+    setupMinNetRr: params.minNetRr,
+    setupCostRatePerSide:
+      (params.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE) +
+      (params.slippageRatePerSide ?? getDefaultSlippageForSymbol(params.symbol)),
+    setupTriggerScope: params.triggerScope,
+    setupMinAtrPct: params.minAtrPct,
+    setupMaxAtrPct: params.maxAtrPct,
+    setupMaxBarRangeAtr: params.maxBarRangeAtr,
+    setupTrailRunnerOnSwing: params.trailRunnerOnSwing,
+    setupExcludeInternalSwingTargets: params.excludeInternalSwingTargets,
+    setupHtfEmaPeriod: params.htfEmaPeriod,
+    setupPoiMaxAgeBars: params.poiMaxAgeBars,
+    setupFvgPoiMinAtr: params.fvgPoiMinAtr,
+    setupMaxConsecutiveLosses: params.maxConsecutiveLosses,
+    setupLossCooldownBars: params.lossCooldownBars,
+    setupDailyLossLimitR: params.dailyLossLimitR,
     htfContext: {
       overlays: context.htfInputs,
       enabled: context.htfInputs.length > 0,
@@ -920,6 +954,28 @@ export function runBacktest(
       params.tpTradeThroughAtr ?? baseConfig.setupTpTradeThroughAtr,
     tpTradeThroughTick:
       params.tpTradeThroughTick ?? baseConfig.setupTpTradeThroughTick,
+    confirmEntryMode:
+      params.confirmEntryMode ?? baseConfig.setupConfirmEntryMode,
+    minNetRr: params.minNetRr ?? baseConfig.setupMinNetRr,
+    triggerScope: params.triggerScope ?? baseConfig.setupTriggerScope,
+    minAtrPct: params.minAtrPct ?? baseConfig.setupMinAtrPct,
+    maxAtrPct: params.maxAtrPct ?? baseConfig.setupMaxAtrPct,
+    maxBarRangeAtr:
+      params.maxBarRangeAtr ?? baseConfig.setupMaxBarRangeAtr,
+    trailRunnerOnSwing:
+      params.trailRunnerOnSwing ?? baseConfig.setupTrailRunnerOnSwing,
+    excludeInternalSwingTargets:
+      params.excludeInternalSwingTargets ??
+      baseConfig.setupExcludeInternalSwingTargets,
+    htfEmaPeriod: params.htfEmaPeriod ?? baseConfig.setupHtfEmaPeriod,
+    poiMaxAgeBars: params.poiMaxAgeBars ?? baseConfig.setupPoiMaxAgeBars,
+    fvgPoiMinAtr: params.fvgPoiMinAtr ?? baseConfig.setupFvgPoiMinAtr,
+    maxConsecutiveLosses:
+      params.maxConsecutiveLosses ?? baseConfig.setupMaxConsecutiveLosses,
+    lossCooldownBars:
+      params.lossCooldownBars ?? baseConfig.setupLossCooldownBars,
+    dailyLossLimitR:
+      params.dailyLossLimitR ?? baseConfig.setupDailyLossLimitR,
     feeRatePerSide: params.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE,
     slippageRatePerSide:
       params.slippageRatePerSide ?? getDefaultSlippageForSymbol(params.symbol),
@@ -1008,6 +1064,40 @@ function buildSweepGrid(
   const tpTradeThroughTick =
     options.baselineParams?.tpTradeThroughTick ??
     baseConfig.setupTpTradeThroughTick;
+  const confirmEntryMode =
+    options.baselineParams?.confirmEntryMode ??
+    baseConfig.setupConfirmEntryMode;
+  const minNetRr =
+    options.baselineParams?.minNetRr ?? baseConfig.setupMinNetRr;
+  const triggerScope =
+    options.baselineParams?.triggerScope ?? baseConfig.setupTriggerScope;
+  const minAtrPct =
+    options.baselineParams?.minAtrPct ?? baseConfig.setupMinAtrPct;
+  const maxAtrPct =
+    options.baselineParams?.maxAtrPct ?? baseConfig.setupMaxAtrPct;
+  const maxBarRangeAtr =
+    options.baselineParams?.maxBarRangeAtr ?? baseConfig.setupMaxBarRangeAtr;
+  const trailRunnerOnSwing =
+    options.baselineParams?.trailRunnerOnSwing ??
+    baseConfig.setupTrailRunnerOnSwing;
+  const excludeInternalSwingTargets =
+    options.baselineParams?.excludeInternalSwingTargets ??
+    baseConfig.setupExcludeInternalSwingTargets;
+  const htfEmaPeriod =
+    options.baselineParams?.htfEmaPeriod ?? baseConfig.setupHtfEmaPeriod;
+  const poiMaxAgeBars =
+    options.baselineParams?.poiMaxAgeBars ?? baseConfig.setupPoiMaxAgeBars;
+  const fvgPoiMinAtr =
+    options.baselineParams?.fvgPoiMinAtr ?? baseConfig.setupFvgPoiMinAtr;
+  const maxConsecutiveLosses =
+    options.baselineParams?.maxConsecutiveLosses ??
+    baseConfig.setupMaxConsecutiveLosses;
+  const lossCooldownBars =
+    options.baselineParams?.lossCooldownBars ??
+    baseConfig.setupLossCooldownBars;
+  const dailyLossLimitR =
+    options.baselineParams?.dailyLossLimitR ??
+    baseConfig.setupDailyLossLimitR;
   const feeRatePerSide =
     options.baselineParams?.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE;
   const slippageRatePerSide =
@@ -1052,6 +1142,20 @@ function buildSweepGrid(
                 fvgMaxMitigationPct,
                 tpTradeThroughAtr,
                 tpTradeThroughTick,
+                confirmEntryMode,
+                minNetRr,
+                triggerScope,
+                minAtrPct,
+                maxAtrPct,
+                maxBarRangeAtr,
+                trailRunnerOnSwing,
+                excludeInternalSwingTargets,
+                htfEmaPeriod,
+                poiMaxAgeBars,
+                fvgPoiMinAtr,
+                maxConsecutiveLosses,
+                lossCooldownBars,
+                dailyLossLimitR,
                 feeRatePerSide,
                 slippageRatePerSide,
                 stopSlippageMultiplier,
@@ -1482,6 +1586,37 @@ export function runBacktestSuite(
     tpTradeThroughTick:
       options.baselineParams?.tpTradeThroughTick ??
       baseConfig.setupTpTradeThroughTick,
+    confirmEntryMode:
+      options.baselineParams?.confirmEntryMode ??
+      baseConfig.setupConfirmEntryMode,
+    minNetRr: options.baselineParams?.minNetRr ?? baseConfig.setupMinNetRr,
+    triggerScope:
+      options.baselineParams?.triggerScope ?? baseConfig.setupTriggerScope,
+    minAtrPct: options.baselineParams?.minAtrPct ?? baseConfig.setupMinAtrPct,
+    maxAtrPct: options.baselineParams?.maxAtrPct ?? baseConfig.setupMaxAtrPct,
+    maxBarRangeAtr:
+      options.baselineParams?.maxBarRangeAtr ?? baseConfig.setupMaxBarRangeAtr,
+    trailRunnerOnSwing:
+      options.baselineParams?.trailRunnerOnSwing ??
+      baseConfig.setupTrailRunnerOnSwing,
+    excludeInternalSwingTargets:
+      options.baselineParams?.excludeInternalSwingTargets ??
+      baseConfig.setupExcludeInternalSwingTargets,
+    htfEmaPeriod:
+      options.baselineParams?.htfEmaPeriod ?? baseConfig.setupHtfEmaPeriod,
+    poiMaxAgeBars:
+      options.baselineParams?.poiMaxAgeBars ?? baseConfig.setupPoiMaxAgeBars,
+    fvgPoiMinAtr:
+      options.baselineParams?.fvgPoiMinAtr ?? baseConfig.setupFvgPoiMinAtr,
+    maxConsecutiveLosses:
+      options.baselineParams?.maxConsecutiveLosses ??
+      baseConfig.setupMaxConsecutiveLosses,
+    lossCooldownBars:
+      options.baselineParams?.lossCooldownBars ??
+      baseConfig.setupLossCooldownBars,
+    dailyLossLimitR:
+      options.baselineParams?.dailyLossLimitR ??
+      baseConfig.setupDailyLossLimitR,
     feeRatePerSide:
       options.baselineParams?.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE,
     slippageRatePerSide:

@@ -423,7 +423,22 @@ export class IncrementalEngineSession {
       config.setupTwoZoneSplit !== prev.setupTwoZoneSplit ||
       config.setupFvgMaxMitigationPct !== prev.setupFvgMaxMitigationPct ||
       config.setupTpTradeThroughAtr !== prev.setupTpTradeThroughAtr ||
-      config.setupTpTradeThroughTick !== prev.setupTpTradeThroughTick;
+      config.setupTpTradeThroughTick !== prev.setupTpTradeThroughTick ||
+      config.setupConfirmEntryMode !== prev.setupConfirmEntryMode ||
+      config.setupMinNetRr !== prev.setupMinNetRr ||
+      config.setupTriggerScope !== prev.setupTriggerScope ||
+      config.setupMinAtrPct !== prev.setupMinAtrPct ||
+      config.setupMaxAtrPct !== prev.setupMaxAtrPct ||
+      config.setupMaxBarRangeAtr !== prev.setupMaxBarRangeAtr ||
+      config.setupTrailRunnerOnSwing !== prev.setupTrailRunnerOnSwing ||
+      config.setupExcludeInternalSwingTargets !==
+        prev.setupExcludeInternalSwingTargets ||
+      config.setupHtfEmaPeriod !== prev.setupHtfEmaPeriod ||
+      config.setupPoiMaxAgeBars !== prev.setupPoiMaxAgeBars ||
+      config.setupFvgPoiMinAtr !== prev.setupFvgPoiMinAtr ||
+      config.setupMaxConsecutiveLosses !== prev.setupMaxConsecutiveLosses ||
+      config.setupLossCooldownBars !== prev.setupLossCooldownBars ||
+      config.setupDailyLossLimitR !== prev.setupDailyLossLimitR;
     if (
       internalSwingChanged ||
       majorSwingChanged ||
@@ -725,6 +740,20 @@ function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
     a.setupFvgMaxMitigationPct === b.setupFvgMaxMitigationPct &&
     a.setupTpTradeThroughAtr === b.setupTpTradeThroughAtr &&
     a.setupTpTradeThroughTick === b.setupTpTradeThroughTick &&
+    a.setupConfirmEntryMode === b.setupConfirmEntryMode &&
+    a.setupMinNetRr === b.setupMinNetRr &&
+    a.setupTriggerScope === b.setupTriggerScope &&
+    a.setupMinAtrPct === b.setupMinAtrPct &&
+    a.setupMaxAtrPct === b.setupMaxAtrPct &&
+    a.setupMaxBarRangeAtr === b.setupMaxBarRangeAtr &&
+    a.setupTrailRunnerOnSwing === b.setupTrailRunnerOnSwing &&
+    a.setupExcludeInternalSwingTargets === b.setupExcludeInternalSwingTargets &&
+    a.setupHtfEmaPeriod === b.setupHtfEmaPeriod &&
+    a.setupPoiMaxAgeBars === b.setupPoiMaxAgeBars &&
+    a.setupFvgPoiMinAtr === b.setupFvgPoiMinAtr &&
+    a.setupMaxConsecutiveLosses === b.setupMaxConsecutiveLosses &&
+    a.setupLossCooldownBars === b.setupLossCooldownBars &&
+    a.setupDailyLossLimitR === b.setupDailyLossLimitR &&
     a.vpLookbackCandles === b.vpLookbackCandles &&
     a.vpBins === b.vpBins &&
     a.shockAtrMultiple === b.shockAtrMultiple &&
@@ -746,7 +775,13 @@ function htfContextsEqual(
     const oa = a.overlays[i];
     const ob = b.overlays[i];
     if (!oa || !ob) return false;
-    if (oa.htf !== ob.htf || oa.rawAnalysis !== ob.rawAnalysis) return false;
+    if (
+      oa.htf !== ob.htf ||
+      oa.rawAnalysis !== ob.rawAnalysis ||
+      oa.candles !== ob.candles
+    ) {
+      return false;
+    }
   }
   return true;
 }

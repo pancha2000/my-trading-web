@@ -1,15 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
   analyze,
+  CONFIRM_TRAIL_STRATEGY_CONFIG,
   computeConfigHash,
   DEFAULT_ENGINE_CONFIG,
   evaluateMtfLiveEntries,
   getStrategyProfile,
   IncrementalEngineSession,
+  isStrategyProfileName,
   migrateLegacyTradeHtfMode,
   QUALITY93B_STRATEGY_CONFIG,
   runBacktest,
   STRATEGY_PROFILE_NAMES,
+  TRAIL_ATR_STRATEGY_CONFIG,
   type Candle,
   type DailyBtcBiasResult,
   type TradeSetupHtfContext,
@@ -44,7 +47,15 @@ function generateStructuredSeries(length: number, stepSec: number): Candle[] {
 
 describe("F1/F9/F10 strategy profiles, legacy migration, and cross-path consistency", () => {
   it("exposes named strategy profiles with stable config hashes and HTF migration", () => {
-    expect(STRATEGY_PROFILE_NAMES).toEqual(["default", "quality93b"]);
+    expect(STRATEGY_PROFILE_NAMES).toEqual([
+      "default",
+      "quality93b",
+      "confirm_trail",
+      "trail_atr",
+    ]);
+    expect(isStrategyProfileName("confirm_trail")).toBe(true);
+    expect(isStrategyProfileName("trail_atr")).toBe(true);
+    expect(isStrategyProfileName("unknown_profile")).toBe(false);
 
     const def = getStrategyProfile("default");
     expect(def.name).toBe("default");
@@ -62,8 +73,36 @@ describe("F1/F9/F10 strategy profiles, legacy migration, and cross-path consiste
     expect(q.config.setupShockGuard).toBe(true);
     expect(q.config.setupUseHybridConfluence).toBe(true);
 
+    // confirm_trail matches COMBO_H1b_H5a overrides on top of quality93b
+    const ct = getStrategyProfile("confirm_trail");
+    expect(ct.name).toBe("confirm_trail");
+    expect(ct.config).toEqual(CONFIRM_TRAIL_STRATEGY_CONFIG);
+    expect(ct.config).toEqual({
+      ...QUALITY93B_STRATEGY_CONFIG,
+      setupConfirmEntryMode: "micro_bos",
+      setupExitMode: "structureBe",
+      setupTrailRunnerOnSwing: true,
+      setupExcludeInternalSwingTargets: true,
+    });
+
+    // trail_atr matches COMBO_H5a_H4a overrides on top of quality93b
+    const ta = getStrategyProfile("trail_atr");
+    expect(ta.name).toBe("trail_atr");
+    expect(ta.config).toEqual(TRAIL_ATR_STRATEGY_CONFIG);
+    expect(ta.config).toEqual({
+      ...QUALITY93B_STRATEGY_CONFIG,
+      setupExitMode: "structureBe",
+      setupTrailRunnerOnSwing: true,
+      setupExcludeInternalSwingTargets: true,
+      setupMinAtrPct: 0.0025,
+      setupMaxBarRangeAtr: 2.5,
+    });
+
     expect(computeConfigHash(def.config)).toBe(computeConfigHash(DEFAULT_ENGINE_CONFIG));
     expect(computeConfigHash(q.config)).not.toBe(computeConfigHash(def.config));
+    expect(computeConfigHash(ct.config)).not.toBe(computeConfigHash(q.config));
+    expect(computeConfigHash(ta.config)).not.toBe(computeConfigHash(q.config));
+    expect(computeConfigHash(ct.config)).not.toBe(computeConfigHash(ta.config));
 
     expect(migrateLegacyTradeHtfMode({ htfMode: "score", setupRequireHtf: true })).toBe(
       "score"
@@ -77,7 +116,7 @@ describe("F1/F9/F10 strategy profiles, legacy migration, and cross-path consiste
     expect(migrateLegacyTradeHtfMode({ requireHtf: false })).toBe("score");
   });
 
-  for (const profileName of ["default", "quality93b"] as const) {
+  for (const profileName of STRATEGY_PROFILE_NAMES) {
     it(`produces identical causal setups across chart, incremental worker, backtest, and scanner for profile "${profileName}"`, () => {
       const cfg = getStrategyProfile(profileName).config;
       const m15Candles = generateStructuredSeries(420, 900);
