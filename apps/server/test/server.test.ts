@@ -254,7 +254,7 @@ describe("server routes", () => {
         minRrValues: [1.5, 2],
         entryModes: ["midpoint"],
         slAtrBuffers: [0.1],
-        requireHtfOptions: [false],
+        htfModes: ["score"],
         requireKillZoneOptions: [false],
         dcaOptions: [false, true],
         runWalkForward: true,

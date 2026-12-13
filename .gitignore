@@ -4,6 +4,7 @@ coverage/
 logs/
 data/
 backups/
+.cache/
 .deploy-prev
 *.sqlite
 *.sqlite-wal

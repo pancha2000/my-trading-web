@@ -66,7 +66,12 @@ function findLegOriginIndex(
   return bestIdx;
 }
 
-function findDisplacementIndex(
+/**
+ * Finds the first expansion candle in `[originIdx, breakIdx]` closing beyond the
+ * previous bar's high (bullish) or low (bearish). Note: this OB anchor rule is
+ * distinct from the ATR-based `detectDisplacements` detector in `displacement.ts`.
+ */
+function findImpulseExpansionIndex(
   candles: readonly Candle[],
   originIdx: number,
   breakIdx: number,
@@ -96,10 +101,10 @@ function isOpposingCandle(
 function findObCandleIndex(
   candles: readonly Candle[],
   originIdx: number,
-  dispIdx: number,
+  expansionIdx: number,
   direction: "bullish" | "bearish"
 ): number {
-  for (let j = dispIdx - 1; j >= originIdx; j--) {
+  for (let j = expansionIdx - 1; j >= originIdx; j--) {
     const c = candles[j];
     if (c && isOpposingCandle(c, direction)) return j;
   }
@@ -153,7 +158,8 @@ export function detectOrderBlocks(
 ): OrderBlock[] {
   const useWick = config.obUseWick ?? false;
   const requireFvg = config.obRequireFvg ?? true;
-  const invalidateMode: ObInvalidateMode = config.obInvalidateMode ?? "wick";
+  const invalidateMode: ObInvalidateMode =
+    config.obInvalidateMode ?? (useWick ? "wick" : "body");
 
   const indexByTime = new Map<number, number>();
   for (let i = 0; i < candles.length; i++) {
@@ -238,18 +244,18 @@ export function detectOrderBlocks(
         cIdx,
         brk.direction
       );
-      const dispIdx = findDisplacementIndex(
+      const expansionIdx = findImpulseExpansionIndex(
         candles,
         originIdx,
         cIdx,
         brk.direction
       );
-      if (dispIdx === -1) continue;
+      if (expansionIdx === -1) continue;
 
       const obIdx = findObCandleIndex(
         candles,
         originIdx,
-        dispIdx,
+        expansionIdx,
         brk.direction
       );
       if (obIdx === -1) continue;

@@ -47,6 +47,10 @@ export class AnalysisWorkerClient {
         }
       } else if (msg.requestId === this.latestHtfRequestId) {
         this.onHtfResult?.(msg.overlays, msg.elapsedMs);
+        if (msg.analysis) {
+          this.lastElapsedMs = msg.elapsedMs;
+          this.onResult(msg.analysis, msg.elapsedMs);
+        }
       }
     };
   }

@@ -161,6 +161,21 @@ export {
   type BuildScenarioMapInput,
 } from "./scenarioMap.js";
 export {
+  DEFAULT_STRATEGY_CONFIG,
+  DEFAULT_STRATEGY_PROFILE,
+  QUALITY93B_STRATEGY_CONFIG,
+  QUALITY93B_STRATEGY_PROFILE,
+  STRATEGY_PROFILES,
+  STRATEGY_PROFILE_NAMES,
+  computeConfigHash,
+  getStrategyProfile,
+  isStrategyProfileName,
+  migrateLegacyTradeHtfMode,
+  serializeEngineConfig,
+  type StrategyProfile,
+  type StrategyProfileName,
+} from "./profiles.js";
+export {
   PHASE93B_QUALITY_CONFIG,
   detectPreEntryWatchPlans,
   evaluateMtfLiveEntries,

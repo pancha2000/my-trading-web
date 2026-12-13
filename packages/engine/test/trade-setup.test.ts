@@ -2569,9 +2569,9 @@ describe("trade setups Phase 8c concurrent limit & causal HTF gate", () => {
           initialHigh: 121,
           low: 117,
           high: 121,
-          formedAt: at(candles, 0).time,
-          formIndex: 0,
-          startTime: at(candles, 0).time,
+          formedAt: at(candles, 1).time,
+          formIndex: 1,
+          startTime: at(candles, 1).time,
           status: "open",
         },
       ],
@@ -2789,5 +2789,143 @@ describe("trade setups Phase 8c concurrent limit & causal HTF gate", () => {
     expect(vpFallbackOnly).toHaveLength(1);
     expect(vpFallbackOnly[0]?.tp1).toBeLessThan(125);
     expect(vpFallbackOnly[0]?.tp1).toBeGreaterThanOrEqual(120);
+  });
+
+  it("uses FVG remaining unfilled range as POI bounds and skips >70% mitigated FVGs (F21)", () => {
+    // Bullish FVG [90, 100] formed at idx 1.
+    // idx 2 mitigates 50% down to 95 (remaining unfilled [90, 95]), with no recent trigger yet.
+    // idx 3: sweep occurs.
+    // idx 4: wicks to 97 (inside mitigated upper half 95..100, ABOVE remaining [90, 95]) -> must NOT trigger!
+    // idx 5: wicks to 93 (into remaining [90, 95]) and closes bullish -> triggers using [90, 95]!
+    const candles: Candle[] = [
+      bar(0, 88, 90, 87, 90),
+      bar(1, 90, 105, 100, 104),
+      bar(2, 104, 104, 95, 103), // prior 50% mitigation -> remaining [90, 95]
+      bar(3, 103, 103, 98, 102), // sweep occurs here (no touch of [90, 95])
+      bar(4, 102, 102, 97, 101), // touches 97 (already mitigated area), outside [90, 95]
+      bar(5, 96, 101, 93, 99), // enters remaining [90, 95] -> forms setup with poiLow=90, poiHigh=95
+      bar(6, 99, 102, 98, 101), // strict next-open fill at 99
+    ];
+
+    const fvgInputs: TradeSetupEngineInputs = {
+      ...buildBaseInputs(candles),
+      majorBreaks: [
+        {
+          id: "brk:f21",
+          type: "BOS",
+          direction: "bullish",
+          level: 105,
+          pivotTime: at(candles, 0).time,
+          breakTime: at(candles, 1).time,
+          scope: "major",
+          trendBefore: "none",
+          trendAfter: "bullish",
+          formedAt: at(candles, 1).time,
+          status: "active",
+        },
+      ],
+      liquiditySweeps: [
+        {
+          id: "swp:f21",
+          levelId: "lvl:f21",
+          kind: "EQL",
+          side: "low",
+          level: 99,
+          sweepPrice: 98,
+          levelStartTime: at(candles, 0).time,
+          levelFormedAt: at(candles, 0).time,
+          time: at(candles, 3).time,
+          formedAt: at(candles, 3).time,
+        },
+      ],
+      fvgs: [
+        {
+          id: "fvg:f21",
+          direction: "bullish",
+          initialLow: 90,
+          initialHigh: 100,
+          low: 90,
+          high: 93, // Deliberately simulate end-of-history value to prove tradeSetup recomputes causally!
+          formedAt: at(candles, 1).time,
+          formIndex: 1,
+          startTime: at(candles, 1).time,
+          status: "partially_mitigated",
+          mitigatedAt: at(candles, 2).time,
+        },
+      ],
+      internalSwings: [
+        {
+          id: "sw:f21:tp1",
+          scope: "internal",
+          type: "high",
+          price: 130,
+          pivotTime: at(candles, 0).time,
+          pivotIndex: 0,
+          formedAt: at(candles, 1).time,
+          confirmIndex: 1,
+          status: "active",
+        },
+      ],
+    };
+
+    // Legacy midpoint entry should be (90 + 95) / 2 = 92.5 at bar 5 (not idx 4 and not 95)
+    const legacyRes = detectTradeSetups(fvgInputs, {
+      setupStrictMode: false,
+      setupEntryMode: "midpoint",
+      setupUseHybridConfluence: false,
+      setupMinRr: 1.5,
+      setupMinRiskPct: 0.002,
+      setupFvgMaxMitigationPct: 0.7,
+    });
+    expect(legacyRes).toHaveLength(1);
+    expect(legacyRes[0]?.formedAt).toBe(at(candles, 5).time);
+    expect(legacyRes[0]?.poiLow).toBe(90);
+    expect(legacyRes[0]?.poiHigh).toBe(95);
+    expect(legacyRes[0]?.entry).toBeCloseTo(92.5);
+
+    // Strict mode: idx 4 at 97 did not trigger; idx 5 triggers with poiHigh=95
+    const strictRes = detectTradeSetups(fvgInputs, {
+      setupStrictMode: true,
+      setupUseHybridConfluence: false,
+      setupMinRr: 1.5,
+      setupMinRiskPct: 0.002,
+      setupFvgMaxMitigationPct: 0.7,
+    });
+    expect(strictRes).toHaveLength(1);
+    expect(strictRes[0]?.formedAt).toBe(at(candles, 5).time);
+    expect(strictRes[0]?.poiLow).toBe(90);
+    expect(strictRes[0]?.poiHigh).toBe(95);
+
+    // Now test >70% mitigation skip: candle 2 mitigates 80% down to 92 (remaining [90, 92])
+    const deepMitigatedCandles = [...candles];
+    deepMitigatedCandles[2] = bar(2, 104, 104, 92, 103); // 80% mitigated!
+    deepMitigatedCandles[5] = bar(5, 96, 101, 91, 99);
+    const deepInputs: TradeSetupEngineInputs = {
+      ...fvgInputs,
+      candles: deepMitigatedCandles,
+    };
+
+    expect(
+      detectTradeSetups(deepInputs, {
+        setupStrictMode: false,
+        setupUseHybridConfluence: false,
+        setupMinRr: 1.5,
+        setupMinRiskPct: 0.002,
+        setupFvgMaxMitigationPct: 0.7,
+      })
+    ).toHaveLength(0);
+
+    // Raising setting to 0.85 allows the 80%-mitigated FVG POI
+    const allowedAt85 = detectTradeSetups(deepInputs, {
+      setupStrictMode: false,
+      setupUseHybridConfluence: false,
+      setupMinRr: 1.5,
+      setupMinRiskPct: 0.002,
+      setupFvgMaxMitigationPct: 0.85,
+    });
+    expect(allowedAt85).toHaveLength(1);
+    expect(allowedAt85[0]?.poiLow).toBe(90);
+    expect(allowedAt85[0]?.poiHigh).toBe(92);
+    expect(allowedAt85[0]?.entry).toBeCloseTo(91);
   });
 });

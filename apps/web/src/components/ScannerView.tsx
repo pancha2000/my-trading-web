@@ -12,9 +12,12 @@ import {
 } from "../lib/api.js";
 import { useChartStore } from "../store/useChartStore.js";
 import {
+  STRATEGY_PROFILES,
+  STRATEGY_PROFILE_NAMES,
   watchPlanToInspectEntry,
   type MtfLiveEntry,
   type PreEntryWatchPlan,
+  type StrategyProfileName,
 } from "@trading-app/engine";
 
 interface ScannerViewProps {
@@ -93,6 +96,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
   const [minVolume, setMinVolume] = useState(50_000_000);
   const [limit, setLimit] = useState(18);
   const [cryptoOnly, setCryptoOnly] = useState(true);
+  const [profile, setProfile] = useState<StrategyProfileName>("quality93b");
   const [biasData, setBiasData] = useState<DailyBtcBiasResponse | null>(null);
   const [biasLoading, setBiasLoading] = useState(true);
   const [screenerData, setScreenerData] = useState<ScreenerResponse | null>(null);
@@ -117,7 +121,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
       try {
         const [biasRes, scanRes] = await Promise.all([
           fetchDailyBtcBias(),
-          fetchScanner({ minVolume, limit, cryptoOnly, forceRefresh }),
+          fetchScanner({ profile, minVolume, limit, cryptoOnly, forceRefresh }),
         ]);
         setBiasData(biasRes);
         setScreenerData(scanRes);
@@ -136,7 +140,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
         setScreenerLoading(false);
       }
     },
-    [minVolume, limit, cryptoOnly, biasData, selectedSymbol]
+    [profile, minVolume, limit, cryptoOnly, biasData, selectedSymbol]
   );
 
   useEffect(() => {
@@ -148,7 +152,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
 
     Promise.all([
       fetchDailyBtcBias(controller.signal),
-      fetchScanner({ minVolume, limit, cryptoOnly }, controller.signal),
+      fetchScanner({ profile, minVolume, limit, cryptoOnly }, controller.signal),
     ])
       .then(([biasRes, scanRes]) => {
         if (!active) return;
@@ -171,7 +175,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
       active = false;
       controller.abort();
     };
-  }, [minVolume, limit, cryptoOnly]);
+  }, [profile, minVolume, limit, cryptoOnly]);
 
   useEffect(() => {
     if (!selectedSymbol) return;
@@ -180,7 +184,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
     setDetailLoading(true);
     setDetailErr(null);
 
-    fetchScannerCoinDetail(selectedSymbol, false, controller.signal)
+    fetchScannerCoinDetail(selectedSymbol, false, controller.signal, profile)
       .then((res) => {
         if (!active) return;
         setDetailData(res);
@@ -200,7 +204,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
       active = false;
       controller.abort();
     };
-  }, [selectedSymbol]);
+  }, [selectedSymbol, profile]);
 
   const handleRefreshBias = async () => {
     setErrorMsg(null);
@@ -209,6 +213,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
       const updated = await refreshDailyBtcBias();
       setBiasData(updated);
       const scanRes = await fetchScanner({
+        profile,
         minVolume,
         limit,
         cryptoOnly,
@@ -380,6 +385,37 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
         </div>
 
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px" }}>
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "5px",
+              fontSize: "12px",
+              color: "#d1d4dc",
+            }}
+          >
+            <span style={{ color: "#9598a1" }}>Profile</span>
+            <select
+              value={profile}
+              onChange={(e) => {
+                setProfile(e.target.value as StrategyProfileName);
+              }}
+              style={{
+                background: "#131722",
+                color: "#d1d4dc",
+                border: "1px solid #363a45",
+                borderRadius: "4px",
+                padding: "3px 6px",
+                fontSize: "12px",
+              }}
+            >
+              {STRATEGY_PROFILE_NAMES.map((name) => (
+                <option key={name} value={name}>
+                  {STRATEGY_PROFILES[name].label}
+                </option>
+              ))}
+            </select>
+          </label>
           <label
             style={{
               display: "inline-flex",
@@ -644,7 +680,10 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
               fontSize: "12px",
             }}
           >
-            <strong>2-Stage Ranked Universe</strong>
+            <strong>
+              2-Stage Ranked Universe (Profile:{" "}
+              {STRATEGY_PROFILES[screenerData?.profile ?? profile].label})
+            </strong>
             <span style={{ color: "#9598a1" }}>
               {screenerData
                 ? `${String(screenerData.scannedCount)} scanned of ${String(screenerData.universeSize)} qualified pairs`
@@ -954,7 +993,8 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
               {/* Section 1: Confirmed Live Entries */}
               <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                 <div style={{ fontSize: "11px", fontWeight: 700, color: "#9598a1" }}>
-                  CONFIRMED LIVE ENTRIES ({String(detailData.liveEntries.length)})
+                  CONFIRMED LIVE ENTRIES ({String(detailData.liveEntries.length)} · Profile:{" "}
+                  {STRATEGY_PROFILES[detailData.profile ?? profile].label})
                 </div>
                 {detailData.liveEntries.length === 0 ? (
                   <div

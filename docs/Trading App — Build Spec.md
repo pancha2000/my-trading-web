@@ -145,10 +145,10 @@ SMC/ICT has many variants; these are the owner's rules for v1. A detector may no
 **6.3 Order Block (OB)**
 
 - Trigger: a confirmed BOS or CHoCH. The impulse leg starts at the candle with the lowest low (bullish) or highest high (bearish) between the opposing pivot and the breaking candle. Call its index `o`.
-- Bullish OB: find the first displacement candle `d >= o` that closes above the previous candle's high. The OB is the last bearish candle (close below open) with index in `[o, d-1]`. If none, look up to 3 candles before `o`. If still none, no OB for this event. Bearish OB is the mirror.
+- Bullish OB: find the first impulse expansion candle `d >= o` that closes above the previous candle's high. The OB is the last bearish candle (close below open) with index in `[o, d-1]`. If none, look up to 3 candles before `o`. If still none, no OB for this event. Bearish OB is the mirror.
 - Zone: the candle **body** by default; a setting switches to the full high-low range.
 - Mark the OB **valid** when the impulse leg also contains an FVG in the same direction; otherwise **weak**. A setting can hide weak ones.
-- Mitigation: the OB is **tested** each time price enters the zone, and **invalidated** when a candle closes beyond its far edge (below the low for bullish, above the high for bearish). Invalidated OBs are removed from the chart.
+- Mitigation: the OB is **tested** each time price enters the zone, and **invalidated** when a candle body closes beyond the far edge of the active zone (below `bodyLow` in body mode, below `wickLow` in wick mode, with the mirror for bearish, plus an explicit override setting). Invalidated OBs are removed from the chart.
 
 **6.4 Liquidity**
 
@@ -197,7 +197,7 @@ Every detector is built test-first, and the most important test proves that noth
 | FVG | Gap smaller than min size | Ignored |
 | FVG | Close beyond far edge | Status filled, hidden |
 | OB | Bullish BOS with a prior down candle at the leg origin | OB on that candle, body zone |
-| OB | Close below OB low | Invalidated, removed |
+| OB | Body close beyond active OB far edge (body low/high in body mode, wick low/high in wick mode) | Invalidated, removed |
 
 A phase is accepted only when all tests pass and the owner has checked the layer on a live chart.
 

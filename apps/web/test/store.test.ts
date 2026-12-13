@@ -3,8 +3,11 @@ import {
   applyLayerPreset,
   DEFAULT_LAYER_SETTINGS,
   detectLayerPreset,
+  inferStrategyProfileFromLayers,
   loadPersistedSettings,
+  migratePersistedSettings,
   savePersistedSettings,
+  SETTINGS_SCHEMA_VERSION,
   useChartStore,
   type LayerSettings,
 } from "../src/store/useChartStore.js";
@@ -163,6 +166,7 @@ describe("useChartStore persistence and presets", () => {
         shockGuard: false,
         useHybridConfluence: false,
         twoZoneSplit: true,
+        fvgMaxMitigationPct: 0.65,
         showHistory: true,
         maxItems: 8,
         entryColor: "#555555",
@@ -193,10 +197,12 @@ describe("useChartStore persistence and presets", () => {
 
     savePersistedSettings(
       {
+        version: SETTINGS_SCHEMA_VERSION,
         symbol: "ETHUSDT",
         timeframe: "1h",
         logScale: true,
         autoScale: false,
+        strategyProfile: "custom",
         layers: customLayers,
       },
       storage
@@ -204,10 +210,12 @@ describe("useChartStore persistence and presets", () => {
 
     const loaded = loadPersistedSettings(storage);
     expect(loaded).toEqual({
+      version: SETTINGS_SCHEMA_VERSION,
       symbol: "ETHUSDT",
       timeframe: "1h",
       logScale: true,
       autoScale: false,
+      strategyProfile: "custom",
       layers: customLayers,
     });
   });
@@ -484,5 +492,57 @@ describe("useChartStore persistence and presets", () => {
     useChartStore.getState().exitInspectMode();
     expect(useChartStore.getState().chartMode).toBe("manual");
     expect(useChartStore.getState().inspectState).toBeNull();
+  });
+
+  it("migrates legacy v21 settings with setupRequireHtf/requireHtf to v22 htfMode and tracks strategyProfile", () => {
+    const storage = createMemoryStorage();
+    expect(SETTINGS_SCHEMA_VERSION).toBe(22);
+
+    storage.setItem(
+      "trading-app:settings:v21",
+      JSON.stringify({
+        symbol: "solusdt",
+        timeframe: "4h",
+        logScale: false,
+        autoScale: true,
+        layers: {
+          tradeSetup: {
+            requireHtf: true,
+            minScore: 60,
+          },
+        },
+      })
+    );
+
+    const migrated = loadPersistedSettings(storage);
+    expect(migrated.version).toBe(22);
+    expect(migrated.symbol).toBe("SOLUSDT");
+    expect(migrated.layers.tradeSetup.htfMode).toBe("required");
+    expect("requireHtf" in migrated.layers.tradeSetup).toBe(false);
+
+    const migratedLegacyFalse = migratePersistedSettings(
+      {
+        layers: {
+          tradeSetup: {
+            setupRequireHtf: false,
+          },
+        },
+      },
+      "trading-app:settings:v21"
+    );
+    expect(migratedLegacyFalse.layers.tradeSetup.htfMode).toBe("score");
+
+    useChartStore.getState().applyStrategyProfile("quality93b");
+    const qState = useChartStore.getState();
+    expect(qState.strategyProfile).toBe("quality93b");
+    expect(qState.layers.tradeSetup.minScore).toBe(60);
+    expect(qState.layers.tradeSetup.twoZoneSplit).toBe(true);
+    expect(inferStrategyProfileFromLayers(qState.layers)).toBe("quality93b");
+
+    useChartStore.getState().applyStrategyProfile("default");
+    expect(useChartStore.getState().strategyProfile).toBe("default");
+    expect(
+      inferStrategyProfileFromLayers(useChartStore.getState().layers)
+    ).toBe("default");
   });
 });

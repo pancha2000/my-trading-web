@@ -1,13 +1,18 @@
 import { useMemo, useState } from "react";
 import {
+  STRATEGY_PROFILES,
+  STRATEGY_PROFILE_NAMES,
   TIMEFRAMES,
   aggregateMatrixRows,
   computeTradeNetR,
+  getStrategyProfile,
   type BacktestMetrics,
   type EquityPoint,
+  type StrategyProfileName,
   type Timeframe,
   type TradeEntryMode,
   type TradeExitMode,
+  type TradeHtfMode,
 } from "@trading-app/engine";
 import {
   runServerBacktest,
@@ -24,6 +29,7 @@ export interface BacktestViewProps {
 const RR_CHOICES = [1, 1.5, 2, 2.5] as const;
 const ENTRY_CHOICES: readonly TradeEntryMode[] = ["midpoint", "nearEdge"];
 const SL_BUF_CHOICES = [0.1, 0.2, 0.3] as const;
+const HTF_MODE_CHOICES: readonly TradeHtfMode[] = ["score", "required"];
 const BOOL_CHOICES = [false, true] as const;
 
 function formatUtcDate(sec: number | null): string {
@@ -150,6 +156,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
 
   const [symbol, setSymbol] = useState(storeSymbol || "BTCUSDT");
   const [interval, setInterval] = useState<Timeframe>(storeTimeframe);
+  const [profile, setProfile] = useState<StrategyProfileName>("default");
   const [candleLimit, setCandleLimit] = useState(10_000);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -160,9 +167,9 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
     "nearEdge",
   ]);
   const [slAtrBuffers, setSlAtrBuffers] = useState<number[]>([0.1, 0.2, 0.3]);
-  const [requireHtfOptions, setRequireHtfOptions] = useState<boolean[]>([
-    false,
-    true,
+  const [htfModes, setHtfModes] = useState<TradeHtfMode[]>([
+    "score",
+    "required",
   ]);
   const [requireKillZoneOptions, setRequireKillZoneOptions] = useState<
     boolean[]
@@ -182,6 +189,22 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
   const [matrixTfFilter, setMatrixTfFilter] = useState<
     "all" | "4h" | "1h" | "15m"
   >("all");
+
+  const handleSelectProfile = (nextProfile: StrategyProfileName) => {
+    setProfile(nextProfile);
+    const cfg = getStrategyProfile(nextProfile).config;
+    setStrictMode(cfg.setupStrictMode);
+    setExitMode(cfg.setupExitMode);
+    setTriggerLookbackBars(cfg.triggerLookbackBars);
+    setMaxRiskAtr(cfg.setupMaxRiskAtr);
+    setMinRiskPct(cfg.setupMinRiskPct);
+    setMinScore(cfg.setupMinScore);
+    setRequireRejectionBody(cfg.setupRequireRejectionBody);
+    setShockGuard(cfg.setupShockGuard);
+    setUseHybridConfluence(cfg.setupUseHybridConfluence);
+    setTwoZoneSplit(cfg.setupTwoZoneSplit);
+    setHtfModes([cfg.setupHtfMode]);
+  };
 
   const [loading, setLoading] = useState(false);
   const [matrixLoading, setMatrixLoading] = useState(false);
@@ -209,6 +232,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
     setErrorMsg(null);
     try {
       const data = await runServerBacktest({
+        profile,
         symbol,
         interval,
         candleLimit,
@@ -218,7 +242,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
           strictMode,
           exitMode,
           triggerLookbackBars,
-          htfMode: requireHtfOptions.includes(true) ? "required" : "score",
+          htfMode: htfModes.includes("required") ? "required" : "score",
           maxRiskAtr,
           minRiskPct,
           minScore,
@@ -230,7 +254,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
         minRrValues,
         entryModes,
         slAtrBuffers,
-        requireHtfOptions,
+        htfModes,
         requireKillZoneOptions,
         dcaOptions,
         runWalkForward,
@@ -358,6 +382,29 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
               alignItems: "flex-end",
             }}
           >
+            <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px" }}>
+              <span>Profile</span>
+              <select
+                value={profile}
+                onChange={(e) => {
+                  handleSelectProfile(e.target.value as StrategyProfileName);
+                }}
+                style={{
+                  background: "#131722",
+                  color: "#f0f3fa",
+                  border: "1px solid #363a45",
+                  borderRadius: "4px",
+                  padding: "5px 8px",
+                }}
+              >
+                {STRATEGY_PROFILE_NAMES.map((name) => (
+                  <option key={name} value={name}>
+                    {STRATEGY_PROFILES[name].label} ({name})
+                  </option>
+                ))}
+              </select>
+            </label>
+
             <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px" }}>
               <span>Symbol</span>
               <select
@@ -787,18 +834,18 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
             </div>
 
             <div>
-              <div style={{ color: "#9598a1", marginBottom: "4px" }}>Require HTF alignment</div>
+              <div style={{ color: "#9598a1", marginBottom: "4px" }}>HTF mode</div>
               <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-                {BOOL_CHOICES.map((flag) => (
-                  <label key={String(flag)} style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+                {HTF_MODE_CHOICES.map((mode) => (
+                  <label key={mode} style={{ display: "flex", gap: "4px", alignItems: "center" }}>
                     <input
                       type="checkbox"
-                      checked={requireHtfOptions.includes(flag)}
+                      checked={htfModes.includes(mode)}
                       onChange={() => {
-                        toggleItem(requireHtfOptions, flag, setRequireHtfOptions);
+                        toggleItem(htfModes, mode, setHtfModes);
                       }}
                     />
-                    <span>{flag ? "True" : "False"}</span>
+                    <span>{mode === "required" ? "Required" : "Score"}</span>
                   </label>
                 ))}
               </div>
@@ -891,7 +938,8 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
               }}
             >
               <strong>
-                Multi-Symbol Walk-Forward Matrix (70% Train / 30% Test ·{" "}
+                Multi-Symbol Walk-Forward Matrix (Profile:{" "}
+                {matrixResult.profile ?? "default"} · 70% Train / 30% Test ·{" "}
                 {(matrixResult.feeRatePerSide * 100).toFixed(2)}% fee +{" "}
                 {(matrixResult.slippageRatePerSide * 100).toFixed(2)}% slippage / side)
               </strong>
@@ -1077,12 +1125,12 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
               }}
             >
               <MetricsCard
-                title="Baseline (DCA Off)"
+                title={`Baseline (DCA Off · Profile: ${result.profile})`}
                 metrics={result.dcaOff.metrics}
                 accentColor="#2962ff"
               />
               <MetricsCard
-                title="Safe DCA On (max 2 × 0.5x)"
+                title={`Safe DCA On (Profile: ${result.profile})`}
                 metrics={result.dcaOn.metrics}
                 accentColor="#26a69a"
               />
@@ -1235,7 +1283,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                   }}
                 >
                   <strong>
-                    Walk-Forward Validation (70% Train / 30% Out-of-Sample Test)
+                    Walk-Forward Validation (Profile: {result.profile} · 70% Train / 30% Out-of-Sample Test)
                   </strong>
                   <span
                     style={{
@@ -1259,8 +1307,8 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                   Best Train Params: Min R:R{" "}
                   <strong>{String(result.walkForward.bestParams.minRr)}R</strong> ·{" "}
                   <strong>{result.walkForward.bestParams.entryMode}</strong> · SL{" "}
-                  <strong>{String(result.walkForward.bestParams.slAtrBuffer)} ATR</strong> · Req HTF{" "}
-                  <strong>{String(result.walkForward.bestParams.requireHtf)}</strong> · Req KZ{" "}
+                  <strong>{String(result.walkForward.bestParams.slAtrBuffer)} ATR</strong> · HTF{" "}
+                  <strong>{result.walkForward.bestParams.htfMode}</strong> · Req KZ{" "}
                   <strong>{String(result.walkForward.bestParams.requireKillZone)}</strong> · DCA{" "}
                   <strong>{result.walkForward.bestParams.dcaEnabled ? "On" : "Off"}</strong>
                 </div>
@@ -1306,7 +1354,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                       <th>Min R:R</th>
                       <th>Entry</th>
                       <th>SL ATR</th>
-                      <th>Req HTF</th>
+                      <th>HTF</th>
                       <th>Req KZ</th>
                       <th>DCA</th>
                       <th>Trades</th>
@@ -1324,7 +1372,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                         <td>{String(row.params.minRr)}R</td>
                         <td>{row.params.entryMode}</td>
                         <td>{String(row.params.slAtrBuffer)}</td>
-                        <td>{row.params.requireHtf ? "yes" : "no"}</td>
+                        <td>{row.params.htfMode}</td>
                         <td>{row.params.requireKillZone ? "yes" : "no"}</td>
                         <td>{row.params.dcaEnabled ? "on" : "off"}</td>
                         <td>{String(row.metrics.totalTrades)}</td>

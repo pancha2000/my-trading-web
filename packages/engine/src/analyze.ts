@@ -16,7 +16,10 @@ import {
 import { detectSrZones } from "./sr.js";
 import { detectMarketStructure } from "./structure.js";
 import { detectSwings } from "./swings.js";
-import { detectTradeSetups } from "./tradeSetup.js";
+import {
+  detectTradeSetups,
+  type TradeSetupHtfContext,
+} from "./tradeSetup.js";
 import { detectOrderFlow } from "./orderFlow.js";
 import { detectVolumeProfile } from "./volumeProfile.js";
 import { detectEstimatedLiquidations } from "./liquidations.js";
@@ -34,7 +37,8 @@ import {
 export function analyze(
   candles: readonly Candle[],
   config: EngineConfig = DEFAULT_ENGINE_CONFIG,
-  nyTimeResolver: NyTimeResolver = createIntlNyTimeResolver()
+  nyTimeResolver: NyTimeResolver = createIntlNyTimeResolver(),
+  htfContext?: TradeSetupHtfContext
 ): AnalysisResult {
   const atr = computeAtr(candles, 14);
   const internalSwings = detectSwings(
@@ -110,7 +114,7 @@ export function analyze(
       srZones,
       orderFlow,
     },
-    config
+    htfContext ? { ...config, htfContext } : config
   );
   const lastCandle = candles[candles.length - 1];
 

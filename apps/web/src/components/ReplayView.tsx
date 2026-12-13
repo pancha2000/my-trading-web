@@ -19,7 +19,6 @@ import {
   SESSION_LABELS,
   TIMEFRAMES,
   analyze,
-  applyHtfAlignmentToTradeSetups,
   computeTradeSetupStats,
   filterClosedHtfCandles,
   getActivePremiumDiscount,
@@ -360,11 +359,6 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
 
   const engineConfig = useMemo(() => layersToEngineConfig(layers), [layers]);
 
-  const analysis = useMemo(() => {
-    if (visibleCandles.length === 0) return null;
-    return analyze(visibleCandles, engineConfig);
-  }, [visibleCandles, engineConfig]);
-
   const htfOverlays: HtfOverlayResult[] = useMemo(() => {
     const lastLtf = visibleCandles[visibleCandles.length - 1];
     if (
@@ -419,6 +413,32 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     layers.breakers.hideWeak,
     layers.breakers.hideInvalidated,
     engineConfig,
+  ]);
+
+  const analysis = useMemo(() => {
+    if (visibleCandles.length === 0) return null;
+    const htfEnabled =
+      (layers.htf.enabled || layers.tradeSetup.enabled) &&
+      htfOverlays.length > 0;
+    return analyze(
+      visibleCandles,
+      engineConfig,
+      undefined,
+      htfEnabled
+        ? {
+            overlays: htfOverlays,
+            enabled: true,
+            mode: layers.tradeSetup.htfMode,
+          }
+        : undefined
+    );
+  }, [
+    visibleCandles,
+    engineConfig,
+    htfOverlays,
+    layers.htf.enabled,
+    layers.tradeSetup.enabled,
+    layers.tradeSetup.htfMode,
   ]);
 
   useEffect(() => {
@@ -594,18 +614,13 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
     sessionsPrimitiveRef.current?.setSessions(
       buildSessionsRenderConfig(analysis, timeframe, layers.sessions, currentPrice)
     );
-    const alignedSetups = analysis
-      ? applyHtfAlignmentToTradeSetups(
-          analysis.tradeSetups,
-          htfOverlays,
-          layers.htf.enabled || layers.tradeSetup.enabled,
-          layers.tradeSetup.htfMode,
-          layers.tradeSetup.minScore
-        )
-      : [];
     const visibleSetups =
       layers.tradeSetup.enabled && analysis
-        ? selectTradeSetups(alignedSetups, layers.tradeSetup.maxItems, true)
+        ? selectTradeSetups(
+            analysis.tradeSetups,
+            layers.tradeSetup.maxItems,
+            true
+          )
         : [];
     tradeSetupPrimitiveRef.current?.setSetups({
       setups: visibleSetups,
@@ -679,22 +694,8 @@ export function ReplayView({ onExitReplay }: ReplayViewProps) {
 
   const debugSetups = useMemo(() => {
     if (!analysis) return [];
-    const aligned = applyHtfAlignmentToTradeSetups(
-      analysis.tradeSetups,
-      htfOverlays,
-      layers.htf.enabled || layers.tradeSetup.enabled,
-      layers.tradeSetup.htfMode,
-      layers.tradeSetup.minScore
-    );
-    return [...aligned].reverse();
-  }, [
-    analysis,
-    htfOverlays,
-    layers.htf.enabled,
-    layers.tradeSetup.enabled,
-    layers.tradeSetup.htfMode,
-    layers.tradeSetup.minScore,
-  ]);
+    return [...analysis.tradeSetups].reverse();
+  }, [analysis]);
 
   const setupStats = useMemo(
     () => computeTradeSetupStats(debugSetups),

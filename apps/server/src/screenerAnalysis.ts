@@ -1,18 +1,18 @@
 import {
-  PHASE93B_QUALITY_CONFIG,
   analyze,
   buildScenarioMap,
   detectPreEntryWatchPlans,
   evaluateMtfLiveEntries,
   formatAiSnapshot,
   getCurrentMarketTrend,
-  applyHtfAlignmentToTradeSetups,
+  getStrategyProfile,
   type AnalysisResult,
   type Candle,
   type DailyBtcBiasResult,
   type MtfLiveEntry,
   type PreEntryWatchPlan,
   type ScenarioMapResult,
+  type StrategyProfileName,
   type TrendDirection,
 } from "@trading-app/engine";
 import type { DerivativesSnapshot } from "./types.js";
@@ -40,6 +40,7 @@ export interface ScreenerCoinRow {
 }
 
 export interface ScreenerAnalyzeCoinInput {
+  readonly profile?: StrategyProfileName;
   readonly symbol: string;
   readonly lastPrice: number;
   readonly priceChangePercent: number;
@@ -54,6 +55,7 @@ export interface ScreenerAnalyzeCoinInput {
 }
 
 export interface CoinDetailAnalyzeInput {
+  readonly profile?: StrategyProfileName;
   readonly symbol: string;
   readonly d1Candles: readonly Candle[];
   readonly h4Candles: readonly Candle[];
@@ -121,8 +123,13 @@ function computePoiProximityAtr(
 export function computeScreenerCoinRowPure(
   input: ScreenerAnalyzeCoinInput
 ): ScreenerCoinRow {
-  const d1Analysis = analyze(input.d1Candles, PHASE93B_QUALITY_CONFIG);
-  const h4Analysis = analyze(input.h4Candles, PHASE93B_QUALITY_CONFIG);
+  const cfg = getStrategyProfile(input.profile ?? "quality93b").config;
+  const d1Analysis = analyze(input.d1Candles, cfg);
+  const h4Analysis = analyze(input.h4Candles, cfg, undefined, {
+    overlays: [{ htf: "1d", rawAnalysis: d1Analysis }],
+    enabled: true,
+    mode: cfg.setupHtfMode,
+  });
 
   const d1Trend = getCurrentMarketTrend(d1Analysis);
   const h4Trend = getCurrentMarketTrend(h4Analysis);
@@ -210,13 +217,12 @@ export function computeScreenerCoinRowPure(
     }
   }
 
-  const live4hSetups = applyHtfAlignmentToTradeSetups(
-    h4Analysis.tradeSetups,
-    [{ htf: "1d", rawAnalysis: d1Analysis }],
-    true,
-    "required",
-    PHASE93B_QUALITY_CONFIG.setupMinScore
-  ).filter((s) => s.status === "active" || s.status === "pending");
+  const live4hSetups = h4Analysis.tradeSetups.filter(
+    (s) =>
+      (s.status === "active" || s.status === "pending") &&
+      s.score >= cfg.setupMinScore &&
+      (cfg.setupHtfMode !== "required" || s.htfAligned)
+  );
   const topSetup = live4hSetups[live4hSetups.length - 1];
 
   const watchPlans = detectPreEntryWatchPlans({
@@ -256,10 +262,27 @@ export function computeScreenerCoinRowPure(
 export function computeCoinDetailPure(
   input: CoinDetailAnalyzeInput
 ): CoinDetailComputed {
-  const d1Analysis = analyze(input.d1Candles, PHASE93B_QUALITY_CONFIG);
-  const h4Analysis = analyze(input.h4Candles, PHASE93B_QUALITY_CONFIG);
-  const h1Analysis = analyze(input.h1Candles, PHASE93B_QUALITY_CONFIG);
-  const m15Analysis = analyze(input.m15Candles, PHASE93B_QUALITY_CONFIG);
+  const profileName: StrategyProfileName = input.profile ?? "quality93b";
+  const cfg = getStrategyProfile(profileName).config;
+  const d1Analysis = analyze(input.d1Candles, cfg);
+  const h4Analysis = analyze(input.h4Candles, cfg, undefined, {
+    overlays: [{ htf: "1d", rawAnalysis: d1Analysis }],
+    enabled: true,
+    mode: cfg.setupHtfMode,
+  });
+  const h1Analysis = analyze(input.h1Candles, cfg, undefined, {
+    overlays: [{ htf: "4h", rawAnalysis: h4Analysis }],
+    enabled: true,
+    mode: cfg.setupHtfMode,
+  });
+  const m15Analysis = analyze(input.m15Candles, cfg, undefined, {
+    overlays: [
+      { htf: "4h", rawAnalysis: h4Analysis },
+      { htf: "1h", rawAnalysis: h1Analysis },
+    ],
+    enabled: true,
+    mode: cfg.setupHtfMode,
+  });
 
   const lastPrice =
     input.m15Candles[input.m15Candles.length - 1]?.close ??
@@ -286,6 +309,8 @@ export function computeCoinDetailPure(
 
   const liveEntries = evaluateMtfLiveEntries({
     symbol: input.symbol,
+    profile: profileName,
+    config: cfg,
     currentPrice: lastPrice,
     d1Analysis,
     h4Analysis,

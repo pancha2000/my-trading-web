@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["../apps/server/node_modules/@types/node"],
+    "baseUrl": ".",
+    "paths": {
+      "@trading-app/engine": ["../packages/engine/dist/index.d.ts"]
+    }
+  },
+  "include": ["./*.ts"]
+}

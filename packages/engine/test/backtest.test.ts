@@ -48,7 +48,7 @@ describe("headless backtest runner, sweep & walk-forward (Phase 7)", () => {
       minRrValues: [1, 1.5, 2],
       entryModes: ["midpoint", "nearEdge"],
       slAtrBuffers: [0.1, 0.2],
-      requireHtfOptions: [false, true],
+      htfModes: ["score", "required"],
       requireKillZoneOptions: [false],
       dcaOptions: [false, true],
       runWalkForward: true,
@@ -90,7 +90,7 @@ describe("headless backtest runner, sweep & walk-forward (Phase 7)", () => {
       minRr: 1.5,
       entryMode: "midpoint" as const,
       slAtrBuffer: 0.1,
-      requireHtf: false,
+      htfMode: "score" as const,
       requireKillZone: false,
       dcaEnabled: false,
     };
@@ -237,7 +237,6 @@ describe("headless backtest runner, sweep & walk-forward (Phase 7)", () => {
       slAtrBuffer: 0.1,
       maxRiskAtr: 3.0,
       requireRejectionBody: true,
-      requireHtf: false,
       requireKillZone: false,
       dcaEnabled: true,
     };

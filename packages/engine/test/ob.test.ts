@@ -156,7 +156,7 @@ describe("detectOrderBlocks", () => {
     expect(selectOrderBlocks(after5, 97, false, 10)).toEqual([]);
   });
 
-  it("supports obInvalidateMode: 'wick' (default) vs 'body' invalidation thresholds", () => {
+  it("defaults invalidation to match the drawn/traded zone (body in body mode, wick in wick mode) and supports explicit overrides (F20)", () => {
     // Bullish OB candle at idx 1: open=106, high=108, low=96, close=101 -> bodyLow=101, wickLow=96
     const candles = [
       bar(0, 105, 110, 104, 108),
@@ -167,21 +167,41 @@ describe("detectOrderBlocks", () => {
     ];
     const brk = makeBreak(candles[0]?.time ?? 0, candles[2]?.time ?? 0, "bullish");
 
-    const wickModeAfter3 = detectOrderBlocks(candles.slice(0, 4), [brk], [], {
+    // Default (obUseWick=false, obInvalidateMode omitted): invalidates on bodyLow (spec 6.3)
+    const defaultAfter3 = detectOrderBlocks(candles.slice(0, 4), [brk], []);
+    expect(defaultAfter3[0]?.status).toBe("invalidated");
+    expect(defaultAfter3[0]?.invalidatedAt).toBe(candles[3]?.time);
+
+    // Wick zone mode (obUseWick=true, obInvalidateMode omitted): invalidates on wickLow
+    const defaultWickZoneAfter3 = detectOrderBlocks(
+      candles.slice(0, 4),
+      [brk],
+      [],
+      { obUseWick: true }
+    );
+    expect(defaultWickZoneAfter3[0]?.status).toBe("tested");
+    const defaultWickZoneAfter4 = detectOrderBlocks(candles, [brk], [], {
+      obUseWick: true,
+    });
+    expect(defaultWickZoneAfter4[0]?.status).toBe("invalidated");
+    expect(defaultWickZoneAfter4[0]?.invalidatedAt).toBe(candles[4]?.time);
+
+    // Explicit overrides still work cleanly
+    const explicitWickAfter3 = detectOrderBlocks(candles.slice(0, 4), [brk], [], {
       obInvalidateMode: "wick",
     });
-    expect(wickModeAfter3[0]?.status).toBe("tested");
+    expect(explicitWickAfter3[0]?.status).toBe("tested");
 
-    const bodyModeAfter3 = detectOrderBlocks(candles.slice(0, 4), [brk], [], {
+    const explicitBodyAfter3 = detectOrderBlocks(candles.slice(0, 4), [brk], [], {
       obInvalidateMode: "body",
     });
-    expect(bodyModeAfter3[0]?.status).toBe("invalidated");
-    expect(bodyModeAfter3[0]?.invalidatedAt).toBe(candles[3]?.time);
+    expect(explicitBodyAfter3[0]?.status).toBe("invalidated");
+    expect(explicitBodyAfter3[0]?.invalidatedAt).toBe(candles[3]?.time);
 
-    const wickModeAfter4 = detectOrderBlocks(candles, [brk], [], {
+    const explicitWickAfter4 = detectOrderBlocks(candles, [brk], [], {
       obInvalidateMode: "wick",
     });
-    expect(wickModeAfter4[0]?.status).toBe("invalidated");
-    expect(wickModeAfter4[0]?.invalidatedAt).toBe(candles[4]?.time);
+    expect(explicitWickAfter4[0]?.status).toBe("invalidated");
+    expect(explicitWickAfter4[0]?.invalidatedAt).toBe(candles[4]?.time);
   });
 });

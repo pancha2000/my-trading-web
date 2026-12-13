@@ -65,6 +65,7 @@ export interface TradeSetupConfig {
   readonly setupShockGuard?: boolean;
   readonly setupUseHybridConfluence?: boolean;
   readonly setupTwoZoneSplit?: boolean;
+  readonly setupFvgMaxMitigationPct?: number;
   readonly vpLookbackCandles?: number;
   readonly vpBins?: number;
   readonly htfContext?: TradeSetupHtfContext;
@@ -94,8 +95,10 @@ interface PoiCandidate {
   readonly kind: TradePoiKind;
   readonly id: string;
   readonly direction: "bullish" | "bearish";
-  readonly low: number;
-  readonly high: number;
+  readonly initialLow: number;
+  readonly initialHigh: number;
+  low: number;
+  high: number;
   readonly legOriginLow: number;
   readonly legOriginHigh: number;
   readonly formedAt: number;
@@ -103,6 +106,33 @@ interface PoiCandidate {
   readonly hasValidBonus: boolean;
   readonly hasDisplacementOrigin: boolean;
   readonly originTime: number;
+}
+
+function isPoiEligibleForSetup(
+  p: PoiCandidate,
+  fvgMaxMitigationPct: number
+): boolean {
+  if (p.kind !== "fvg") return true;
+  const initialSpan = p.initialHigh - p.initialLow;
+  if (initialSpan <= 0 || p.high <= p.low) return false;
+  const mitigatedRatio = 1 - (p.high - p.low) / initialSpan;
+  return mitigatedRatio <= fvgMaxMitigationPct + 1e-9;
+}
+
+function shrinkActiveFvgPois(
+  activePois: readonly PoiCandidate[],
+  candle: Candle
+): void {
+  for (const p of activePois) {
+    if (p.kind !== "fvg") continue;
+    if (p.direction === "bullish") {
+      if (candle.low < p.high) {
+        p.high = Math.max(p.initialLow, Math.min(p.high, candle.low));
+      }
+    } else if (candle.high > p.low) {
+      p.low = Math.min(p.initialHigh, Math.max(p.low, candle.high));
+    }
+  }
 }
 
 interface TargetCandidate {
@@ -676,6 +706,14 @@ export function detectTradeSetupsWithDiagnostics(
     DEFAULT_ENGINE_CONFIG.setupUseHybridConfluence;
   const twoZoneSplit =
     config.setupTwoZoneSplit ?? DEFAULT_ENGINE_CONFIG.setupTwoZoneSplit;
+  const fvgMaxMitigationPct = Math.max(
+    0,
+    Math.min(
+      1,
+      config.setupFvgMaxMitigationPct ??
+        DEFAULT_ENGINE_CONFIG.setupFvgMaxMitigationPct
+    )
+  );
   const vpLookbackCandles =
     config.vpLookbackCandles ?? DEFAULT_ENGINE_CONFIG.vpLookbackCandles;
   const vpBins = config.vpBins ?? DEFAULT_ENGINE_CONFIG.vpBins;
@@ -746,6 +784,8 @@ export function detectTradeSetupsWithDiagnostics(
       kind: "ob",
       id: ob.id,
       direction: ob.direction,
+      initialLow: ob.low,
+      initialHigh: ob.high,
       low: ob.low,
       high: ob.high,
       legOriginLow: legExt.low,
@@ -769,6 +809,8 @@ export function detectTradeSetupsWithDiagnostics(
       kind: "breaker",
       id: brk.id,
       direction: brk.direction,
+      initialLow: brk.low,
+      initialHigh: brk.high,
       low: brk.low,
       high: brk.high,
       legOriginLow: legExt.low,
@@ -799,6 +841,8 @@ export function detectTradeSetupsWithDiagnostics(
       kind: "fvg",
       id: fvg.id,
       direction: fvg.direction,
+      initialLow: fvg.initialLow,
+      initialHigh: fvg.initialHigh,
       low: fvg.initialLow,
       high: fvg.initialHigh,
       legOriginLow: legExt.low,
@@ -1277,6 +1321,7 @@ export function detectTradeSetupsWithDiagnostics(
 
         for (const p of activePois) {
           if (p.direction !== majorTrend) continue;
+          if (!isPoiEligibleForSetup(p, fvgMaxMitigationPct)) continue;
           if (setup.usedDcaTriggerIds.has(p.id)) continue;
           const addPrice =
             entryMode === "nearEdge"
@@ -1316,7 +1361,8 @@ export function detectTradeSetupsWithDiagnostics(
       }
     }
 
-    // 4. Evaluate whether a new setup forms on candle i close
+    // 4. Evaluate whether a new setup forms on candle i close (then causally shrink FVG POIs)
+    try {
     funnel.totalBars += 1;
 
     let openTradeCount = 0;
@@ -1377,6 +1423,7 @@ export function detectTradeSetupsWithDiagnostics(
     let chosenPoi: PoiCandidate | null = null;
     for (const p of activePois) {
       if (p.direction !== majorTrend) continue;
+      if (!isPoiEligibleForSetup(p, fvgMaxMitigationPct)) continue;
       if (triggeredPoiIds.has(p.id)) continue;
       if (candle.low > p.high || candle.high < p.low) continue;
       touchedAnyPoi = true;
@@ -1619,6 +1666,7 @@ export function detectTradeSetupsWithDiagnostics(
       let bestZ2Priority = -1;
       for (const p of activePois) {
         if (p.id === chosenPoi.id || p.direction !== majorTrend) continue;
+        if (!isPoiEligibleForSetup(p, fvgMaxMitigationPct)) continue;
         if (triggeredPoiIds.has(p.id)) continue;
         const candPrice =
           entryMode === "nearEdge"
@@ -1700,6 +1748,9 @@ export function detectTradeSetupsWithDiagnostics(
     };
     allSetups.push(setup);
     openSetups.push(setup);
+    } finally {
+      shrinkActiveFvgPois(activePois, candle);
+    }
   }
 
   return {

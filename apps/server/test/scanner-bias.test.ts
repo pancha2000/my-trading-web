@@ -477,10 +477,12 @@ describe("Daily BTC Bias, 2-Stage Screener, and Deep Coin routes", () => {
     );
     expect(cryptoOnlyRes.status).toBe(200);
     const cryptoBody = cryptoOnlyRes.json() as {
+      profile: string;
       dailyBtcBias: { bias: string };
       btcIntradayWarning: { active: boolean; btc24hPct: number; message: string | null };
       coins: { symbol: string }[];
     };
+    expect(cryptoBody.profile).toBe("quality93b");
     expect(cryptoBody.dailyBtcBias.bias).toBe("SELL");
     expect(cryptoBody.btcIntradayWarning.active).toBe(true);
     expect(cryptoBody.btcIntradayWarning.btc24hPct).toBeCloseTo(4.5, 2);

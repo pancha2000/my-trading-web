@@ -18,7 +18,6 @@ import {
 } from "lightweight-charts";
 import {
   TIMEFRAME_SECONDS,
-  applyHtfAlignmentToTradeSetups,
   computePositionMetrics,
   evaluatePinnedItems,
   getActivePremiumDiscount,
@@ -510,6 +509,14 @@ export function ChartCanvas() {
       ltfCandles.length === 0
     ) {
       setHtfOverlays([]);
+      if (ltfCandles.length > 0) {
+        workerClientRef.current?.analyzeHtf(
+          [],
+          ltfCandles,
+          engineConfigRef.current,
+          htfOverlayOptsRef.current
+        );
+      }
       return;
     }
 
@@ -1505,19 +1512,10 @@ export function ChartCanvas() {
       )
     );
 
-    const alignedSetups = analysisResult
-      ? applyHtfAlignmentToTradeSetups(
-          analysisResult.tradeSetups,
-          htfOverlays,
-          layers.htf.enabled || layers.tradeSetup.enabled,
-          layers.tradeSetup.htfMode,
-          layers.tradeSetup.minScore
-        )
-      : [];
     const visibleSetups =
       layers.tradeSetup.enabled && analysisResult
         ? selectTradeSetups(
-            alignedSetups,
+            analysisResult.tradeSetups,
             layers.tradeSetup.maxItems,
             layers.tradeSetup.showHistory
           )

@@ -1,7 +1,10 @@
 import { create } from "zustand";
 import {
   DEFAULT_ENGINE_CONFIG,
+  STRATEGY_PROFILES,
+  getStrategyProfile,
   isTimeframe,
+  migrateLegacyTradeHtfMode,
   type AnalysisResult,
   type EngineConfig,
   type EvaluatedPinnedItem,
@@ -12,6 +15,7 @@ import {
   type MtfLiveEntry,
   type ObInvalidateMode,
   type PinnedItem,
+  type StrategyProfileName,
   type StructureBreakScopeSetting,
   type SwingScope,
   type Timeframe,
@@ -38,8 +42,10 @@ import {
 } from "../lib/api.js";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
 
-const STORAGE_KEY = "trading-app:settings:v21";
+export const SETTINGS_SCHEMA_VERSION = 22;
+const STORAGE_KEY = "trading-app:settings:v22";
 const LEGACY_STORAGE_KEYS = [
+  "trading-app:settings:v21",
   "trading-app:settings:v20",
   "trading-app:settings:v19",
   "trading-app:settings:v18",
@@ -201,6 +207,7 @@ export interface LayerSettings {
     shockGuard: boolean;
     useHybridConfluence: boolean;
     twoZoneSplit: boolean;
+    fvgMaxMitigationPct: number;
     showHistory: boolean;
     maxItems: number;
     entryColor: string;
@@ -369,6 +376,7 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
     shockGuard: DEFAULT_ENGINE_CONFIG.setupShockGuard,
     useHybridConfluence: DEFAULT_ENGINE_CONFIG.setupUseHybridConfluence,
     twoZoneSplit: DEFAULT_ENGINE_CONFIG.setupTwoZoneSplit,
+    fvgMaxMitigationPct: DEFAULT_ENGINE_CONFIG.setupFvgMaxMitigationPct,
     showHistory: false,
     maxItems: 5,
     entryColor: "#2962ff",
@@ -397,19 +405,23 @@ export const DEFAULT_LAYER_SETTINGS: LayerSettings = {
   },
 };
 
-interface PersistedSettings {
+export interface PersistedSettings {
+  version: number;
   symbol: string;
   timeframe: Timeframe;
   logScale: boolean;
   autoScale: boolean;
+  strategyProfile: StrategyProfileName | "custom";
   layers: LayerSettings;
 }
 
 const DEFAULT_SETTINGS: PersistedSettings = {
+  version: SETTINGS_SCHEMA_VERSION,
   symbol: "BTCUSDT",
   timeframe: "15m",
   logScale: false,
   autoScale: true,
+  strategyProfile: "default",
   layers: DEFAULT_LAYER_SETTINGS,
 };
 
@@ -930,10 +942,10 @@ function mergeLayerSettings(
         50,
         DEFAULT_LAYER_SETTINGS.tradeSetup.triggerLookbackBars
       ),
-      htfMode:
-        setup?.htfMode === "required" || setup?.htfMode === "score"
-          ? setup.htfMode
-          : DEFAULT_LAYER_SETTINGS.tradeSetup.htfMode,
+      htfMode: migrateLegacyTradeHtfMode(
+        setup,
+        DEFAULT_LAYER_SETTINGS.tradeSetup.htfMode
+      ),
       entryMode:
         setup?.entryMode === "midpoint" || setup?.entryMode === "nearEdge"
           ? setup.entryMode
@@ -988,6 +1000,12 @@ function mergeLayerSettings(
         typeof setup?.twoZoneSplit === "boolean"
           ? setup.twoZoneSplit
           : DEFAULT_LAYER_SETTINGS.tradeSetup.twoZoneSplit,
+      fvgMaxMitigationPct: clampFloat(
+        setup?.fvgMaxMitigationPct,
+        0.0,
+        1.0,
+        DEFAULT_LAYER_SETTINGS.tradeSetup.fvgMaxMitigationPct
+      ),
       showHistory: pickEnabled(
         setup?.showHistory,
         DEFAULT_LAYER_SETTINGS.tradeSetup.showHistory
@@ -1082,6 +1100,97 @@ function mergeLayerSettings(
   };
 }
 
+export function inferStrategyProfileFromLayers(
+  layers: LayerSettings
+): StrategyProfileName | "custom" {
+  const ts = layers.tradeSetup;
+  for (const name of ["default", "quality93b"] as const) {
+    const cfg = STRATEGY_PROFILES[name].config;
+    if (
+      ts.strictMode === cfg.setupStrictMode &&
+      ts.exitMode === cfg.setupExitMode &&
+      ts.triggerLookbackBars === cfg.triggerLookbackBars &&
+      ts.htfMode === cfg.setupHtfMode &&
+      ts.entryMode === cfg.setupEntryMode &&
+      ts.minRr === cfg.setupMinRr &&
+      ts.slAtrBuffer === cfg.setupSlAtrBuffer &&
+      ts.maxRiskAtr === cfg.setupMaxRiskAtr &&
+      ts.minRiskPct === cfg.setupMinRiskPct &&
+      ts.minScore === cfg.setupMinScore &&
+      ts.requireRejectionBody === cfg.setupRequireRejectionBody &&
+      ts.dcaEnabled === cfg.setupDcaEnabled &&
+      ts.shockGuard === cfg.setupShockGuard &&
+      ts.useHybridConfluence === cfg.setupUseHybridConfluence &&
+      ts.twoZoneSplit === cfg.setupTwoZoneSplit &&
+      ts.fvgMaxMitigationPct === cfg.setupFvgMaxMitigationPct
+    ) {
+      return name;
+    }
+  }
+  return "custom";
+}
+
+export function migratePersistedSettings(
+  rawObj: unknown,
+  legacyKey?: string
+): PersistedSettings {
+  if (typeof rawObj !== "object" || rawObj === null) {
+    return DEFAULT_SETTINGS;
+  }
+  const parsed = rawObj as Partial<PersistedSettings>;
+  const isV21OrNewer =
+    parsed.version === SETTINGS_SCHEMA_VERSION ||
+    legacyKey === "trading-app:settings:v21";
+  const preserveVisibility =
+    isV21OrNewer ||
+    legacyKey === "trading-app:settings:v20" ||
+    legacyKey === "trading-app:settings:v19" ||
+    legacyKey === "trading-app:settings:v18" ||
+    legacyKey === "trading-app:settings:v17";
+  const migrateLegacySrDefaults =
+    !isV21OrNewer &&
+    legacyKey !== "trading-app:settings:v20" &&
+    legacyKey !== "trading-app:settings:v19" &&
+    legacyKey !== "trading-app:settings:v18";
+  const resetTradeSetupEnabled =
+    !isV21OrNewer && legacyKey !== "trading-app:settings:v20";
+
+  const layers = mergeLayerSettings(
+    parsed.layers,
+    preserveVisibility,
+    migrateLegacySrDefaults,
+    resetTradeSetupEnabled
+  );
+  const strategyProfile =
+    parsed.strategyProfile === "default" ||
+    parsed.strategyProfile === "quality93b" ||
+    parsed.strategyProfile === "custom"
+      ? parsed.strategyProfile
+      : inferStrategyProfileFromLayers(layers);
+
+  return {
+    version: SETTINGS_SCHEMA_VERSION,
+    symbol:
+      typeof parsed.symbol === "string" && parsed.symbol.length > 0
+        ? parsed.symbol.toUpperCase()
+        : DEFAULT_SETTINGS.symbol,
+    timeframe:
+      typeof parsed.timeframe === "string" && isTimeframe(parsed.timeframe)
+        ? parsed.timeframe
+        : DEFAULT_SETTINGS.timeframe,
+    logScale:
+      typeof parsed.logScale === "boolean"
+        ? parsed.logScale
+        : DEFAULT_SETTINGS.logScale,
+    autoScale:
+      typeof parsed.autoScale === "boolean"
+        ? parsed.autoScale
+        : DEFAULT_SETTINGS.autoScale,
+    strategyProfile,
+    layers,
+  };
+}
+
 export function loadPersistedSettings(
   storage: Pick<Storage, "getItem"> | undefined =
     typeof window !== "undefined" ? window.localStorage : undefined
@@ -1089,53 +1198,19 @@ export function loadPersistedSettings(
   try {
     if (!storage) return DEFAULT_SETTINGS;
     let raw = storage.getItem(STORAGE_KEY);
-    let preserveVisibility = true;
-    let migrateLegacySrDefaults = false;
-    let resetTradeSetupEnabled = false;
+    let legacyKeyFound: string | undefined;
     if (!raw) {
       for (const legacyKey of LEGACY_STORAGE_KEYS) {
         raw = storage.getItem(legacyKey);
         if (raw) {
-          preserveVisibility =
-            legacyKey === "trading-app:settings:v20" ||
-            legacyKey === "trading-app:settings:v19" ||
-            legacyKey === "trading-app:settings:v18" ||
-            legacyKey === "trading-app:settings:v17";
-          migrateLegacySrDefaults =
-            legacyKey !== "trading-app:settings:v20" &&
-            legacyKey !== "trading-app:settings:v19" &&
-            legacyKey !== "trading-app:settings:v18";
-          resetTradeSetupEnabled = legacyKey !== "trading-app:settings:v20";
+          legacyKeyFound = legacyKey;
           break;
         }
       }
     }
     if (!raw) return DEFAULT_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<PersistedSettings>;
-    return {
-      symbol:
-        typeof parsed.symbol === "string" && parsed.symbol.length > 0
-          ? parsed.symbol.toUpperCase()
-          : DEFAULT_SETTINGS.symbol,
-      timeframe:
-        typeof parsed.timeframe === "string" && isTimeframe(parsed.timeframe)
-          ? parsed.timeframe
-          : DEFAULT_SETTINGS.timeframe,
-      logScale:
-        typeof parsed.logScale === "boolean"
-          ? parsed.logScale
-          : DEFAULT_SETTINGS.logScale,
-      autoScale:
-        typeof parsed.autoScale === "boolean"
-          ? parsed.autoScale
-          : DEFAULT_SETTINGS.autoScale,
-      layers: mergeLayerSettings(
-        parsed.layers,
-        preserveVisibility,
-        migrateLegacySrDefaults,
-        resetTradeSetupEnabled
-      ),
-    };
+    const parsed = JSON.parse(raw) as unknown;
+    return migratePersistedSettings(parsed, legacyKeyFound);
   } catch {
     return DEFAULT_SETTINGS;
   }
@@ -1303,13 +1378,13 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     setupMinRiskPct: layers.tradeSetup.minRiskPct,
     setupMinScore: layers.tradeSetup.minScore,
     setupRequireRejectionBody: layers.tradeSetup.requireRejectionBody,
-    setupRequireHtf: layers.tradeSetup.htfMode === "required",
     setupRequireKillZone: DEFAULT_ENGINE_CONFIG.setupRequireKillZone,
     setupDcaEnabled: layers.tradeSetup.dcaEnabled,
     setupMaxConcurrentTrades: DEFAULT_ENGINE_CONFIG.setupMaxConcurrentTrades,
     setupShockGuard: layers.tradeSetup.shockGuard,
     setupUseHybridConfluence: layers.tradeSetup.useHybridConfluence,
     setupTwoZoneSplit: layers.tradeSetup.twoZoneSplit,
+    setupFvgMaxMitigationPct: layers.tradeSetup.fvgMaxMitigationPct,
     vpLookbackCandles: layers.volumeProfile.lookbackCandles,
     vpBins: layers.volumeProfile.bins,
     shockAtrMultiple: DEFAULT_ENGINE_CONFIG.shockAtrMultiple,
@@ -1365,6 +1440,7 @@ interface ChartState extends PersistedSettings {
   toggleAutoScale: () => void;
   setAutoScale: (autoScale: boolean) => void;
   updateLayers: (updater: (prev: LayerSettings) => LayerSettings) => void;
+  applyStrategyProfile: (profile: StrategyProfileName) => void;
   applyPreset: (preset: LayerPreset) => void;
   setSymbols: (symbols: readonly SymbolInfo[]) => void;
   setSymbolsLoading: (loading: boolean) => void;
@@ -1406,10 +1482,12 @@ const initial = loadPersistedSettings();
 
 function persistFromState(s: ChartState): void {
   savePersistedSettings({
+    version: SETTINGS_SCHEMA_VERSION,
     symbol: s.symbol,
     timeframe: s.timeframe,
     logScale: s.logScale,
     autoScale: s.autoScale,
+    strategyProfile: s.strategyProfile,
     layers: s.layers,
   });
 }
@@ -1548,12 +1626,49 @@ export const useChartStore = create<ChartState>((set, get) => ({
   },
 
   updateLayers: (updater) => {
-    set({ layers: updater(get().layers) });
+    const nextLayers = updater(get().layers);
+    set({
+      layers: nextLayers,
+      strategyProfile: inferStrategyProfileFromLayers(nextLayers),
+    });
+    persistFromState(get());
+  },
+
+  applyStrategyProfile: (profile) => {
+    const cfg = getStrategyProfile(profile).config;
+    const prev = get().layers;
+    const nextLayers: LayerSettings = {
+      ...prev,
+      tradeSetup: {
+        ...prev.tradeSetup,
+        strictMode: cfg.setupStrictMode,
+        exitMode: cfg.setupExitMode,
+        triggerLookbackBars: cfg.triggerLookbackBars,
+        htfMode: cfg.setupHtfMode,
+        entryMode: cfg.setupEntryMode,
+        minRr: cfg.setupMinRr,
+        slAtrBuffer: cfg.setupSlAtrBuffer,
+        maxRiskAtr: cfg.setupMaxRiskAtr,
+        minRiskPct: cfg.setupMinRiskPct,
+        minScore: cfg.setupMinScore,
+        requireRejectionBody: cfg.setupRequireRejectionBody,
+        dcaEnabled: cfg.setupDcaEnabled,
+        shockGuard: cfg.setupShockGuard,
+        useHybridConfluence: cfg.setupUseHybridConfluence,
+        twoZoneSplit: cfg.setupTwoZoneSplit,
+        fvgMaxMitigationPct: cfg.setupFvgMaxMitigationPct,
+      },
+    };
+    set({ layers: nextLayers, strategyProfile: profile });
     persistFromState(get());
   },
 
   applyPreset: (preset) => {
-    set({ layers: applyLayerPreset(get().layers, preset) });
+    const nextLayers = applyLayerPreset(get().layers, preset);
+    set({
+      layers: nextLayers,
+      strategyProfile: inferStrategyProfileFromLayers(nextLayers),
+    });
     persistFromState(get());
   },
 

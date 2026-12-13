@@ -241,9 +241,10 @@ export function detectLiquidity(
           lvl.status = "consumed";
           lvl.consumedAt = candle.time;
           activeLevels.splice(i, 1);
-        } else if (candle.high > lvl.price) {
+        } else if (lvl.status === "active" && candle.high > lvl.price) {
+          // Emit once on first wick-through; closed-back-inside levels stay swept and do not re-arm.
           lvl.status = "swept";
-          lvl.sweptAt ??= candle.time;
+          lvl.sweptAt = candle.time;
           sweeps.push({
             id: `liqsweep:${lvl.id}:${String(candle.time)}`,
             levelId: lvl.id,
@@ -262,9 +263,9 @@ export function detectLiquidity(
           lvl.status = "consumed";
           lvl.consumedAt = candle.time;
           activeLevels.splice(i, 1);
-        } else if (candle.low < lvl.price) {
+        } else if (lvl.status === "active" && candle.low < lvl.price) {
           lvl.status = "swept";
-          lvl.sweptAt ??= candle.time;
+          lvl.sweptAt = candle.time;
           sweeps.push({
             id: `liqsweep:${lvl.id}:${String(candle.time)}`,
             levelId: lvl.id,

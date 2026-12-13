@@ -1,10 +1,14 @@
 import { selectTopSrZones } from "./sr.js";
 import { getCurrentMarketTrend } from "./structure.js";
+import {
+  QUALITY93B_STRATEGY_CONFIG,
+  getStrategyProfile,
+  type StrategyProfileName,
+} from "./profiles.js";
 import { applyHtfAlignmentToTradeSetups } from "./tradeSetup.js";
 import { projectTrendlinePriceAtTime, selectTopTrendlines } from "./trendlines.js";
 import type { Timeframe } from "./index.js";
 import {
-  DEFAULT_ENGINE_CONFIG,
   type AnalysisResult,
   type DailyBtcBiasResult,
   type DerivativesContextSummary,
@@ -22,23 +26,13 @@ import {
   type Trendline,
 } from "./types.js";
 
-/** Proven Phase 9.3b quality defaults for live MTF entry detection. */
-export const PHASE93B_QUALITY_CONFIG: EngineConfig = {
-  ...DEFAULT_ENGINE_CONFIG,
-  setupStrictMode: true,
-  setupHtfMode: "required",
-  setupShockGuard: true,
-  setupUseHybridConfluence: true,
-  setupTwoZoneSplit: true,
-  setupExitMode: "singleTp",
-  setupSlAtrBuffer: 0.25,
-  setupRequireRejectionBody: true,
-  setupMinScore: 60,
-  setupMinRr: 2,
-};
+/** Phase 9.3b quality defaults for live MTF entry detection. */
+export const PHASE93B_QUALITY_CONFIG: EngineConfig = QUALITY93B_STRATEGY_CONFIG;
 
 export interface EvaluateMtfLiveEntriesInput {
   readonly symbol: string;
+  readonly profile?: StrategyProfileName;
+  readonly config?: EngineConfig;
   readonly currentPrice?: number;
   readonly d1Analysis: AnalysisResult;
   readonly h4Analysis: AnalysisResult;
@@ -363,16 +357,19 @@ export function evaluateMtfLiveEntries(
     derivatives,
   } = input;
 
+  const cfg = input.config ?? getStrategyProfile(input.profile ?? "quality93b").config;
   const entries: MtfLiveEntry[] = [];
 
   const h4Aligned = applyHtfAlignmentToTradeSetups(
     h4Analysis.tradeSetups,
     [{ htf: "1d", rawAnalysis: d1Analysis }],
     true,
-    "required",
-    PHASE93B_QUALITY_CONFIG.setupMinScore
+    cfg.setupHtfMode,
+    cfg.setupMinScore
   ).filter(
-    (s) => (s.status === "active" || s.status === "pending") && s.htfAligned
+    (s) =>
+      (s.status === "active" || s.status === "pending") &&
+      (cfg.setupHtfMode !== "required" || s.htfAligned)
   );
 
   for (const s of h4Aligned) {
@@ -394,10 +391,12 @@ export function evaluateMtfLiveEntries(
     h1Analysis.tradeSetups,
     [{ htf: "4h", rawAnalysis: h4Analysis }],
     true,
-    "required",
-    PHASE93B_QUALITY_CONFIG.setupMinScore
+    cfg.setupHtfMode,
+    cfg.setupMinScore
   ).filter(
-    (s) => (s.status === "active" || s.status === "pending") && s.htfAligned
+    (s) =>
+      (s.status === "active" || s.status === "pending") &&
+      (cfg.setupHtfMode !== "required" || s.htfAligned)
   );
 
   for (const s of h1Aligned) {
@@ -422,12 +421,12 @@ export function evaluateMtfLiveEntries(
       { htf: "1h", rawAnalysis: h1Analysis },
     ],
     true,
-    "required",
-    PHASE93B_QUALITY_CONFIG.setupMinScore
+    cfg.setupHtfMode,
+    cfg.setupMinScore
   ).filter(
     (s) =>
       (s.status === "active" || s.status === "pending") &&
-      s.htfAligned &&
+      (cfg.setupHtfMode !== "required" || s.htfAligned) &&
       alignsWithHtfPoiOrTrendline(s, [h4Analysis, h1Analysis])
   );
 

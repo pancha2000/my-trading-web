@@ -11,7 +11,8 @@
     "test": "pnpm --filter @trading-app/engine --filter @trading-app/server build && vitest run",
     "lint": "eslint packages apps scripts deploy eslint.config.mjs vitest.config.ts",
     "typecheck": "pnpm --filter @trading-app/engine build && pnpm -r typecheck",
-    "verify:server": "node scripts/verify-built-server.mjs"
+    "verify:server": "node scripts/verify-built-server.mjs",
+    "backtest": "pnpm --filter @trading-app/server exec tsx ../../scripts/backtest.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.16.0",

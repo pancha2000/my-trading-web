@@ -10,6 +10,7 @@ import {
   type HtfOverlayOptions,
   type HtfOverlayResult,
   type Timeframe,
+  type TradeSetupHtfContext,
 } from "@trading-app/engine";
 
 export interface HtfSeriesPayload {
@@ -55,11 +56,13 @@ export type AnalysisWorkerResponse =
       readonly type: "htf";
       readonly requestId: number;
       readonly overlays: readonly HtfOverlayResult[];
+      readonly analysis?: AnalysisResult;
       readonly elapsedMs: number;
     };
 
 const nyTimeResolver = createIntlNyTimeResolver();
 const session = new IncrementalEngineSession(undefined, nyTimeResolver);
+let hasCandlesSeeded = false;
 const htfAnalysisCache = new Map<
   Timeframe,
   {
@@ -144,11 +147,26 @@ self.onmessage = (event: MessageEvent<AnalysisWorkerRequest>) => {
       req.config,
       req.options
     );
+    const htfContext: TradeSetupHtfContext | undefined =
+      req.series.length > 0
+        ? {
+            overlays,
+            enabled: true,
+            mode: req.config.setupHtfMode,
+          }
+        : undefined;
+    const analysis = hasCandlesSeeded
+      ? session.reconfig(req.config, htfContext)
+      : undefined;
+    if (!hasCandlesSeeded) {
+      session.setHtfContext(htfContext);
+    }
     const elapsedMs = performance.now() - start;
     const response: AnalysisWorkerResponse = {
       type: "htf",
       requestId: req.requestId,
       overlays,
+      ...(analysis ? { analysis } : {}),
       elapsedMs,
     };
     self.postMessage(response);
@@ -157,8 +175,10 @@ self.onmessage = (event: MessageEvent<AnalysisWorkerRequest>) => {
 
   let result: AnalysisResult;
   if (req.type === "reset") {
+    hasCandlesSeeded = req.candles.length > 0;
     result = session.reset(req.candles, req.config);
   } else if (req.type === "append") {
+    hasCandlesSeeded = true;
     result = session.append(req.candle, req.config);
   } else {
     result = session.reconfig(req.config);

@@ -47,7 +47,7 @@ export default tseslint.config(
     ...tseslint.configs.disableTypeChecked,
   },
   {
-    files: ["**/*.cjs", "scripts/**/*.mjs"],
+    files: ["**/*.cjs", "scripts/**/*.mjs", "scripts/**/*.ts"],
     languageOptions: {
       globals: globals.node,
     },

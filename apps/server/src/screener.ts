@@ -5,6 +5,7 @@ import {
   type MtfLiveEntry,
   type PreEntryWatchPlan,
   type ScenarioMapResult,
+  type StrategyProfileName,
   type TrendDirection,
 } from "@trading-app/engine";
 import {
@@ -103,6 +104,7 @@ export interface BtcIntradayWarning {
 }
 
 export interface ScreenerResponse {
+  readonly profile: StrategyProfileName;
   readonly dailyBtcBias: DailyBtcBiasResult;
   readonly btcIntradayWarning: BtcIntradayWarning;
   readonly coins: readonly ScreenerCoinRow[];
@@ -112,6 +114,7 @@ export interface ScreenerResponse {
 }
 
 export interface ScannerCoinDetailResponse {
+  readonly profile: StrategyProfileName;
   readonly symbol: string;
   readonly lastPrice: number;
   readonly dailyBtcBias: DailyBtcBiasResult;
@@ -269,18 +272,20 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
   }
 
   async function scanMarket(options: {
+    readonly profile?: StrategyProfileName;
     readonly minVolumeUsd?: number;
     readonly limit?: number;
     readonly cryptoOnly?: boolean;
     readonly forceRefresh?: boolean;
   } = {}): Promise<ScreenerResponse> {
+    const profile: StrategyProfileName = options.profile ?? "quality93b";
     const minVolumeUsd = Math.max(
       1_000_000,
       options.minVolumeUsd ?? 50_000_000
     );
     const limit = Math.max(1, Math.min(25, Math.floor(options.limit ?? 18)));
     const cryptoOnly = options.cryptoOnly ?? true;
-    const cacheKey = `${String(cryptoOnly)}:${String(minVolumeUsd)}:${String(limit)}`;
+    const cacheKey = `${profile}:${String(cryptoOnly)}:${String(minVolumeUsd)}:${String(limit)}`;
 
     if (!options.forceRefresh) {
       const cached = stage2Cache.get(cacheKey);
@@ -345,6 +350,7 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
             const fundingRate = prem?.fundingRate ?? 0;
 
             const coinInput = {
+              profile,
               symbol: ticker.symbol,
               lastPrice: ticker.lastPrice,
               priceChangePercent: ticker.priceChangePercent,
@@ -393,6 +399,7 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
         });
 
         const response: ScreenerResponse = {
+          profile,
           dailyBtcBias,
           btcIntradayWarning,
           coins: rows,
@@ -413,15 +420,17 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
 
   async function getCoinDetail(
     symbol: string,
-    forceRefresh = false
+    forceRefresh = false,
+    profile: StrategyProfileName = "quality93b"
   ): Promise<ScannerCoinDetailResponse> {
     const cleanSymbol = symbol.trim().toUpperCase();
+    const detailCacheKey = `${cleanSymbol}:${profile}`;
     if (!forceRefresh) {
-      const cached = detailCache.get(cleanSymbol);
+      const cached = detailCache.get(detailCacheKey);
       if (cached) return cached;
     }
 
-    let pending = inFlightDetail.get(cleanSymbol);
+    let pending = inFlightDetail.get(detailCacheKey);
     if (!pending || forceRefresh) {
       pending = (async () => {
         const nowMs = deps.now();
@@ -461,6 +470,7 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
         const m1Candles = filterClosed(m1Raw, "1M", nowMs);
 
         const detailInput = {
+          profile,
           symbol: cleanSymbol,
           d1Candles,
           h4Candles,
@@ -480,6 +490,7 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           : computeCoinDetailPure(detailInput);
 
         const response: ScannerCoinDetailResponse = {
+          profile,
           symbol: cleanSymbol,
           lastPrice: computed.lastPrice,
           dailyBtcBias,
@@ -492,12 +503,12 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           aiSnapshot: computed.aiSnapshot,
           fetchedAt: deps.now(),
         };
-        detailCache.set(cleanSymbol, response, DETAIL_TTL_MS);
+        detailCache.set(detailCacheKey, response, DETAIL_TTL_MS);
         return response;
       })().finally(() => {
-        inFlightDetail.delete(cleanSymbol);
+        inFlightDetail.delete(detailCacheKey);
       });
-      inFlightDetail.set(cleanSymbol, pending);
+      inFlightDetail.set(detailCacheKey, pending);
     }
 
     return pending;

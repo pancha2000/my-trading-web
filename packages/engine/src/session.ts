@@ -16,7 +16,10 @@ import {
 import { detectSrZones } from "./sr.js";
 import { detectMarketStructure } from "./structure.js";
 import { detectSwingAt, detectSwings } from "./swings.js";
-import { detectTradeSetups } from "./tradeSetup.js";
+import {
+  detectTradeSetups,
+  type TradeSetupHtfContext,
+} from "./tradeSetup.js";
 import { detectOrderFlow } from "./orderFlow.js";
 import { detectVolumeProfile } from "./volumeProfile.js";
 import { detectEstimatedLiquidations } from "./liquidations.js";
@@ -71,6 +74,7 @@ export class IncrementalEngineSession {
   private readonly nyTimeResolver: NyTimeResolver;
   private candles: Candle[] = [];
   private config: EngineConfig = DEFAULT_ENGINE_CONFIG;
+  private htfContext: TradeSetupHtfContext | undefined;
   private hasState = false;
 
   private atr: number[] = [];
@@ -135,11 +139,13 @@ export class IncrementalEngineSession {
    */
   reset(
     candles: readonly Candle[],
-    config: EngineConfig = this.config
+    config: EngineConfig = this.config,
+    htfContext: TradeSetupHtfContext | undefined = this.htfContext
   ): AnalysisResult {
     const startIdx = Math.max(0, candles.length - this.maxCandles);
     this.candles = candles.slice(startIdx);
     this.config = config;
+    this.htfContext = htfContext;
 
     this.atr = computeAtr(this.candles, ATR_PERIOD);
     this.initialTrSum = 0;
@@ -237,15 +243,21 @@ export class IncrementalEngineSession {
   }
 
   /**
-   * Re-evaluates only the stages affected by a change in `EngineConfig`.
+   * Re-evaluates only the stages affected by a change in `EngineConfig` or `htfContext`.
    */
-  reconfig(config: EngineConfig): AnalysisResult {
+  reconfig(
+    config: EngineConfig,
+    htfContext: TradeSetupHtfContext | undefined = this.htfContext
+  ): AnalysisResult {
     if (!this.hasState) {
-      return this.reset(this.candles, config);
+      return this.reset(this.candles, config, htfContext);
     }
 
     const prev = this.config;
+    const prevHtf = this.htfContext;
     this.config = config;
+    this.htfContext = htfContext;
+    const htfChanged = !htfContextsEqual(prevHtf, htfContext);
 
     const internalSwingChanged = config.internalSwingN !== prev.internalSwingN;
     const majorSwingChanged = config.majorSwingN !== prev.majorSwingN;
@@ -408,7 +420,8 @@ export class IncrementalEngineSession {
       config.setupMaxConcurrentTrades !== prev.setupMaxConcurrentTrades ||
       config.setupShockGuard !== prev.setupShockGuard ||
       config.setupUseHybridConfluence !== prev.setupUseHybridConfluence ||
-      config.setupTwoZoneSplit !== prev.setupTwoZoneSplit;
+      config.setupTwoZoneSplit !== prev.setupTwoZoneSplit ||
+      config.setupFvgMaxMitigationPct !== prev.setupFvgMaxMitigationPct;
     if (
       internalSwingChanged ||
       majorSwingChanged ||
@@ -419,7 +432,8 @@ export class IncrementalEngineSession {
       liqChanged ||
       orderFlowChanged ||
       vpChanged ||
-      setupFlagsChanged
+      setupFlagsChanged ||
+      htfChanged
     ) {
       this.tradeSetups = this.computeTradeSetups();
     }
@@ -588,6 +602,10 @@ export class IncrementalEngineSession {
     return this.buildResult();
   }
 
+  setHtfContext(htfContext: TradeSetupHtfContext | undefined): AnalysisResult {
+    return this.reconfig(this.config, htfContext);
+  }
+
   private computeTradeSetups(): TradeSetup[] {
     return detectTradeSetups(
       {
@@ -614,7 +632,9 @@ export class IncrementalEngineSession {
         srZones: this.srZones,
         orderFlow: this.orderFlow,
       },
-      this.config
+      this.htfContext
+        ? { ...this.config, htfContext: this.htfContext }
+        : this.config
     );
   }
 
@@ -694,13 +714,13 @@ function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
     a.setupMinRiskPct === b.setupMinRiskPct &&
     a.setupMinScore === b.setupMinScore &&
     a.setupRequireRejectionBody === b.setupRequireRejectionBody &&
-    a.setupRequireHtf === b.setupRequireHtf &&
     a.setupRequireKillZone === b.setupRequireKillZone &&
     a.setupDcaEnabled === b.setupDcaEnabled &&
     a.setupMaxConcurrentTrades === b.setupMaxConcurrentTrades &&
     a.setupShockGuard === b.setupShockGuard &&
     a.setupUseHybridConfluence === b.setupUseHybridConfluence &&
     a.setupTwoZoneSplit === b.setupTwoZoneSplit &&
+    a.setupFvgMaxMitigationPct === b.setupFvgMaxMitigationPct &&
     a.vpLookbackCandles === b.vpLookbackCandles &&
     a.vpBins === b.vpBins &&
     a.shockAtrMultiple === b.shockAtrMultiple &&
@@ -708,4 +728,21 @@ function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
     a.shockCooldownBars === b.shockCooldownBars &&
     a.trendlineMaxLines === b.trendlineMaxLines
   );
+}
+
+function htfContextsEqual(
+  a: TradeSetupHtfContext | undefined,
+  b: TradeSetupHtfContext | undefined
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.enabled !== b.enabled || a.mode !== b.mode) return false;
+  if (a.overlays.length !== b.overlays.length) return false;
+  for (let i = 0; i < a.overlays.length; i++) {
+    const oa = a.overlays[i];
+    const ob = b.overlays[i];
+    if (!oa || !ob) return false;
+    if (oa.htf !== ob.htf || oa.rawAnalysis !== ob.rawAnalysis) return false;
+  }
+  return true;
 }

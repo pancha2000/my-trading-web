@@ -41,7 +41,7 @@ describe("BTCUSDT 15m 1000-candle golden snapshot & real-data causality", () => 
         "lastAtr": 194.1958,
         "lastClosedTime": 1796127300,
         "liquidityLevels": 25,
-        "liquiditySweeps": 16,
+        "liquiditySweeps": 6,
         "majorBreaks": 23,
         "majorObs": 23,
         "majorSwings": 63,

@@ -74,11 +74,11 @@ Every rule in this engine is **strictly causal (no look-ahead, no repainting on 
   - Triggered strictly on each confirmed `BOS` or `CHoCH` (for both `internal` and `major` scopes).
   - **Deterministic origin & displacement selection**:
     1. Finds leg origin `o`: candle with lowest `low` (bullish) or highest `high` (bearish) between the opposing pivot and the breaking candle.
-    2. Finds displacement candle `d` (`>= o`): first candle closing above `candles[d - 1].high` (bullish) or below `candles[d - 1].low` (bearish).
+    2. Finds impulse expansion candle `d` (`>= o`, distinct from `detectDisplacements`): first candle closing above `candles[d - 1].high` (bullish) or below `candles[d - 1].low` (bearish).
     3. Selects the **last opposing candle** in `[o, d - 1]`; if none exists, scans up to 3 candles before `o`; otherwise emits no OB for that break.
   - **Body vs full range**: Uses **candle body** by default (`obUseWick = false`), with a setting to switch to full high-low wick range.
   - **FVG Confluence validation**: Tags each OB as `valid` if the impulse leg `[o, breakIdx]` contains a same-direction FVG, else `weak` (`hideWeak` filter available; `obRequireFvg = true` default).
-  - **Invalidation rule**: Marks OB `tested` with `testCount` when price enters the zone, and `invalidated` only on a **candle close beyond the far wick** (`close < wickLow` / `close > wickHigh`), even in body mode.
+  - **Invalidation rule**: Marks OB `tested` with `testCount` when price enters the zone, and `invalidated` on a **candle body close beyond the far edge of the active zone** (`obInvalidateMode` defaults to matching `obUseWick` — `bodyLow`/`bodyHigh` in body mode, `wickLow`/`wickHigh` in wick mode, with an explicit override setting).
 - **LuxAlgo SMC**:
   - Picks the highest/lowest candle across the swing interval or an ATR-filtered candle range directly before structure break without enforcing `[o, d - 1]` displacement + `<= 3` pre-origin fallback, does not tag OBs as `valid` vs `weak` based on impulse-leg FVG confluence, and invalidates on wick mitigation when configured to wick mode.
 
@@ -90,7 +90,7 @@ Every rule in this engine is **strictly causal (no look-ahead, no repainting on 
   - **EQH / EQL**: Clusters consecutive same-side swings (configurable `major` default or `internal`) whose prices differ by `<= liquidityAtrTolerance * ATR(14)` (default `0.1`), frozen causally at confirmation of the second swing (`formedAt`).
   - **PDH / PDL / PWH / PWL**: Computed from strict **UTC day and UTC Monday-00:00 week boundaries**, finalized at the first candle of the new UTC period.
   - **Sweep vs Consumption rule**:
-    - A **wick beyond the level with a candle close back inside** records a sweep (`EQH sweep`, `EQL sweep`, `PDH sweep`, `PDL sweep`, `PWH sweep`, `PWL sweep`) drawn from the level's start candle to the sweep candle (adjacent sweep labels offset/collapse cleanly into `Sweep xN`), and **keeps the level active as `swept`** until consumed.
+    - A **wick beyond the level with a candle close back inside** records a single sweep (`EQH sweep`, `EQL sweep`, `PDH sweep`, `PDL sweep`, `PWH sweep`, `PWL sweep`) drawn from the level's start candle to the sweep candle (subsequent wick-only bars do not re-emit; adjacent sweep labels offset/collapse cleanly into `Sweep xN`), and **keeps the level marked `swept`** without re-arming until consumed.
     - A **candle body close beyond the level** marks the level `consumed` (removed from active levels) without recording a sweep.
 - **LuxAlgo SMC**:
   - LuxAlgo's *Equal Highs/Lows* uses a fixed lookback bar length & `0.1 * ATR` threshold for `EQH`/`EQL` text labels only, and its `PDH/PDL/PWH/PWL` lines are display-only MTF lines without causal sweep-vs-consumption tracking or labeled sweep connectors.

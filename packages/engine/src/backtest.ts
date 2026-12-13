@@ -36,6 +36,10 @@ import {
   type TradeSetupFunnel,
   type TradeSetupStatus,
 } from "./types.js";
+import {
+  getStrategyProfile,
+  type StrategyProfileName,
+} from "./profiles.js";
 
 export const DEFAULT_FEE_RATE_PER_SIDE = 0.0004;
 export const DEFAULT_SLIPPAGE_RATE_PER_SIDE = 0.0001;
@@ -45,7 +49,7 @@ export interface BacktestParams {
   readonly strictMode?: boolean;
   readonly exitMode?: TradeExitMode;
   readonly triggerLookbackBars?: number;
-  readonly htfMode?: TradeHtfMode;
+  readonly htfMode: TradeHtfMode;
   readonly minRr: number;
   readonly entryMode: TradeEntryMode;
   readonly slAtrBuffer: number;
@@ -53,13 +57,13 @@ export interface BacktestParams {
   readonly minRiskPct?: number;
   readonly minScore?: number;
   readonly requireRejectionBody?: boolean;
-  readonly requireHtf: boolean;
   readonly requireKillZone: boolean;
   readonly dcaEnabled: boolean;
   readonly maxConcurrentTrades?: number;
   readonly shockGuard?: boolean;
   readonly useHybridConfluence?: boolean;
   readonly twoZoneSplit?: boolean;
+  readonly fvgMaxMitigationPct?: number;
   readonly feeRatePerSide?: number;
   readonly slippageRatePerSide?: number;
 }
@@ -125,6 +129,7 @@ export interface HtfCandleSeriesInput {
 }
 
 export interface BacktestSuiteOptions {
+  readonly profile?: StrategyProfileName;
   readonly baseConfig?: EngineConfig;
   readonly nyTimeResolver?: NyTimeResolver;
   readonly htfSeries?: readonly HtfCandleSeriesInput[];
@@ -132,13 +137,14 @@ export interface BacktestSuiteOptions {
   readonly minRrValues?: readonly number[];
   readonly entryModes?: readonly TradeEntryMode[];
   readonly slAtrBuffers?: readonly number[];
-  readonly requireHtfOptions?: readonly boolean[];
+  readonly htfModes?: readonly TradeHtfMode[];
   readonly requireKillZoneOptions?: readonly boolean[];
   readonly dcaOptions?: readonly boolean[];
   readonly runWalkForward?: boolean;
 }
 
 export interface BacktestSuiteResult {
+  readonly profile: StrategyProfileName;
   readonly candleCount: number;
   readonly startTime: number | null;
   readonly endTime: number | null;
@@ -502,13 +508,12 @@ export function evaluateBacktestParams(
   context: PreparedBacktestContext,
   params: BacktestParams
 ): BacktestRunResult {
-  const effectiveHtfMode: TradeHtfMode =
-    params.htfMode ?? (params.requireHtf ? "required" : "score");
+  const effectiveHtfMode: TradeHtfMode = params.htfMode;
   const detection = detectTradeSetupsWithDiagnostics(context.inputs, {
     setupStrictMode: params.strictMode,
     setupExitMode: params.exitMode,
     triggerLookbackBars: params.triggerLookbackBars,
-    setupHtfMode: params.htfMode,
+    setupHtfMode: effectiveHtfMode,
     setupEntryMode: params.entryMode,
     setupMinRr: params.minRr,
     setupSlAtrBuffer: params.slAtrBuffer,
@@ -522,6 +527,7 @@ export function evaluateBacktestParams(
     setupShockGuard: params.shockGuard,
     setupUseHybridConfluence: params.useHybridConfluence,
     setupTwoZoneSplit: params.twoZoneSplit,
+    setupFvgMaxMitigationPct: params.fvgMaxMitigationPct,
     htfContext: {
       overlays: context.htfInputs,
       enabled: context.htfInputs.length > 0,
@@ -554,12 +560,7 @@ export function runBacktest(
   htfSeries: readonly HtfCandleSeriesInput[] = []
 ): BacktestRunResult {
   const effectiveHtfMode: TradeHtfMode =
-    params.htfMode ??
-    (params.requireHtf !== undefined
-      ? params.requireHtf
-        ? "required"
-        : "score"
-      : baseConfig.setupHtfMode);
+    params.htfMode ?? baseConfig.setupHtfMode;
   const resolved: BacktestParams = {
     strictMode: params.strictMode ?? baseConfig.setupStrictMode,
     exitMode: params.exitMode ?? baseConfig.setupExitMode,
@@ -574,7 +575,6 @@ export function runBacktest(
     minScore: params.minScore ?? baseConfig.setupMinScore,
     requireRejectionBody:
       params.requireRejectionBody ?? baseConfig.setupRequireRejectionBody,
-    requireHtf: params.requireHtf ?? effectiveHtfMode === "required",
     requireKillZone: params.requireKillZone ?? baseConfig.setupRequireKillZone,
     dcaEnabled: params.dcaEnabled ?? baseConfig.setupDcaEnabled,
     maxConcurrentTrades:
@@ -583,6 +583,8 @@ export function runBacktest(
     useHybridConfluence:
       params.useHybridConfluence ?? baseConfig.setupUseHybridConfluence,
     twoZoneSplit: params.twoZoneSplit ?? baseConfig.setupTwoZoneSplit,
+    fvgMaxMitigationPct:
+      params.fvgMaxMitigationPct ?? baseConfig.setupFvgMaxMitigationPct,
     feeRatePerSide: params.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE,
     slippageRatePerSide:
       params.slippageRatePerSide ?? DEFAULT_SLIPPAGE_RATE_PER_SIDE,
@@ -614,39 +616,47 @@ function uniqueValues<T>(
   return [...new Set(src)];
 }
 
-function buildSweepGrid(options: BacktestSuiteOptions): BacktestParams[] {
-  const minRrs = uniqueSortedNumbers(options.minRrValues, [2]);
+function buildSweepGrid(
+  options: BacktestSuiteOptions,
+  baseConfig: EngineConfig
+): BacktestParams[] {
+  const minRrs = uniqueSortedNumbers(options.minRrValues, [baseConfig.setupMinRr]);
   const entryModes = uniqueValues<TradeEntryMode>(options.entryModes, [
-    "midpoint",
+    baseConfig.setupEntryMode,
   ]);
-  const slBuffers = uniqueSortedNumbers(options.slAtrBuffers, [0.1]);
-  const htfFlags = uniqueValues(options.requireHtfOptions, [false]);
-  const kzFlags = uniqueValues(options.requireKillZoneOptions, [false]);
-  const dcaFlags = uniqueValues(options.dcaOptions, [false]);
+  const slBuffers = uniqueSortedNumbers(options.slAtrBuffers, [
+    baseConfig.setupSlAtrBuffer,
+  ]);
+  const htfModes = uniqueValues<TradeHtfMode>(options.htfModes, [
+    options.baselineParams?.htfMode ?? baseConfig.setupHtfMode,
+  ]);
+  const kzFlags = uniqueValues(options.requireKillZoneOptions, [
+    baseConfig.setupRequireKillZone,
+  ]);
+  const dcaFlags = uniqueValues(options.dcaOptions, [baseConfig.setupDcaEnabled]);
   const strictMode =
-    options.baselineParams?.strictMode ?? DEFAULT_ENGINE_CONFIG.setupStrictMode;
+    options.baselineParams?.strictMode ?? baseConfig.setupStrictMode;
   const exitMode =
-    options.baselineParams?.exitMode ?? DEFAULT_ENGINE_CONFIG.setupExitMode;
+    options.baselineParams?.exitMode ?? baseConfig.setupExitMode;
   const triggerLookbackBars =
     options.baselineParams?.triggerLookbackBars ??
-    DEFAULT_ENGINE_CONFIG.triggerLookbackBars;
+    baseConfig.triggerLookbackBars;
   const maxRiskAtr =
-    options.baselineParams?.maxRiskAtr ?? DEFAULT_ENGINE_CONFIG.setupMaxRiskAtr;
+    options.baselineParams?.maxRiskAtr ?? baseConfig.setupMaxRiskAtr;
   const minRiskPct =
-    options.baselineParams?.minRiskPct ?? DEFAULT_ENGINE_CONFIG.setupMinRiskPct;
+    options.baselineParams?.minRiskPct ?? baseConfig.setupMinRiskPct;
   const minScore =
-    options.baselineParams?.minScore ?? DEFAULT_ENGINE_CONFIG.setupMinScore;
+    options.baselineParams?.minScore ?? baseConfig.setupMinScore;
   const requireRejectionBody =
     options.baselineParams?.requireRejectionBody ??
-    DEFAULT_ENGINE_CONFIG.setupRequireRejectionBody;
+    baseConfig.setupRequireRejectionBody;
   const shockGuard =
-    options.baselineParams?.shockGuard ?? DEFAULT_ENGINE_CONFIG.setupShockGuard;
+    options.baselineParams?.shockGuard ?? baseConfig.setupShockGuard;
   const useHybridConfluence =
     options.baselineParams?.useHybridConfluence ??
-    DEFAULT_ENGINE_CONFIG.setupUseHybridConfluence;
+    baseConfig.setupUseHybridConfluence;
   const twoZoneSplit =
-    options.baselineParams?.twoZoneSplit ??
-    DEFAULT_ENGINE_CONFIG.setupTwoZoneSplit;
+    options.baselineParams?.twoZoneSplit ?? baseConfig.setupTwoZoneSplit;
   const feeRatePerSide =
     options.baselineParams?.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE;
   const slippageRatePerSide =
@@ -657,14 +667,14 @@ function buildSweepGrid(options: BacktestSuiteOptions): BacktestParams[] {
   for (const minRr of minRrs) {
     for (const entryMode of entryModes) {
       for (const slAtrBuffer of slBuffers) {
-        for (const requireHtf of htfFlags) {
+        for (const htfMode of htfModes) {
           for (const requireKillZone of kzFlags) {
             for (const dcaEnabled of dcaFlags) {
               grid.push({
                 strictMode,
                 exitMode,
                 triggerLookbackBars,
-                htfMode: requireHtf ? "required" : "score",
+                htfMode,
                 minRr,
                 entryMode,
                 slAtrBuffer,
@@ -672,7 +682,6 @@ function buildSweepGrid(options: BacktestSuiteOptions): BacktestParams[] {
                 minRiskPct,
                 minScore,
                 requireRejectionBody,
-                requireHtf,
                 requireKillZone,
                 dcaEnabled,
                 shockGuard,
@@ -724,7 +733,8 @@ export function runBacktestSuite(
   candles: readonly Candle[],
   options: BacktestSuiteOptions = {}
 ): BacktestSuiteResult {
-  const baseConfig = options.baseConfig ?? DEFAULT_ENGINE_CONFIG;
+  const resolvedProfile = getStrategyProfile(options.profile);
+  const baseConfig = options.baseConfig ?? resolvedProfile.config;
   const nyResolver = options.nyTimeResolver ?? createIntlNyTimeResolver();
   const htfSeries = options.htfSeries ?? [];
 
@@ -748,10 +758,6 @@ export function runBacktestSuite(
     requireRejectionBody:
       options.baselineParams?.requireRejectionBody ??
       baseConfig.setupRequireRejectionBody,
-    requireHtf:
-      options.baselineParams?.requireHtf ??
-      (options.baselineParams?.htfMode ?? baseConfig.setupHtfMode) ===
-        "required",
     requireKillZone: options.baselineParams?.requireKillZone ?? false,
     dcaEnabled: false,
     shockGuard:
@@ -783,7 +789,7 @@ export function runBacktestSuite(
     dcaEnabled: true,
   });
 
-  const grid = buildSweepGrid(options);
+  const grid = buildSweepGrid(options, baseConfig);
   const sweep: BacktestSweepRow[] = grid.map((params) => {
     const res = evaluateBacktestParams(fullContext, params);
     return { params, metrics: res.metrics };
@@ -845,6 +851,7 @@ export function runBacktestSuite(
   const first = candles[0];
   const last = candles[candles.length - 1];
   return {
+    profile: resolvedProfile.name,
     candleCount: candles.length,
     startTime: first ? first.time : null,
     endTime: last ? last.time : null,
@@ -886,7 +893,6 @@ export const DEFAULT_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
       maxRiskAtr: 3.0,
       minRiskPct: 0.004,
       requireRejectionBody: false,
-      requireHtf: false,
       requireKillZone: false,
       dcaEnabled: false,
       feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
@@ -906,7 +912,6 @@ export const DEFAULT_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
       maxRiskAtr: 3.0,
       minRiskPct: 0.004,
       requireRejectionBody: false,
-      requireHtf: true,
       requireKillZone: false,
       dcaEnabled: false,
       feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
@@ -926,7 +931,6 @@ export const DEFAULT_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
       maxRiskAtr: 3.0,
       minRiskPct: 0.004,
       requireRejectionBody: false,
-      requireHtf: false,
       requireKillZone: false,
       dcaEnabled: false,
       feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
@@ -946,7 +950,6 @@ export const DEFAULT_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
       maxRiskAtr: 3.0,
       minRiskPct: 0.004,
       requireRejectionBody: false,
-      requireHtf: false,
       requireKillZone: false,
       dcaEnabled: false,
       feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
@@ -969,7 +972,6 @@ export const PHASE_93_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
       maxRiskAtr: 3.0,
       minRiskPct: 0.004,
       requireRejectionBody: false,
-      requireHtf: false,
       requireKillZone: false,
       dcaEnabled: false,
       shockGuard: false,
@@ -992,7 +994,6 @@ export const PHASE_93_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
       maxRiskAtr: 3.0,
       minRiskPct: 0.004,
       requireRejectionBody: false,
-      requireHtf: false,
       requireKillZone: false,
       dcaEnabled: false,
       shockGuard: true,
@@ -1015,7 +1016,6 @@ export const PHASE_93_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
       maxRiskAtr: 3.0,
       minRiskPct: 0.004,
       requireRejectionBody: false,
-      requireHtf: false,
       requireKillZone: false,
       dcaEnabled: false,
       shockGuard: true,
@@ -1038,7 +1038,6 @@ export const PHASE_93_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
       maxRiskAtr: 3.0,
       minRiskPct: 0.004,
       requireRejectionBody: false,
-      requireHtf: false,
       requireKillZone: false,
       dcaEnabled: false,
       shockGuard: true,
@@ -1065,7 +1064,6 @@ export const PHASE_93B_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
       minRiskPct: 0.004,
       minScore: 0,
       requireRejectionBody: false,
-      requireHtf: true,
       requireKillZone: false,
       dcaEnabled: false,
       shockGuard: true,
@@ -1089,7 +1087,6 @@ export const PHASE_93B_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
       minRiskPct: 0.004,
       minScore: 60,
       requireRejectionBody: true,
-      requireHtf: true,
       requireKillZone: false,
       dcaEnabled: false,
       shockGuard: true,
@@ -1113,7 +1110,6 @@ export const PHASE_93B_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
       minRiskPct: 0.004,
       minScore: 70,
       requireRejectionBody: true,
-      requireHtf: true,
       requireKillZone: false,
       dcaEnabled: false,
       shockGuard: true,
@@ -1137,7 +1133,6 @@ export const PHASE_93B_MATRIX_VARIANTS: readonly MatrixVariantSpec[] = [
       minRiskPct: 0.004,
       minScore: 60,
       requireRejectionBody: true,
-      requireHtf: true,
       requireKillZone: false,
       dcaEnabled: false,
       shockGuard: true,

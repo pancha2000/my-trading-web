@@ -14,15 +14,19 @@ import {
   computeJournalStats,
   formatTradeSignalMessage,
   formatTradeUpdateMessage,
+  isStrategyProfileName,
   isTimeframe,
+  migrateLegacyTradeHtfMode,
   watchPlanToInspectEntry,
   type BacktestParams,
   type BacktestSuiteOptions,
   type BacktestSuiteResult,
   type Candle,
   type MatrixComparisonRow,
+  type StrategyProfileName,
   type Timeframe,
   type TradeEntryMode,
+  type TradeHtfMode,
 } from "@trading-app/engine";
 import {
   BINANCE_FAPI_BASE,
@@ -631,6 +635,29 @@ export function createApp(options: ServerOptions = {}) {
         );
         return out.length > 0 ? out : undefined;
       };
+      const parseHtfModes = (
+        modesVal: unknown,
+        legacyBoolVal: unknown
+      ): TradeHtfMode[] | undefined => {
+        if (Array.isArray(modesVal)) {
+          const out = modesVal.filter(
+            (m): m is TradeHtfMode => m === "required" || m === "score"
+          );
+          if (out.length > 0) return out;
+        }
+        if (Array.isArray(legacyBoolVal)) {
+          const out = legacyBoolVal
+            .filter((b): b is boolean => typeof b === "boolean")
+            .map((b): TradeHtfMode => (b ? "required" : "score"));
+          if (out.length > 0) return out;
+        }
+        return undefined;
+      };
+      const profileName: StrategyProfileName = isStrategyProfileName(
+        body["profile"]
+      )
+        ? body["profile"]
+        : "default";
 
       try {
         const result = await cpuPool.runBacktestExclusive(async (deadlineMs) => {
@@ -684,9 +711,19 @@ export function createApp(options: ServerOptions = {}) {
                 ...(typeof rawBase["triggerLookbackBars"] === "number"
                   ? { triggerLookbackBars: rawBase["triggerLookbackBars"] }
                   : {}),
-                ...(rawBase["htfMode"] === "required" ||
-                rawBase["htfMode"] === "score"
-                  ? { htfMode: rawBase["htfMode"] }
+                ...(rawBase["htfMode"] !== undefined ||
+                rawBase["requireHtf"] !== undefined ||
+                rawBase["setupRequireHtf"] !== undefined
+                  ? {
+                      htfMode: migrateLegacyTradeHtfMode(
+                        {
+                          htfMode: rawBase["htfMode"],
+                          requireHtf: rawBase["requireHtf"],
+                          setupRequireHtf: rawBase["setupRequireHtf"],
+                        },
+                        "required"
+                      ),
+                    }
                   : {}),
                 ...(typeof rawBase["maxRiskAtr"] === "number"
                   ? { maxRiskAtr: rawBase["maxRiskAtr"] }
@@ -719,12 +756,16 @@ export function createApp(options: ServerOptions = {}) {
             : undefined;
 
           const suiteOpts: BacktestSuiteOptions = {
+            profile: profileName,
             htfSeries,
             baselineParams: parsedBaseline,
             minRrValues: parseNumberList(body["minRrValues"]),
             entryModes: parseEntryModes(body["entryModes"]),
             slAtrBuffers: parseNumberList(body["slAtrBuffers"]),
-            requireHtfOptions: parseBoolList(body["requireHtfOptions"]),
+            htfModes: parseHtfModes(
+              body["htfModes"],
+              body["requireHtfOptions"]
+            ),
             requireKillZoneOptions: parseBoolList(body["requireKillZoneOptions"]),
             dcaOptions: parseBoolList(body["dcaOptions"]),
             runWalkForward: body["runWalkForward"] !== false,
@@ -804,6 +845,13 @@ export function createApp(options: ServerOptions = {}) {
           : body["preset"] === "phase93"
             ? PHASE_93_MATRIX_VARIANTS
             : DEFAULT_MATRIX_VARIANTS;
+      const matrixProfile: StrategyProfileName = isStrategyProfileName(
+        body["profile"]
+      )
+        ? body["profile"]
+        : body["preset"] === "phase93b"
+          ? "quality93b"
+          : "default";
 
       try {
         const rows = await cpuPool.runBacktestExclusive(async (deadlineMs) => {
@@ -872,6 +920,7 @@ export function createApp(options: ServerOptions = {}) {
         });
 
         res.json({
+          profile: matrixProfile,
           feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
           slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
           rows,
@@ -1529,8 +1578,14 @@ export function createApp(options: ServerOptions = {}) {
       const rawLimit = Number(req.query["limit"]);
       const cryptoOnly = req.query["cryptoOnly"] !== "false";
       const forceRefresh = req.query["forceRefresh"] === "true";
+      const profile: StrategyProfileName = isStrategyProfileName(
+        req.query["profile"]
+      )
+        ? req.query["profile"]
+        : "quality93b";
       try {
         const result = await screenerService.scanMarket({
+          profile,
           ...(Number.isFinite(rawMinVol) && rawMinVol > 0
             ? { minVolumeUsd: rawMinVol }
             : {}),
@@ -1568,8 +1623,17 @@ export function createApp(options: ServerOptions = {}) {
         return;
       }
       const forceRefresh = req.query["forceRefresh"] === "true";
+      const profile: StrategyProfileName = isStrategyProfileName(
+        req.query["profile"]
+      )
+        ? req.query["profile"]
+        : "quality93b";
       try {
-        const result = await screenerService.getCoinDetail(rawSymbol, forceRefresh);
+        const result = await screenerService.getCoinDetail(
+          rawSymbol,
+          forceRefresh,
+          profile
+        );
         res.json(result);
       } catch (err) {
         const statusCode =

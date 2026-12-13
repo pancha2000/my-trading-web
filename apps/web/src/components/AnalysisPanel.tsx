@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import {
   DEFAULT_ENGINE_CONFIG,
+  STRATEGY_PROFILES,
+  STRATEGY_PROFILE_NAMES,
   TIMEFRAMES,
   TIMEFRAME_SECONDS,
   analyze,
-  applyHtfAlignmentToTradeSetups,
   buildScenarioMap,
   computeTradeSetupStats,
   evaluateSetupsMetrics,
@@ -66,6 +67,8 @@ export function AnalysisPanel() {
   const symbol = useChartStore((s) => s.symbol);
   const timeframe = useChartStore((s) => s.timeframe);
   const layers = useChartStore((s) => s.layers);
+  const strategyProfile = useChartStore((s) => s.strategyProfile);
+  const applyStrategyProfile = useChartStore((s) => s.applyStrategyProfile);
   const updateLayers = useChartStore((s) => s.updateLayers);
   const applyPreset = useChartStore((s) => s.applyPreset);
   const analysisResult = useChartStore((s) => s.analysisResult);
@@ -218,15 +221,11 @@ export function AnalysisPanel() {
   const activeIdmCount =
     analysisResult?.inducements.filter((i) => i.status === "active").length ??
     0;
-  const alignedTradeSetups = analysisResult
-    ? applyHtfAlignmentToTradeSetups(
-      analysisResult.tradeSetups,
-      htfOverlays,
-      layers.htf.enabled || layers.tradeSetup.enabled,
-      layers.tradeSetup.htfMode,
-      layers.tradeSetup.minScore
-    )
-    : [];
+  const alignedTradeSetups = analysisResult ? analysisResult.tradeSetups : [];
+  const profileDisplayName =
+    strategyProfile === "custom"
+      ? "Custom"
+      : STRATEGY_PROFILES[strategyProfile].label;
   const tradeSetupStats = computeTradeSetupStats(alignedTradeSetups);
   const tradeSetupEval = evaluateSetupsMetrics(alignedTradeSetups, {
     feeRatePerSide: 0,
@@ -2785,7 +2784,7 @@ export function AnalysisPanel() {
               lineHeight: 1.4,
             }}
           >
-            <div>Analysis only, not financial advice.</div>
+            <div>Analysis only, not financial advice · Profile: <strong>{profileDisplayName}</strong></div>
             <div>
               Trades: <strong>{String(tradeSetupEval.totalTrades)}</strong> · Win:{" "}
               <strong>
@@ -2820,6 +2819,28 @@ export function AnalysisPanel() {
 
           {expanded.tradeSetup && (
             <div className="tv-layer-settings">
+              <label className="tv-setting-field">
+                <span>Profile</span>
+                <select
+                  value={strategyProfile}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === "default" || val === "quality93b") {
+                      applyStrategyProfile(val);
+                    }
+                  }}
+                >
+                  {STRATEGY_PROFILE_NAMES.map((name) => (
+                    <option key={name} value={name}>
+                      {STRATEGY_PROFILES[name].label}
+                    </option>
+                  ))}
+                  {strategyProfile === "custom" && (
+                    <option value="custom">Custom</option>
+                  )}
+                </select>
+              </label>
+
               <label className="tv-setting-field">
                 <span>Strict Mode</span>
                 <input
@@ -3005,6 +3026,32 @@ export function AnalysisPanel() {
                     updateLayers((prev) => ({
                       ...prev,
                       tradeSetup: { ...prev.tradeSetup, slAtrBuffer: val },
+                    }));
+                  }}
+                />
+              </label>
+
+              <label className="tv-setting-field">
+                <span>Max FVG Mitigated (%)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(
+                    layers.tradeSetup.fvgMaxMitigationPct * 100
+                  )}
+                  onChange={(e) => {
+                    const pct = Math.max(
+                      0,
+                      Math.min(100, Number(e.target.value) || 0)
+                    );
+                    updateLayers((prev) => ({
+                      ...prev,
+                      tradeSetup: {
+                        ...prev.tradeSetup,
+                        fvgMaxMitigationPct: pct / 100,
+                      },
                     }));
                   }}
                 />

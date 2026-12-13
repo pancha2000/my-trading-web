@@ -16,17 +16,20 @@ import type {
   PinnedItemPayload,
   PreEntryWatchPlan,
   ScenarioMapResult,
+  StrategyProfileName,
   Timeframe,
   TrackedTrade,
   TrackedTradeMode,
   TrackedTradeSource,
   TradeDirection,
   TradeEntryMode,
+  TradeHtfMode,
   TrendDirection,
 } from "@trading-app/engine";
 import type { SymbolInfo } from "../types.js";
 
 export interface BacktestApiRequest {
+  readonly profile?: StrategyProfileName;
   readonly symbol: string;
   readonly interval: Timeframe;
   readonly startDate?: string;
@@ -36,7 +39,7 @@ export interface BacktestApiRequest {
   readonly minRrValues?: readonly number[];
   readonly entryModes?: readonly TradeEntryMode[];
   readonly slAtrBuffers?: readonly number[];
-  readonly requireHtfOptions?: readonly boolean[];
+  readonly htfModes?: readonly TradeHtfMode[];
   readonly requireKillZoneOptions?: readonly boolean[];
   readonly dcaOptions?: readonly boolean[];
   readonly runWalkForward?: boolean;
@@ -48,6 +51,7 @@ export interface BacktestApiResponse extends BacktestSuiteResult {
 }
 
 export interface BacktestMatrixApiRequest {
+  readonly profile?: StrategyProfileName;
   readonly symbols?: readonly string[];
   readonly timeframes?: readonly Timeframe[];
   readonly candleLimit?: number;
@@ -55,6 +59,7 @@ export interface BacktestMatrixApiRequest {
 }
 
 export interface BacktestMatrixApiResponse {
+  readonly profile?: StrategyProfileName;
   readonly feeRatePerSide: number;
   readonly slippageRatePerSide: number;
   readonly rows: readonly MatrixComparisonRow[];
@@ -108,6 +113,7 @@ export async function runServerBacktest(
   const resp = await fetch("/api/backtest", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    credentials: "include",
     body: JSON.stringify(request),
     signal,
   });
@@ -127,6 +133,7 @@ export async function runServerBacktestMatrix(
   const resp = await fetch("/api/backtest/matrix", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    credentials: "include",
     body: JSON.stringify(request),
     signal,
   });
@@ -326,6 +333,7 @@ export interface ScreenerCoinRow {
 }
 
 export interface ScreenerResponse {
+  readonly profile?: StrategyProfileName;
   readonly dailyBtcBias: DailyBtcBiasResult;
   readonly btcIntradayWarning: BtcIntradayWarning;
   readonly coins: readonly ScreenerCoinRow[];
@@ -335,6 +343,7 @@ export interface ScreenerResponse {
 }
 
 export interface ScannerCoinDetailResponse {
+  readonly profile?: StrategyProfileName;
   readonly symbol: string;
   readonly lastPrice: number;
   readonly dailyBtcBias: DailyBtcBiasResult;
@@ -381,6 +390,7 @@ export async function refreshDailyBtcBias(): Promise<DailyBtcBiasResponse> {
 
 export async function fetchScanner(
   options: {
+    readonly profile?: StrategyProfileName;
     readonly minVolume?: number;
     readonly limit?: number;
     readonly cryptoOnly?: boolean;
@@ -389,6 +399,9 @@ export async function fetchScanner(
   signal?: AbortSignal
 ): Promise<ScreenerResponse> {
   const params = new URLSearchParams();
+  if (options.profile !== undefined) {
+    params.set("profile", options.profile);
+  }
   if (options.minVolume !== undefined) {
     params.set("minVolume", String(options.minVolume));
   }
@@ -403,6 +416,7 @@ export async function fetchScanner(
   }
   const query = params.toString();
   const resp = await fetch(`/api/scanner${query ? `?${query}` : ""}`, {
+    credentials: "include",
     signal,
   });
   if (!resp.ok) {
@@ -414,12 +428,17 @@ export async function fetchScanner(
 export async function fetchScannerCoinDetail(
   symbol: string,
   forceRefresh = false,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  profile?: StrategyProfileName
 ): Promise<ScannerCoinDetailResponse> {
-  const query = forceRefresh ? "?forceRefresh=true" : "";
+  const params = new URLSearchParams();
+  if (forceRefresh) params.set("forceRefresh", "true");
+  if (profile !== undefined) params.set("profile", profile);
+  const qs = params.toString();
+  const query = qs ? `?${qs}` : "";
   const resp = await fetch(
     `/api/scanner/coin/${encodeURIComponent(symbol)}${query}`,
-    { signal }
+    { credentials: "include", signal }
   );
   if (!resp.ok) {
     throw new Error(

@@ -229,13 +229,13 @@ export interface EngineConfig {
   readonly setupMinRiskPct: number;
   readonly setupMinScore: number;
   readonly setupRequireRejectionBody: boolean;
-  readonly setupRequireHtf: boolean;
   readonly setupRequireKillZone: boolean;
   readonly setupDcaEnabled: boolean;
   readonly setupMaxConcurrentTrades: number;
   readonly setupShockGuard: boolean;
   readonly setupUseHybridConfluence: boolean;
   readonly setupTwoZoneSplit: boolean;
+  readonly setupFvgMaxMitigationPct: number;
   readonly vpLookbackCandles: number;
   readonly vpBins: number;
   readonly shockAtrMultiple: number;
@@ -254,7 +254,7 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   fvgMaxAgeCandles: 0,
   obUseWick: false,
   obRequireFvg: true,
-  obInvalidateMode: "wick",
+  obInvalidateMode: "body",
   liquidityScope: "major",
   liquidityAtrTolerance: 0.1,
   displacementOnlyWithFvg: true,
@@ -269,13 +269,13 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   setupMinRiskPct: 0.004,
   setupMinScore: 0,
   setupRequireRejectionBody: false,
-  setupRequireHtf: false,
   setupRequireKillZone: false,
   setupDcaEnabled: false,
   setupMaxConcurrentTrades: 1,
   setupShockGuard: true,
   setupUseHybridConfluence: true,
   setupTwoZoneSplit: false,
+  setupFvgMaxMitigationPct: 0.7,
   vpLookbackCandles: 200,
   vpBins: 48,
   shockAtrMultiple: 3.5,

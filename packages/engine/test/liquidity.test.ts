@@ -244,4 +244,57 @@ describe("detectLiquidity", () => {
     expect(selectLiquiditySweeps(atSweep.sweeps, true, 0)).toHaveLength(1);
     expect(selectLiquiditySweeps(atSweep.sweeps, true, 20)).toHaveLength(1);
   });
+
+  it("emits only one sweep record on the first wick-through across 5 consecutive wick-only candles and does not re-arm (F19)", () => {
+    const candles = Array.from({ length: 20 }, (_, i) =>
+      bar(i, 95, 99, 94, 96)
+    );
+    // EQH at 100.5 formed at idx 10.
+    // Five consecutive wick-only candles (idx 11..15) wick above 100.5 and close back inside (<= 100.5).
+    candles[11] = bar(11, 96, 102.0, 95, 99);
+    candles[12] = bar(12, 99, 102.5, 97, 98);
+    candles[13] = bar(13, 98, 101.8, 96, 97);
+    candles[14] = bar(14, 97, 103.0, 96, 99);
+    candles[15] = bar(15, 99, 101.2, 97, 98);
+    // idx 16 closes inside without sweeping, idx 17 wicks again -> must NOT re-arm!
+    candles[16] = bar(16, 98, 99.5, 95, 97);
+    candles[17] = bar(17, 97, 102.0, 96, 99);
+
+    const atr = Array.from({ length: 20 }, () => 10);
+    const swings = [
+      swing(2, "high", 100.0, 2, "major"),
+      swing(8, "high", 100.5, 2, "major"),
+    ];
+
+    const res = detectLiquidity(candles, swings, atr, {
+      liquidityAtrTolerance: 0.1,
+    });
+    expect(res.levels).toHaveLength(1);
+    expect(res.levels[0]?.status).toBe("swept");
+    expect(res.levels[0]?.sweptAt).toBe(candles[11].time);
+    expect(res.sweeps).toHaveLength(1);
+    expect(res.sweeps[0]?.time).toBe(candles[11].time);
+
+    // Same rule for EQL (low side): 5 consecutive wick-only lows produce 1 sweep record
+    const lowCandles = Array.from({ length: 18 }, (_, i) =>
+      bar(i, 105, 108, 102, 106)
+    );
+    lowCandles[11] = bar(11, 104, 105, 98.5, 101);
+    lowCandles[12] = bar(12, 101, 103, 98.0, 102);
+    lowCandles[13] = bar(13, 102, 104, 97.5, 101);
+    lowCandles[14] = bar(14, 101, 103, 99.0, 102);
+    lowCandles[15] = bar(15, 102, 104, 98.2, 103);
+
+    const lowSwings = [
+      swing(2, "low", 100.4, 2, "major"),
+      swing(8, "low", 100.0, 2, "major"),
+    ];
+    const lowRes = detectLiquidity(lowCandles, lowSwings, atr.slice(0, 18), {
+      liquidityAtrTolerance: 0.1,
+    });
+    expect(lowRes.levels[0]?.status).toBe("swept");
+    expect(lowRes.levels[0]?.sweptAt).toBe(lowCandles[11].time);
+    expect(lowRes.sweeps).toHaveLength(1);
+    expect(lowRes.sweeps[0]?.time).toBe(lowCandles[11].time);
+  });
 });

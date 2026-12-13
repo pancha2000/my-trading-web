@@ -684,4 +684,69 @@ describe("no look-ahead property", () => {
       ).toEqual(expectedSetups);
     }
   });
+
+  it("satisfies no-look-ahead for remaining FVG POI range and setupFvgMaxMitigationPct (F19-F21)", () => {
+    const candles = generateSyntheticSeries(220);
+    const config = {
+      ...DEFAULT_ENGINE_CONFIG,
+      obInvalidateMode: "body" as const,
+      setupStrictMode: false,
+      setupHtfMode: "score" as const,
+      setupMinRr: 1.5,
+      setupUseHybridConfluence: true,
+      setupFvgMaxMitigationPct: 0.65,
+    };
+    const full = analyze(candles, config);
+    for (const k of [40, 80, 120, 160, 200]) {
+      const cutoff = candles[k]?.time ?? 0;
+      const prefix = analyze(candles.slice(0, k + 1), config);
+
+      expect(prefix.liquidity.sweeps).toEqual(
+        full.liquidity.sweeps.filter((s) => s.formedAt <= cutoff)
+      );
+      expect(
+        prefix.tradeSetups.map((s) => ({
+          id: s.id,
+          formedAt: s.formedAt,
+          poiLow: s.poiLow,
+          poiHigh: s.poiHigh,
+          entry: s.entry,
+          status:
+            s.expiredAt !== undefined && s.expiredAt <= cutoff
+              ? "expired"
+              : s.stoppedAt !== undefined && s.stoppedAt <= cutoff
+                ? "stopped"
+                : s.tp2At !== undefined && s.tp2At <= cutoff
+                  ? "tp2"
+                  : s.tp1At !== undefined && s.tp1At <= cutoff
+                    ? "tp1"
+                    : s.filledAt !== undefined && s.filledAt <= cutoff
+                      ? "active"
+                      : "pending",
+        }))
+      ).toEqual(
+        full.tradeSetups
+          .filter((s) => s.formedAt <= cutoff)
+          .map((s) => ({
+            id: s.id,
+            formedAt: s.formedAt,
+            poiLow: s.poiLow,
+            poiHigh: s.poiHigh,
+            entry: s.entry,
+            status:
+              s.expiredAt !== undefined && s.expiredAt <= cutoff
+                ? "expired"
+                : s.stoppedAt !== undefined && s.stoppedAt <= cutoff
+                  ? "stopped"
+                  : s.tp2At !== undefined && s.tp2At <= cutoff
+                    ? "tp2"
+                    : s.tp1At !== undefined && s.tp1At <= cutoff
+                      ? "tp1"
+                      : s.filledAt !== undefined && s.filledAt <= cutoff
+                        ? "active"
+                        : "pending",
+          }))
+      );
+    }
+  });
 });
