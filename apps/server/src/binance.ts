@@ -1,4 +1,9 @@
-import { TIMEFRAME_SECONDS, type Candle, type Timeframe } from "@trading-app/engine";
+import {
+  TIMEFRAME_SECONDS,
+  type Candle,
+  type HistoricalFundingRate,
+  type Timeframe,
+} from "@trading-app/engine";
 import type { SymbolInfo } from "./types.js";
 
 export const BINANCE_FAPI_BASE = "https://fapi.binance.com";
@@ -220,6 +225,28 @@ export function parseOpenInterestHist(raw: unknown): OpenInterestHistPoint[] {
   }
   points.sort((a, b) => a.timestamp - b.timestamp);
   return points;
+}
+
+export function parseFundingRates(raw: unknown): HistoricalFundingRate[] {
+  if (!Array.isArray(raw)) {
+    throw new Error("Invalid fundingRate payload");
+  }
+  const out: HistoricalFundingRate[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const fundingTimeMs = Number(r["fundingTime"]);
+    const fundingRate = Number(r["fundingRate"]);
+    if (!Number.isFinite(fundingTimeMs) || !Number.isFinite(fundingRate)) {
+      continue;
+    }
+    out.push({
+      fundingTime: Math.floor(fundingTimeMs / 1000),
+      fundingRate,
+    });
+  }
+  out.sort((a, b) => a.fundingTime - b.fundingTime);
+  return out;
 }
 
 export interface Ticker24hRow {

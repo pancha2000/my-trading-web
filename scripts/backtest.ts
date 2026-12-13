@@ -3,30 +3,40 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import {
-  aggregateMatrixRows,
-  computeConfigHash,
+  DEFAULT_ALT_SLIPPAGE_RATE_PER_SIDE,
   DEFAULT_FEE_RATE_PER_SIDE,
   DEFAULT_HTF_MAPPING,
   DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+  DEFAULT_STOP_SLIPPAGE_MULTIPLIER,
+  TIMEFRAME_SECONDS,
+  aggregateMatrixRows,
+  computeConfigHash,
+  evaluateProposalCriteria,
+  evaluateRollingWalkForward,
   evaluateSetupsMetrics,
   evaluateWalkForwardComparisonMatrix,
+  formatProfitFactor,
+  getDefaultSlippageForSymbol,
   getStrategyProfile,
   isStrategyProfileName,
   isTimeframe,
   runBacktest,
-  TIMEFRAME_SECONDS,
+  type BacktestCostOptions,
   type BacktestMetrics,
   type BacktestParams,
   type Candle,
   type EngineConfig,
+  type HistoricalFundingRate,
   type HtfCandleSeriesInput,
   type MatrixComparisonRow,
+  type RollingWalkForwardResult,
   type StrategyProfileName,
   type Timeframe,
   type TradeSetup,
 } from "../packages/engine/src/index.js";
 
 const BINANCE_FAPI_KLINES = "https://fapi.binance.com/fapi/v1/klines";
+const BINANCE_FAPI_FUNDING = "https://fapi.binance.com/fapi/v1/fundingRate";
 const MAX_BATCH = 1500;
 
 interface CliOptions {
@@ -148,6 +158,26 @@ function parseBinanceKlines(raw: unknown): Candle[] {
   return out;
 }
 
+function parseBinanceFunding(raw: unknown): HistoricalFundingRate[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HistoricalFundingRate[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const fundingTimeMs = Number(r["fundingTime"]);
+    const fundingRate = Number(r["fundingRate"]);
+    if (!Number.isFinite(fundingTimeMs) || !Number.isFinite(fundingRate)) {
+      continue;
+    }
+    out.push({
+      fundingTime: Math.floor(fundingTimeMs / 1000),
+      fundingRate,
+    });
+  }
+  out.sort((a, b) => a.fundingTime - b.fundingTime);
+  return out;
+}
+
 async function fetchPaginatedKlines(
   symbol: string,
   interval: Timeframe,
@@ -208,21 +238,82 @@ async function fetchPaginatedKlines(
   return [...byTime.values()].sort((a, b) => a.time - b.time);
 }
 
-function readCachedCandles(cachePath: string): Candle[] | null {
+async function fetchPaginatedFunding(
+  symbol: string,
+  startTimeMs: number,
+  endTimeMs: number
+): Promise<HistoricalFundingRate[]> {
+  const byTime = new Map<number, HistoricalFundingRate>();
+  let cursorStartMs = Math.max(0, Math.floor(startTimeMs));
+  const safeEndMs = Math.floor(endTimeMs);
+
+  for (let req = 0; req < 12; req++) {
+    const params = new URLSearchParams({
+      symbol,
+      startTime: String(cursorStartMs),
+      endTime: String(safeEndMs),
+      limit: "1000",
+    });
+    const url = `${BINANCE_FAPI_FUNDING}?${params.toString()}`;
+    const res = await fetch(url);
+    if (!res.ok) break;
+    const payload: unknown = await res.json();
+    const batch = parseBinanceFunding(payload);
+    if (batch.length === 0) break;
+
+    let latestMs = 0;
+    for (const f of batch) {
+      const ms = f.fundingTime * 1000;
+      if (ms > safeEndMs) continue;
+      byTime.set(f.fundingTime, f);
+      if (ms > latestMs) latestMs = ms;
+    }
+    if (batch.length < 1000 || latestMs <= cursorStartMs) break;
+    cursorStartMs = latestMs + 1;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+
+  return [...byTime.values()].sort((a, b) => a.fundingTime - b.fundingTime);
+}
+
+function isRecordValue(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null;
+}
+
+function isCachedCandle(v: unknown): v is Candle {
+  return (
+    isRecordValue(v) &&
+    typeof v["time"] === "number" &&
+    typeof v["close"] === "number"
+  );
+}
+
+function isCachedFundingRate(v: unknown): v is HistoricalFundingRate {
+  return (
+    isRecordValue(v) &&
+    typeof v["fundingTime"] === "number" &&
+    typeof v["fundingRate"] === "number"
+  );
+}
+
+function readJsonArray<T>(
+  cachePath: string,
+  guard: (v: unknown) => v is T
+): T[] | null {
   try {
     if (!fs.existsSync(cachePath)) return null;
     const raw = fs.readFileSync(cachePath, "utf8");
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) return null;
-    return parsed as Candle[];
+    return parsed.every(guard) ? parsed : null;
   } catch {
     return null;
   }
 }
 
-function writeCachedCandles(cachePath: string, candles: readonly Candle[]): void {
+function writeJsonCache(cachePath: string, data: readonly unknown[]): void {
   fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-  fs.writeFileSync(cachePath, JSON.stringify(candles));
+  fs.writeFileSync(cachePath, JSON.stringify(data));
 }
 
 async function loadPrimaryCandles(
@@ -237,13 +328,13 @@ async function loadPrimaryCandles(
     `${symbol}_${tf}_${String(targetCount)}.json`
   );
   if (!noCache) {
-    const cached = readCachedCandles(cachePath);
+    const cached = readJsonArray(cachePath, isCachedCandle);
     if (cached && cached.length >= Math.min(targetCount, 200)) {
       return { candles: cached, fromCache: true };
     }
   }
   const candles = await fetchPaginatedKlines(symbol, tf, targetCount);
-  writeCachedCandles(cachePath, candles);
+  writeJsonCache(cachePath, candles);
   return { candles, fromCache: false };
 }
 
@@ -258,7 +349,7 @@ async function loadHtfCandles(
   const cachePath = path.join(cacheDir, `${symbol}_${htf}_htf.json`);
   const toleranceMs = TIMEFRAME_SECONDS[htf] * 2000;
   if (!noCache) {
-    const cached = readCachedCandles(cachePath);
+    const cached = readJsonArray(cachePath, isCachedCandle);
     if (cached && cached.length > 0) {
       const firstMs = (cached[0]?.time ?? Infinity) * 1000;
       const lastMs = (cached[cached.length - 1]?.time ?? -Infinity) * 1000;
@@ -277,12 +368,45 @@ async function loadHtfCandles(
     requiredStartMs,
     requiredEndMs
   );
-  writeCachedCandles(cachePath, candles);
+  writeJsonCache(cachePath, candles);
   return { candles, fromCache: false };
 }
 
-function configToBacktestParams(cfg: EngineConfig): BacktestParams {
+async function loadSymbolFunding(
+  cacheDir: string,
+  symbol: string,
+  requiredStartMs: number,
+  requiredEndMs: number,
+  noCache: boolean
+): Promise<HistoricalFundingRate[]> {
+  const cachePath = path.join(cacheDir, `${symbol}_funding.json`);
+  const toleranceMs = 48 * 3600 * 1000;
+  if (!noCache) {
+    const cached = readJsonArray(cachePath, isCachedFundingRate);
+    if (cached && cached.length > 0) {
+      const firstMs = (cached[0]?.fundingTime ?? Infinity) * 1000;
+      const lastMs = (cached[cached.length - 1]?.fundingTime ?? -Infinity) * 1000;
+      if (
+        firstMs <= requiredStartMs + toleranceMs &&
+        lastMs >= requiredEndMs - toleranceMs
+      ) {
+        return cached;
+      }
+    }
+  }
+  const rates = await fetchPaginatedFunding(symbol, requiredStartMs, requiredEndMs);
+  writeJsonCache(cachePath, rates);
+  return rates;
+}
+
+function configToBacktestParams(
+  cfg: EngineConfig,
+  symbol?: string,
+  fundingRates?: readonly HistoricalFundingRate[],
+  fundingCostEnabled = false
+): BacktestParams {
   return {
+    ...(symbol !== undefined ? { symbol } : {}),
     strictMode: cfg.setupStrictMode,
     exitMode: cfg.setupExitMode,
     triggerLookbackBars: cfg.triggerLookbackBars,
@@ -300,8 +424,14 @@ function configToBacktestParams(cfg: EngineConfig): BacktestParams {
     useHybridConfluence: cfg.setupUseHybridConfluence,
     twoZoneSplit: cfg.setupTwoZoneSplit,
     fvgMaxMitigationPct: cfg.setupFvgMaxMitigationPct,
+    tpTradeThroughAtr: cfg.setupTpTradeThroughAtr,
+    tpTradeThroughTick: cfg.setupTpTradeThroughTick,
     feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
-    slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+    slippageRatePerSide: getDefaultSlippageForSymbol(symbol),
+    stopSlippageMultiplier: DEFAULT_STOP_SLIPPAGE_MULTIPLIER,
+    costMultiplier: 1,
+    fundingCostEnabled,
+    ...(fundingRates !== undefined ? { fundingRates } : {}),
   };
 }
 
@@ -330,13 +460,13 @@ function fmtPct(ratio: number): string {
   return `${(ratio * 100).toFixed(1)}%`;
 }
 
-function fmtPf(pf: number): string {
-  if (!Number.isFinite(pf)) return "∞";
-  return pf.toFixed(2);
-}
-
 function fmtR(r: number): string {
   return r >= 0 ? `+${r.toFixed(2)}R` : `${r.toFixed(2)}R`;
+}
+
+interface AnnotatedSetup {
+  readonly setup: TradeSetup;
+  readonly symbol: string;
 }
 
 interface FullPairRow {
@@ -346,15 +476,39 @@ interface FullPairRow {
   readonly startSec: number | undefined;
   readonly endSec: number | undefined;
   readonly htfLabel: string;
+  readonly fundingCount: number;
   readonly metrics: BacktestMetrics;
   readonly setups: readonly TradeSetup[];
+  readonly rolling: RollingWalkForwardResult | null;
 }
 
-function poolMetrics(rows: readonly FullPairRow[]): BacktestMetrics {
-  const allSetups = rows.flatMap((r) => r.setups);
-  return evaluateSetupsMetrics(allSetups, {
+function evaluatePooledAnnotated(
+  items: readonly AnnotatedSetup[],
+  fundingBySymbol: ReadonlyMap<string, readonly HistoricalFundingRate[]>,
+  opts: {
+    readonly costMultiplier: number;
+    readonly fundingCostEnabled: boolean;
+  }
+): BacktestMetrics {
+  const symbolBySetupRef = new Map<TradeSetup, string>();
+  const setups: TradeSetup[] = [];
+  for (const item of items) {
+    symbolBySetupRef.set(item.setup, item.symbol);
+    setups.push(item.setup);
+  }
+  return evaluateSetupsMetrics(setups, {
     feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
-    slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+    stopSlippageMultiplier: DEFAULT_STOP_SLIPPAGE_MULTIPLIER,
+    costMultiplier: opts.costMultiplier,
+    fundingCostEnabled: opts.fundingCostEnabled,
+    resolveSetupCosts: (s): BacktestCostOptions => {
+      const sym = symbolBySetupRef.get(s);
+      return {
+        symbol: sym,
+        slippageRatePerSide: getDefaultSlippageForSymbol(sym),
+        fundingRates: sym ? fundingBySymbol.get(sym) : undefined,
+      };
+    },
   }).metrics;
 }
 
@@ -365,7 +519,6 @@ async function main(): Promise<void> {
   const profileSpec = getStrategyProfile(opts.profile);
   const configHash = computeConfigHash(profileSpec.config);
   const commitHash = getGitCommitHash(repoRoot);
-  const params = configToBacktestParams(profileSpec.config);
 
   const dateIso = new Date().toISOString().slice(0, 10);
   const reportsDir = path.join(repoRoot, "docs", "reports");
@@ -387,8 +540,28 @@ async function main(): Promise<void> {
 
   const fullRows: FullPairRow[] = [];
   const wfRows: MatrixComparisonRow[] = [];
+  const fundingBySymbol = new Map<string, HistoricalFundingRate[]>();
+  const allFullAnnotated: AnnotatedSetup[] = [];
+  const allRollingOosAnnotated: AnnotatedSetup[] = [];
+  const oosTradesPerSymbol: Record<string, number> = {};
+  const oosSetupsPerSymbol = new Map<string, TradeSetup[]>();
 
   for (const symbol of opts.symbols) {
+    oosTradesPerSymbol[symbol] = 0;
+    oosSetupsPerSymbol.set(symbol, []);
+
+    const pairData: {
+      tf: Timeframe;
+      candles: Candle[];
+      firstSec: number;
+      lastSec: number;
+      htfSeries: HtfCandleSeriesInput[];
+      htfLabels: string[];
+    }[] = [];
+
+    let minStartMs = Infinity;
+    let maxEndMs = -Infinity;
+
     for (const tf of opts.timeframes) {
       const { candles, fromCache } = await loadPrimaryCandles(
         cacheDir,
@@ -406,6 +579,9 @@ async function main(): Promise<void> {
       if (candles.length < 40 || firstSec === undefined || lastSec === undefined) {
         continue;
       }
+
+      if (firstSec * 1000 < minStartMs) minStartMs = firstSec * 1000;
+      if (lastSec * 1000 > maxEndMs) maxEndMs = lastSec * 1000;
 
       const htfSeries: HtfCandleSeriesInput[] = [];
       const htfLabels: string[] = [];
@@ -425,41 +601,167 @@ async function main(): Promise<void> {
         htfLabels.push(`${htf}(${String(loaded.candles.length)})`);
       }
 
+      pairData.push({ tf, candles, firstSec, lastSec, htfSeries, htfLabels });
+    }
+
+    const fundingRates =
+      Number.isFinite(minStartMs) && Number.isFinite(maxEndMs)
+        ? await loadSymbolFunding(
+            cacheDir,
+            symbol,
+            minStartMs,
+            maxEndMs + 86_400_000,
+            opts.noCache
+          )
+        : [];
+    fundingBySymbol.set(symbol, fundingRates);
+
+    for (const p of pairData) {
+      const pairParams = configToBacktestParams(
+        profileSpec.config,
+        symbol,
+        fundingRates,
+        false
+      );
+
       const fullRun = runBacktest(
-        candles,
-        params,
+        p.candles,
+        pairParams,
         profileSpec.config,
         undefined,
-        htfSeries
+        p.htfSeries
       );
+
+      const rolling = evaluateRollingWalkForward(p.candles, {
+        symbol,
+        profile: opts.profile,
+        baseConfig: profileSpec.config,
+        htfSeries: p.htfSeries,
+        baselineParams: pairParams,
+        windowCount: 6,
+        minTrainTrades: 100,
+        minTestTrades: 50,
+        fundingRates,
+      });
+
       fullRows.push({
         symbol,
-        tf,
-        candleCount: candles.length,
-        startSec: firstSec,
-        endSec: lastSec,
-        htfLabel: htfLabels.length > 0 ? htfLabels.join(", ") : "none",
+        tf: p.tf,
+        candleCount: p.candles.length,
+        startSec: p.firstSec,
+        endSec: p.lastSec,
+        htfLabel: p.htfLabels.length > 0 ? p.htfLabels.join(", ") : "none",
+        fundingCount: fundingRates.length,
         metrics: fullRun.metrics,
         setups: fullRun.setups,
+        rolling,
       });
+
+      for (const s of fullRun.setups) {
+        allFullAnnotated.push({ setup: s, symbol });
+      }
+      if (rolling) {
+        const symSetups = oosSetupsPerSymbol.get(symbol) ?? [];
+        for (const s of rolling.pooledOosSetups) {
+          allRollingOosAnnotated.push({ setup: s, symbol });
+          symSetups.push(s);
+        }
+        oosTradesPerSymbol[symbol] =
+          (oosTradesPerSymbol[symbol] ?? 0) +
+          rolling.pooledOosMetrics.totalTrades;
+      }
 
       const wf = evaluateWalkForwardComparisonMatrix(
         symbol,
-        tf,
-        candles,
-        htfSeries,
-        [{ label: profileSpec.label, params }],
-        profileSpec.config
+        p.tf,
+        p.candles,
+        p.htfSeries,
+        [{ label: profileSpec.label, params: pairParams }],
+        profileSpec.config,
+        undefined,
+        { fundingRates }
       );
       wfRows.push(...wf);
     }
   }
 
-  const pooledFull = poolMetrics(fullRows);
-  const pooledWf = aggregateMatrixRows(wfRows)[0];
+  const pooledFullBase = evaluatePooledAnnotated(
+    allFullAnnotated,
+    fundingBySymbol,
+    { costMultiplier: 1, fundingCostEnabled: false }
+  );
+  const pooledFullFunding = evaluatePooledAnnotated(
+    allFullAnnotated,
+    fundingBySymbol,
+    { costMultiplier: 1, fundingCostEnabled: true }
+  );
+  const pooledFullStress = evaluatePooledAnnotated(
+    allFullAnnotated,
+    fundingBySymbol,
+    { costMultiplier: 1.5, fundingCostEnabled: false }
+  );
+  const pooledFullStressFunding = evaluatePooledAnnotated(
+    allFullAnnotated,
+    fundingBySymbol,
+    { costMultiplier: 1.5, fundingCostEnabled: true }
+  );
 
-  const roundTripPct =
-    2 * (DEFAULT_FEE_RATE_PER_SIDE + DEFAULT_SLIPPAGE_RATE_PER_SIDE) * 100;
+  const pooledRollingOosBase = evaluatePooledAnnotated(
+    allRollingOosAnnotated,
+    fundingBySymbol,
+    { costMultiplier: 1, fundingCostEnabled: false }
+  );
+  const pooledRollingOosFunding = evaluatePooledAnnotated(
+    allRollingOosAnnotated,
+    fundingBySymbol,
+    { costMultiplier: 1, fundingCostEnabled: true }
+  );
+  const pooledRollingOosStress = evaluatePooledAnnotated(
+    allRollingOosAnnotated,
+    fundingBySymbol,
+    { costMultiplier: 1.5, fundingCostEnabled: false }
+  );
+  const pooledRollingOosStressFunding = evaluatePooledAnnotated(
+    allRollingOosAnnotated,
+    fundingBySymbol,
+    { costMultiplier: 1.5, fundingCostEnabled: true }
+  );
+
+  const oosTotalRPerSymbol: Record<string, number> = {};
+  for (const symbol of opts.symbols) {
+    const symSetups = oosSetupsPerSymbol.get(symbol) ?? [];
+    const symFunding = fundingBySymbol.get(symbol) ?? [];
+    const symMetrics = evaluateSetupsMetrics(symSetups, {
+      symbol,
+      feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
+      slippageRatePerSide: getDefaultSlippageForSymbol(symbol),
+      stopSlippageMultiplier: DEFAULT_STOP_SLIPPAGE_MULTIPLIER,
+      costMultiplier: 1,
+      fundingCostEnabled: true,
+      fundingRates: symFunding,
+    }).metrics;
+    oosTotalRPerSymbol[symbol] = symMetrics.totalR;
+  }
+
+  let totalRollingWindows = 0;
+  let positiveRollingWindows = 0;
+  for (const r of fullRows) {
+    if (r.rolling) {
+      totalRollingWindows += r.rolling.totalWindows;
+      positiveRollingWindows += r.rolling.positiveWindows;
+    }
+  }
+
+  const criteriaChecks = evaluateProposalCriteria({
+    pooledOosMetrics: pooledRollingOosFunding,
+    stressedOosMetrics: pooledRollingOosStressFunding,
+    oosTradesPerSymbol,
+    oosTotalRPerSymbol,
+    positiveWindows: positiveRollingWindows,
+    totalWindows: totalRollingWindows,
+  });
+
+  const pooledWf = aggregateMatrixRows(wfRows)[0];
 
   const lines: string[] = [
     `# Baseline Backtest Report — \`${opts.profile}\``,
@@ -471,60 +773,139 @@ async function main(): Promise<void> {
     `- **Symbols:** ${opts.symbols.join(", ")}`,
     `- **Timeframes:** ${opts.timeframes.join(", ")}`,
     `- **Target Candles / Pair:** ${String(opts.candles)}`,
-    `- **Assumed Costs:** ${(DEFAULT_FEE_RATE_PER_SIDE * 100).toFixed(2)}% fee/side + ${(DEFAULT_SLIPPAGE_RATE_PER_SIDE * 100).toFixed(2)}% slippage/side (${roundTripPct.toFixed(2)}% round-trip deducted in R)`,
+    `- **Execution Realism:** Stops gapped through at open fill at worse of \`stopLoss\` and \`candle.open\`; TP trade-through pad \`${String(profileSpec.config.setupTpTradeThroughAtr)} ATR\` (\`0\` = touch fill); open TP1 runners kept separate from closed wins.`,
+    `- **Cost Model:** ${(DEFAULT_FEE_RATE_PER_SIDE * 100).toFixed(2)}% fee/side; ${(DEFAULT_SLIPPAGE_RATE_PER_SIDE * 100).toFixed(2)}% major (BTC/ETH) / ${(DEFAULT_ALT_SLIPPAGE_RATE_PER_SIDE * 100).toFixed(2)}% alt slippage; ${String(DEFAULT_STOP_SLIPPAGE_MULTIPLIER)}x slippage on stop exits; historical Binance USDT-M funding evaluated alongside base costs and 1.5x cost stress.`,
     "",
     "## Data Ranges",
     "",
-    "| Symbol | TF | Candles | Start (UTC) | End (UTC) | HTF Series |",
-    "| --- | --- | ---: | --- | --- | --- |",
+    "| Symbol | TF | Candles | Start (UTC) | End (UTC) | HTF Series | Funding Pts |",
+    "| --- | --- | ---: | --- | --- | --- | ---: |",
   ];
 
   for (const r of fullRows) {
     lines.push(
-      `| ${r.symbol} | ${r.tf} | ${String(r.candleCount)} | ${fmtUtc(r.startSec)} | ${fmtUtc(r.endSec)} | ${r.htfLabel} |`
+      `| ${r.symbol} | ${r.tf} | ${String(r.candleCount)} | ${fmtUtc(r.startSec)} | ${fmtUtc(r.endSec)} | ${r.htfLabel} | ${String(r.fundingCount)} |`
     );
   }
 
   lines.push(
     "",
-    "## Full-History Backtest Metrics (Net After Costs)",
+    "## Full-History Backtest Metrics (Base Symbol-Class & Stop Costs)",
     "",
-    "| Symbol | TF | Trades | Wins | Losses | Win Rate | Total R | Avg R | Profit Factor | Max DD | Expectancy |",
-    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+    "| Symbol | TF | Closed | W / L | Open TP1 | Win Rate | Net Exp | Profit Factor | Max DD | Avg Win / Loss | Lose Streak | Top-5 Share | Total R |",
+    "| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |"
   );
 
   for (const r of fullRows) {
     const m = r.metrics;
     lines.push(
-      `| ${r.symbol} | ${r.tf} | ${String(m.totalTrades)} | ${String(m.wins)} | ${String(m.losses)} | ${fmtPct(m.winRate)} | ${fmtR(m.totalR)} | ${fmtR(m.avgR)} | ${fmtPf(m.profitFactor)} | ${m.maxDrawdown.toFixed(2)}R | ${fmtR(m.expectancy)} |`
+      `| ${r.symbol} | ${r.tf} | ${String(m.totalTrades)} | ${String(m.wins)}/${String(m.losses)} | ${String(m.openTp1Runners)} | ${fmtPct(m.winRate)} | ${fmtR(m.expectancy)} | ${formatProfitFactor(m.profitFactor, m.totalTrades)} | ${m.maxDrawdown.toFixed(2)}R | ${fmtR(m.avgWinR)} / ${fmtR(m.avgLossR)} | ${String(m.longestLosingStreak)} | ${fmtPct(m.top5ShareOfProfit)} | ${fmtR(m.totalR)} |`
     );
   }
 
   lines.push(
-    `| **POOLED** | **ALL** | **${String(pooledFull.totalTrades)}** | **${String(pooledFull.wins)}** | **${String(pooledFull.losses)}** | **${fmtPct(pooledFull.winRate)}** | **${fmtR(pooledFull.totalR)}** | **${fmtR(pooledFull.avgR)}** | **${fmtPf(pooledFull.profitFactor)}** | **${pooledFull.maxDrawdown.toFixed(2)}R** | **${fmtR(pooledFull.expectancy)}** |`
+    `| **POOLED** | **ALL** | **${String(pooledFullBase.totalTrades)}** | **${String(pooledFullBase.wins)}/${String(pooledFullBase.losses)}** | **${String(pooledFullBase.openTp1Runners)}** | **${fmtPct(pooledFullBase.winRate)}** | **${fmtR(pooledFullBase.expectancy)}** | **${formatProfitFactor(pooledFullBase.profitFactor, pooledFullBase.totalTrades)}** | **${pooledFullBase.maxDrawdown.toFixed(2)}R** | **${fmtR(pooledFullBase.avgWinR)} / ${fmtR(pooledFullBase.avgLossR)}** | **${String(pooledFullBase.longestLosingStreak)}** | **${fmtPct(pooledFullBase.top5ShareOfProfit)}** | **${fmtR(pooledFullBase.totalR)}** |`
   );
 
   lines.push(
     "",
-    "## Walk-Forward Validation (70% Train / 30% Out-of-Sample Test)",
+    "## Cost Stress & Historical Funding Sensitivity (Pooled)",
     "",
-    "| Symbol | TF | Train Trades | Train WR | Train Total R | Train Avg R | Train PF | Test Trades | Test WR | Test Total R | Test Avg R | Test PF | Test Pass |",
-    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |"
+    "| Scope | Scenario | Trades | Win Rate | Net Exp | Profit Factor | Max DD | Total R |",
+    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    `| Full History | Base Costs (1.0x, No Funding) | ${String(pooledFullBase.totalTrades)} | ${fmtPct(pooledFullBase.winRate)} | ${fmtR(pooledFullBase.expectancy)} | ${formatProfitFactor(pooledFullBase.profitFactor, pooledFullBase.totalTrades)} | ${pooledFullBase.maxDrawdown.toFixed(2)}R | ${fmtR(pooledFullBase.totalR)} |`,
+    `| Full History | + Historical Funding (1.0x) | ${String(pooledFullFunding.totalTrades)} | ${fmtPct(pooledFullFunding.winRate)} | ${fmtR(pooledFullFunding.expectancy)} | ${formatProfitFactor(pooledFullFunding.profitFactor, pooledFullFunding.totalTrades)} | ${pooledFullFunding.maxDrawdown.toFixed(2)}R | ${fmtR(pooledFullFunding.totalR)} |`,
+    `| Full History | Cost Stress 1.5x (No Funding) | ${String(pooledFullStress.totalTrades)} | ${fmtPct(pooledFullStress.winRate)} | ${fmtR(pooledFullStress.expectancy)} | ${formatProfitFactor(pooledFullStress.profitFactor, pooledFullStress.totalTrades)} | ${pooledFullStress.maxDrawdown.toFixed(2)}R | ${fmtR(pooledFullStress.totalR)} |`,
+    `| Full History | Cost Stress 1.5x + Funding | ${String(pooledFullStressFunding.totalTrades)} | ${fmtPct(pooledFullStressFunding.winRate)} | ${fmtR(pooledFullStressFunding.expectancy)} | ${formatProfitFactor(pooledFullStressFunding.profitFactor, pooledFullStressFunding.totalTrades)} | ${pooledFullStressFunding.maxDrawdown.toFixed(2)}R | ${fmtR(pooledFullStressFunding.totalR)} |`,
+    `| Rolling OOS (6W) | Base Costs (1.0x, No Funding) | ${String(pooledRollingOosBase.totalTrades)} | ${fmtPct(pooledRollingOosBase.winRate)} | ${fmtR(pooledRollingOosBase.expectancy)} | ${formatProfitFactor(pooledRollingOosBase.profitFactor, pooledRollingOosBase.totalTrades)} | ${pooledRollingOosBase.maxDrawdown.toFixed(2)}R | ${fmtR(pooledRollingOosBase.totalR)} |`,
+    `| Rolling OOS (6W) | + Historical Funding (1.0x) | ${String(pooledRollingOosFunding.totalTrades)} | ${fmtPct(pooledRollingOosFunding.winRate)} | ${fmtR(pooledRollingOosFunding.expectancy)} | ${formatProfitFactor(pooledRollingOosFunding.profitFactor, pooledRollingOosFunding.totalTrades)} | ${pooledRollingOosFunding.maxDrawdown.toFixed(2)}R | ${fmtR(pooledRollingOosFunding.totalR)} |`,
+    `| Rolling OOS (6W) | Cost Stress 1.5x (No Funding) | ${String(pooledRollingOosStress.totalTrades)} | ${fmtPct(pooledRollingOosStress.winRate)} | ${fmtR(pooledRollingOosStress.expectancy)} | ${formatProfitFactor(pooledRollingOosStress.profitFactor, pooledRollingOosStress.totalTrades)} | ${pooledRollingOosStress.maxDrawdown.toFixed(2)}R | ${fmtR(pooledRollingOosStress.totalR)} |`,
+    `| Rolling OOS (6W) | Cost Stress 1.5x + Funding | ${String(pooledRollingOosStressFunding.totalTrades)} | ${fmtPct(pooledRollingOosStressFunding.winRate)} | ${fmtR(pooledRollingOosStressFunding.expectancy)} | ${formatProfitFactor(pooledRollingOosStressFunding.profitFactor, pooledRollingOosStressFunding.totalTrades)} | ${pooledRollingOosStressFunding.maxDrawdown.toFixed(2)}R | ${fmtR(pooledRollingOosStressFunding.totalR)} |`
+  );
+
+  lines.push(
+    "",
+    "## Direction Breakdown (Full-History Pooled + Historical Funding)",
+    "",
+    "| Direction | Trades | Wins | Losses | Win Rate | Net Exp | Profit Factor | Total R |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+  );
+  for (const dir of ["long", "short"] as const) {
+    const d = pooledFullFunding.byDirection[dir];
+    lines.push(
+      `| ${dir.toUpperCase()} | ${String(d.trades)} | ${String(d.wins)} | ${String(d.losses)} | ${fmtPct(d.winRate)} | ${fmtR(d.avgR)} | ${formatProfitFactor(d.profitFactor, d.trades)} | ${fmtR(d.totalR)} |`
+    );
+  }
+
+  lines.push(
+    "",
+    "## Rolling Walk-Forward (6 Sliding Windows per Pair · 40% Train / Disjoint 10% OOS Test Slices)",
+    "",
+    "| Symbol | TF | Pos Windows | Train Trades (Sum) | OOS Trades | OOS WR | OOS Net Exp | OOS PF | OOS Max DD | OOS Total R |",
+    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+  );
+
+  for (const r of fullRows) {
+    if (!r.rolling) continue;
+    const trainSum = r.rolling.windows.reduce(
+      (acc, w) => acc + w.trainMetrics.totalTrades,
+      0
+    );
+    const oos = r.rolling.pooledOosMetrics;
+    lines.push(
+      `| ${r.symbol} | ${r.tf} | ${String(r.rolling.positiveWindows)}/${String(r.rolling.totalWindows)} (${fmtPct(r.rolling.positiveWindowPct)}) | ${String(trainSum)} | ${String(oos.totalTrades)} | ${fmtPct(oos.winRate)} | ${fmtR(oos.expectancy)} | ${formatProfitFactor(oos.profitFactor, oos.totalTrades)} | ${oos.maxDrawdown.toFixed(2)}R | ${fmtR(oos.totalR)} |`
+    );
+  }
+  lines.push(
+    `| **POOLED (No Funding)** | **ALL** | **${String(positiveRollingWindows)}/${String(totalRollingWindows)} (${totalRollingWindows > 0 ? fmtPct(positiveRollingWindows / totalRollingWindows) : "0.0%"})** | — | **${String(pooledRollingOosBase.totalTrades)}** | **${fmtPct(pooledRollingOosBase.winRate)}** | **${fmtR(pooledRollingOosBase.expectancy)}** | **${formatProfitFactor(pooledRollingOosBase.profitFactor, pooledRollingOosBase.totalTrades)}** | **${pooledRollingOosBase.maxDrawdown.toFixed(2)}R** | **${fmtR(pooledRollingOosBase.totalR)}** |`
+  );
+
+  lines.push(
+    "",
+    "## Single 70% Train / 30% Test Split (For Continuity Comparison)",
+    "",
+    "| Symbol | TF | Train Trades | Train WR | Train Net Exp | Train PF | Test Trades | Test WR | Test Net Exp | Test PF | Test Pass (>=50 trades) |",
+    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |"
   );
 
   for (const r of wfRows) {
     lines.push(
-      `| ${r.symbol} | ${r.timeframe} | ${String(r.train.totalTrades)} | ${fmtPct(r.train.winRate)} | ${fmtR(r.train.totalR)} | ${fmtR(r.train.avgR)} | ${fmtPf(r.train.profitFactor)} | ${String(r.test.totalTrades)} | ${fmtPct(r.test.winRate)} | ${fmtR(r.test.totalR)} | ${fmtR(r.test.avgR)} | ${fmtPf(r.test.profitFactor)} | ${r.remainsProfitable ? "YES" : "NO"} |`
+      `| ${r.symbol} | ${r.timeframe} | ${String(r.train.totalTrades)} | ${fmtPct(r.train.winRate)} | ${fmtR(r.train.expectancy)} | ${formatProfitFactor(r.train.profitFactor, r.train.totalTrades)} | ${String(r.test.totalTrades)} | ${fmtPct(r.test.winRate)} | ${fmtR(r.test.expectancy)} | ${formatProfitFactor(r.test.profitFactor, r.test.totalTrades)} | ${r.remainsProfitable ? "YES" : "NO"} |`
+    );
+  }
+  if (pooledWf) {
+    const pfPass =
+      pooledWf.testProfitFactor === null || pooledWf.testProfitFactor > 1;
+    const pass =
+      pooledWf.testTrades >= 50 && pfPass && pooledWf.testAvgR > 0;
+    lines.push(
+      `| **POOLED** | **ALL** | **${String(pooledWf.trainTrades)}** | **${fmtPct(pooledWf.trainWinRate)}** | **${fmtR(pooledWf.trainAvgR)}** | **${formatProfitFactor(pooledWf.trainProfitFactor, pooledWf.trainTrades)}** | **${String(pooledWf.testTrades)}** | **${fmtPct(pooledWf.testWinRate)}** | **${fmtR(pooledWf.testAvgR)}** | **${formatProfitFactor(pooledWf.testProfitFactor, pooledWf.testTrades)}** | **${pass ? "YES" : "NO"}** |`
     );
   }
 
-  if (pooledWf) {
-    const pass =
-      pooledWf.testTrades > 0 &&
-      pooledWf.testProfitFactor > 1 &&
-      pooledWf.testAvgR > 0;
+  lines.push(
+    "",
+    "## Per-Month Results (Full-History Pooled + Historical Funding)",
+    "",
+    "| Month (UTC) | Trades | Wins | Losses | Win Rate | Net Exp | Profit Factor | Max DD | Total R |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+  );
+  for (const mRow of pooledFullFunding.byMonth) {
     lines.push(
-      `| **POOLED** | **ALL** | **${String(pooledWf.trainTrades)}** | **${fmtPct(pooledWf.trainWinRate)}** | **${fmtR(pooledWf.trainTotalR)}** | **${fmtR(pooledWf.trainAvgR)}** | **${fmtPf(pooledWf.trainProfitFactor)}** | **${String(pooledWf.testTrades)}** | **${fmtPct(pooledWf.testWinRate)}** | **${fmtR(pooledWf.testTotalR)}** | **${fmtR(pooledWf.testAvgR)}** | **${fmtPf(pooledWf.testProfitFactor)}** | **${pass ? "YES" : "NO"}** |`
+      `| ${mRow.month} | ${String(mRow.trades)} | ${String(mRow.wins)} | ${String(mRow.losses)} | ${fmtPct(mRow.winRate)} | ${fmtR(mRow.avgR)} | ${formatProfitFactor(mRow.profitFactor, mRow.trades)} | ${mRow.maxDrawdown.toFixed(2)}R | ${fmtR(mRow.totalR)} |`
+    );
+  }
+
+  lines.push(
+    "",
+    "## Section 4.5 Proposal Criteria Pass/Fail (Evaluated on Rolling OOS + Funding)",
+    "",
+    "| Criterion | Proposal Threshold | Actual | Status |",
+    "| --- | --- | --- | --- |"
+  );
+  for (const check of criteriaChecks) {
+    lines.push(
+      `| ${check.criterion} | ${check.threshold} | ${check.actual} | **${check.passed ? "PASS" : "FAIL"}** |`
     );
   }
 
@@ -551,6 +932,8 @@ async function main(): Promise<void> {
         setupUseHybridConfluence: profileSpec.config.setupUseHybridConfluence,
         setupTwoZoneSplit: profileSpec.config.setupTwoZoneSplit,
         setupFvgMaxMitigationPct: profileSpec.config.setupFvgMaxMitigationPct,
+        setupTpTradeThroughAtr: profileSpec.config.setupTpTradeThroughAtr,
+        setupTpTradeThroughTick: profileSpec.config.setupTpTradeThroughTick,
         setupMaxConcurrentTrades: profileSpec.config.setupMaxConcurrentTrades,
         obUseWick: profileSpec.config.obUseWick,
         obInvalidateMode: profileSpec.config.obInvalidateMode,

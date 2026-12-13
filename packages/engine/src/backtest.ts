@@ -43,9 +43,46 @@ import {
 
 export const DEFAULT_FEE_RATE_PER_SIDE = 0.0004;
 export const DEFAULT_SLIPPAGE_RATE_PER_SIDE = 0.0001;
-const MIN_WALK_FORWARD_TRAIN_TRADES = 15;
+export const DEFAULT_ALT_SLIPPAGE_RATE_PER_SIDE = 0.0003;
+export const DEFAULT_STOP_SLIPPAGE_MULTIPLIER = 2.0;
+export const DEFAULT_MIN_TRAIN_TRADES = 100;
+export const DEFAULT_MIN_TEST_TRADES = 50;
+
+export type SymbolClass = "major" | "alt";
+
+export interface HistoricalFundingRate {
+  readonly fundingTime: number; // unix seconds (UTC settlement time)
+  readonly fundingRate: number; // signed decimal rate (e.g. 0.0001 = 0.01%)
+}
+
+export function classifySymbol(symbol?: string): SymbolClass {
+  if (!symbol) return "major";
+  const upper = symbol.trim().toUpperCase();
+  if (upper.startsWith("BTC") || upper.startsWith("ETH")) {
+    return "major";
+  }
+  return "alt";
+}
+
+export function getDefaultSlippageForSymbol(symbol?: string): number {
+  return classifySymbol(symbol) === "major"
+    ? DEFAULT_SLIPPAGE_RATE_PER_SIDE
+    : DEFAULT_ALT_SLIPPAGE_RATE_PER_SIDE;
+}
+
+export function formatProfitFactor(
+  pf: number | null | undefined,
+  totalTrades?: number
+): string {
+  if (totalTrades === 0) return "0.00";
+  if (pf === null || pf === undefined || !Number.isFinite(pf)) {
+    return "n/a, no losses";
+  }
+  return pf.toFixed(2);
+}
 
 export interface BacktestParams {
+  readonly symbol?: string;
   readonly strictMode?: boolean;
   readonly exitMode?: TradeExitMode;
   readonly triggerLookbackBars?: number;
@@ -64,8 +101,14 @@ export interface BacktestParams {
   readonly useHybridConfluence?: boolean;
   readonly twoZoneSplit?: boolean;
   readonly fvgMaxMitigationPct?: number;
+  readonly tpTradeThroughAtr?: number;
+  readonly tpTradeThroughTick?: number;
   readonly feeRatePerSide?: number;
   readonly slippageRatePerSide?: number;
+  readonly stopSlippageMultiplier?: number;
+  readonly costMultiplier?: number;
+  readonly fundingCostEnabled?: boolean;
+  readonly fundingRates?: readonly HistoricalFundingRate[];
 }
 
 export interface EquityPoint {
@@ -74,6 +117,28 @@ export interface EquityPoint {
   readonly tradeR: number;
   readonly status: TradeSetupStatus;
   readonly direction: TradeDirection;
+}
+
+export interface DirectionMetrics {
+  readonly trades: number;
+  readonly wins: number;
+  readonly losses: number;
+  readonly winRate: number;
+  readonly totalR: number;
+  readonly avgR: number;
+  readonly profitFactor: number | null;
+}
+
+export interface MonthlyMetricsRow {
+  readonly month: string; // YYYY-MM UTC
+  readonly trades: number;
+  readonly wins: number;
+  readonly losses: number;
+  readonly winRate: number;
+  readonly totalR: number;
+  readonly avgR: number;
+  readonly profitFactor: number | null;
+  readonly maxDrawdown: number;
 }
 
 export interface BacktestMetrics {
@@ -85,17 +150,27 @@ export interface BacktestMetrics {
   readonly active: number;
   readonly tp1: number;
   readonly tp2: number;
+  readonly openTp1Runners: number;
   readonly stopped: number;
   readonly expired: number;
   readonly winRate: number;
   readonly lossRate: number;
   readonly avgR: number;
+  readonly avgWinR: number;
+  readonly avgLossR: number;
   readonly expectancy: number;
-  readonly profitFactor: number;
+  readonly profitFactor: number | null;
   readonly maxDrawdown: number;
+  readonly longestLosingStreak: number;
+  readonly top5ShareOfProfit: number;
   readonly totalR: number;
   readonly grossProfitR: number;
   readonly grossLossR: number;
+  readonly byDirection: {
+    readonly long: DirectionMetrics;
+    readonly short: DirectionMetrics;
+  };
+  readonly byMonth: readonly MonthlyMetricsRow[];
 }
 
 export interface BacktestRunResult {
@@ -121,6 +196,33 @@ export interface WalkForwardResult {
   readonly testMetrics: BacktestMetrics;
   readonly testEquityCurve: readonly EquityPoint[];
   readonly remainsProfitable: boolean;
+  readonly meetsMinTrainTrades: boolean;
+  readonly meetsMinTestTrades: boolean;
+}
+
+export interface RollingWalkForwardWindow {
+  readonly windowIndex: number;
+  readonly trainStartTime: number;
+  readonly trainEndTime: number;
+  readonly testStartTime: number;
+  readonly testEndTime: number;
+  readonly trainCandles: number;
+  readonly testCandles: number;
+  readonly bestParams: BacktestParams;
+  readonly trainMetrics: BacktestMetrics;
+  readonly testMetrics: BacktestMetrics;
+  readonly isPositive: boolean;
+  readonly meetsMinTrainTrades: boolean;
+  readonly meetsMinTestTrades: boolean;
+}
+
+export interface RollingWalkForwardResult {
+  readonly windows: readonly RollingWalkForwardWindow[];
+  readonly pooledOosMetrics: BacktestMetrics;
+  readonly pooledOosSetups: readonly TradeSetup[];
+  readonly positiveWindows: number;
+  readonly totalWindows: number;
+  readonly positiveWindowPct: number;
 }
 
 export interface HtfCandleSeriesInput {
@@ -129,6 +231,7 @@ export interface HtfCandleSeriesInput {
 }
 
 export interface BacktestSuiteOptions {
+  readonly symbol?: string;
   readonly profile?: StrategyProfileName;
   readonly baseConfig?: EngineConfig;
   readonly nyTimeResolver?: NyTimeResolver;
@@ -141,6 +244,10 @@ export interface BacktestSuiteOptions {
   readonly requireKillZoneOptions?: readonly boolean[];
   readonly dcaOptions?: readonly boolean[];
   readonly runWalkForward?: boolean;
+  readonly rollingWindows?: number;
+  readonly minTrainTrades?: number;
+  readonly minTestTrades?: number;
+  readonly fundingRates?: readonly HistoricalFundingRate[];
 }
 
 export interface BacktestSuiteResult {
@@ -152,6 +259,7 @@ export interface BacktestSuiteResult {
   readonly dcaOn: BacktestRunResult;
   readonly sweep: readonly BacktestSweepRow[];
   readonly walkForward: WalkForwardResult | null;
+  readonly rollingWalkForward: RollingWalkForwardResult | null;
 }
 
 export interface PreparedBacktestContext {
@@ -325,17 +433,111 @@ export function prepareBacktestContext(
   };
 }
 
+function isSetupClosedForMetrics(s: TradeSetup): boolean {
+  if (s.status === "stopped" || s.status === "tp2") return true;
+  if (s.status === "tp1") {
+    return s.tp2 === null || s.resolvedAt !== undefined;
+  }
+  return false;
+}
+
+function computeProfitFactor(
+  grossProfitR: number,
+  grossLossR: number
+): number | null {
+  if (grossLossR > 0) return grossProfitR / grossLossR;
+  if (grossProfitR > 0) return null;
+  return 0;
+}
+
+export interface BacktestCostOptions {
+  readonly symbol?: string;
+  readonly feeRatePerSide?: number;
+  readonly slippageRatePerSide?: number;
+  readonly stopSlippageMultiplier?: number;
+  readonly costMultiplier?: number;
+  readonly fundingCostEnabled?: boolean;
+  readonly fundingRates?: readonly HistoricalFundingRate[];
+  readonly resolveSetupCosts?: (setup: TradeSetup) => BacktestCostOptions;
+}
+
+function lowerBoundFunding(
+  rates: readonly HistoricalFundingRate[],
+  timeSec: number
+): number {
+  let lo = 0;
+  let hi = rates.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    const item = rates[mid];
+    if (item && item.fundingTime <= timeSec) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /**
- * Computes net realized R (after round-trip fees and slippage) for a resolved trade setup,
- * returning null for unresolved (`pending`, `active`, `expired`) setups.
+ * Computes net historical funding cost (positive = paid/deducted, negative = received)
+ * in R-multiples across a filled trade's holding interval `(startSec, endSec]`.
+ */
+export function computeTradeFundingR(
+  setup: TradeSetup,
+  fundingRates: readonly HistoricalFundingRate[]
+): number {
+  if (
+    fundingRates.length === 0 ||
+    setup.risk <= 0 ||
+    !Number.isFinite(setup.risk)
+  ) {
+    return 0;
+  }
+  const startSec = setup.filledAt ?? setup.formedAt;
+  const endSec =
+    setup.resolvedAt ??
+    setup.stoppedAt ??
+    setup.tp2At ??
+    setup.tp1At ??
+    startSec;
+  if (endSec <= startSec) return 0;
+
+  const initialWeight = setup.zone2Entry !== undefined ? 0.5 : 1.0;
+  let positionFactor = initialWeight;
+  for (const add of setup.dcaAdds) {
+    positionFactor += add.sizeMultiplier;
+  }
+
+  const dirSign = setup.direction === "long" ? 1 : -1;
+  const tp1SplitTime =
+    setup.tp2 !== null && setup.tp1At !== undefined ? setup.tp1At : undefined;
+
+  let idx = lowerBoundFunding(fundingRates, startSec);
+  let totalFundingR = 0;
+  while (idx < fundingRates.length) {
+    const f = fundingRates[idx];
+    if (!f || f.fundingTime > endSec) break;
+    const heldFactor =
+      tp1SplitTime !== undefined && f.fundingTime > tp1SplitTime
+        ? 0.5 * positionFactor
+        : positionFactor;
+    totalFundingR +=
+      (dirSign * f.fundingRate * setup.effectiveEntry * heldFactor) /
+      setup.risk;
+    idx += 1;
+  }
+  return totalFundingR;
+}
+
+/**
+ * Computes net realized R (after round-trip fees, symbol-class & stop-exit slippage,
+ * cost stress multiplier, and optional historical funding) for a closed trade setup,
+ * returning null for open (`pending`, `active`, unresolved `tp1` runner) or `expired` setups.
  */
 export function computeTradeNetR(
   setup: TradeSetup,
-  costs: {
-    readonly feeRatePerSide?: number;
-    readonly slippageRatePerSide?: number;
-  } = {}
+  costs: BacktestCostOptions = {}
 ): number | null {
+  if (!isSetupClosedForMetrics(setup)) return null;
+
   let grossR: number;
   if (setup.status === "tp1") {
     grossR =
@@ -344,45 +546,92 @@ export function computeTradeNetR(
     grossR =
       setup.realizedR ??
       0.5 * setup.tp1Rr + 0.5 * (setup.tp2Rr ?? setup.tp1Rr);
-  } else if (setup.status === "stopped") {
-    grossR = setup.realizedR ?? -1;
   } else {
-    return null;
+    grossR = setup.realizedR ?? -1;
   }
 
   if (setup.risk <= 0 || !Number.isFinite(setup.risk)) return grossR;
-  const feeRatePerSide = Math.max(
-    0,
-    costs.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE
+
+  const mult = Math.max(0, costs.costMultiplier ?? 1);
+  const feeRatePerSide =
+    Math.max(0, costs.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE) * mult;
+  const baseSlippage =
+    Math.max(
+      0,
+      costs.slippageRatePerSide ?? getDefaultSlippageForSymbol(costs.symbol)
+    ) * mult;
+  const stopMult = Math.max(
+    1,
+    costs.stopSlippageMultiplier ??
+      (costs.slippageRatePerSide !== undefined && costs.symbol === undefined
+        ? 1
+        : DEFAULT_STOP_SLIPPAGE_MULTIPLIER)
   );
-  const slippageRatePerSide = Math.max(
-    0,
-    costs.slippageRatePerSide ?? DEFAULT_SLIPPAGE_RATE_PER_SIDE
-  );
+
+  const entryCostRate = feeRatePerSide + baseSlippage;
+  let exitSlippageRate = baseSlippage;
+  if (setup.status === "stopped") {
+    exitSlippageRate = baseSlippage * stopMult;
+  } else if (setup.status === "tp1" && setup.tp2 !== null) {
+    // 50% TP1 limit exit + 50% BE/structural runner stop exit
+    exitSlippageRate = 0.5 * baseSlippage + 0.5 * (baseSlippage * stopMult);
+  }
+  const exitCostRate = feeRatePerSide + exitSlippageRate;
+
   const initialWeight = setup.zone2Entry !== undefined ? 0.5 : 1.0;
   let positionFactor = initialWeight;
   for (const add of setup.dcaAdds) {
     positionFactor += add.sizeMultiplier;
   }
-  const costR =
-    (2 *
-      (feeRatePerSide + slippageRatePerSide) *
-      setup.effectiveEntry *
-      positionFactor) /
+
+  const tradingCostR =
+    ((entryCostRate + exitCostRate) * setup.effectiveEntry * positionFactor) /
     setup.risk;
-  return grossR - costR;
+  const fundingCostR =
+    costs.fundingCostEnabled && costs.fundingRates
+      ? computeTradeFundingR(setup, costs.fundingRates)
+      : 0;
+
+  return grossR - tradingCostR - fundingCostR;
+}
+
+function summarizeDirectionStats(
+  items: readonly { readonly r: number }[]
+): DirectionMetrics {
+  let wins = 0;
+  let losses = 0;
+  let totalR = 0;
+  let grossProfitR = 0;
+  let grossLossR = 0;
+  for (const item of items) {
+    totalR += item.r;
+    if (item.r > 0) {
+      wins += 1;
+      grossProfitR += item.r;
+    } else {
+      losses += 1;
+      grossLossR += Math.abs(item.r);
+    }
+  }
+  const trades = items.length;
+  return {
+    trades,
+    wins,
+    losses,
+    winRate: trades > 0 ? wins / trades : 0,
+    totalR,
+    avgR: trades > 0 ? totalR / trades : 0,
+    profitFactor: computeProfitFactor(grossProfitR, grossLossR),
+  };
 }
 
 /**
- * Computes full backtest metrics and cumulative-R equity curve from causal trade setups,
- * deducting round-trip transaction fees & slippage in R from every filled trade.
+ * Computes full backtest metrics and cumulative-R equity curve from closed trade setups,
+ * keeping unresolved TP1 runners separate and deducting costs + optional funding.
  */
 export function evaluateSetupsMetrics(
   setups: readonly TradeSetup[],
-  costs: {
-    readonly feeRatePerSide?: number;
-    readonly slippageRatePerSide?: number;
-  } = {}
+  costs: BacktestCostOptions = {}
 ): {
   readonly metrics: BacktestMetrics;
   readonly equityCurve: readonly EquityPoint[];
@@ -391,6 +640,7 @@ export function evaluateSetupsMetrics(
   let active = 0;
   let tp1 = 0;
   let tp2 = 0;
+  let openTp1Runners = 0;
   let stopped = 0;
   let expired = 0;
 
@@ -402,23 +652,30 @@ export function evaluateSetupsMetrics(
   }[] = [];
 
   for (const s of setups) {
+    const resolvedCosts = costs.resolveSetupCosts
+      ? { ...costs, ...costs.resolveSetupCosts(s) }
+      : costs;
     if (s.status === "pending") {
       pending += 1;
     } else if (s.status === "active") {
       active += 1;
     } else if (s.status === "tp1") {
-      tp1 += 1;
-      resolvedSetups.push({
-        time: s.resolvedAt ?? s.tp1At ?? s.formedAt,
-        r: computeTradeNetR(s, costs) ?? 0,
-        status: s.status,
-        direction: s.direction,
-      });
+      if (!isSetupClosedForMetrics(s)) {
+        openTp1Runners += 1;
+      } else {
+        tp1 += 1;
+        resolvedSetups.push({
+          time: s.resolvedAt ?? s.tp1At ?? s.formedAt,
+          r: computeTradeNetR(s, resolvedCosts) ?? 0,
+          status: s.status,
+          direction: s.direction,
+        });
+      }
     } else if (s.status === "tp2") {
       tp2 += 1;
       resolvedSetups.push({
         time: s.resolvedAt ?? s.tp2At ?? s.formedAt,
-        r: computeTradeNetR(s, costs) ?? 0,
+        r: computeTradeNetR(s, resolvedCosts) ?? 0,
         status: s.status,
         direction: s.direction,
       });
@@ -426,7 +683,7 @@ export function evaluateSetupsMetrics(
       stopped += 1;
       resolvedSetups.push({
         time: s.resolvedAt ?? s.stoppedAt ?? s.formedAt,
-        r: computeTradeNetR(s, costs) ?? -1,
+        r: computeTradeNetR(s, resolvedCosts) ?? -1,
         status: s.status,
         direction: s.direction,
       });
@@ -442,11 +699,38 @@ export function evaluateSetupsMetrics(
   let maxDrawdown = 0;
   let grossProfitR = 0;
   let grossLossR = 0;
+  let wins = 0;
+  let losses = 0;
+  let currentLosingStreak = 0;
+  let longestLosingStreak = 0;
+  const positiveRs: number[] = [];
+  const longItems: { readonly r: number }[] = [];
+  const shortItems: { readonly r: number }[] = [];
+  const monthMap = new Map<string, { readonly r: number }[]>();
   const equityCurve: EquityPoint[] = [];
 
   for (const item of resolvedSetups) {
-    if (item.r >= 0) grossProfitR += item.r;
-    else grossLossR += Math.abs(item.r);
+    if (item.r > 0) {
+      wins += 1;
+      grossProfitR += item.r;
+      positiveRs.push(item.r);
+      currentLosingStreak = 0;
+    } else {
+      losses += 1;
+      grossLossR += Math.abs(item.r);
+      currentLosingStreak += 1;
+      if (currentLosingStreak > longestLosingStreak) {
+        longestLosingStreak = currentLosingStreak;
+      }
+    }
+
+    if (item.direction === "long") longItems.push(item);
+    else shortItems.push(item);
+
+    const monthKey = new Date(item.time * 1000).toISOString().slice(0, 7);
+    const mBucket = monthMap.get(monthKey);
+    if (mBucket) mBucket.push(item);
+    else monthMap.set(monthKey, [item]);
 
     cumulativeR += item.r;
     if (cumulativeR > peakR) {
@@ -465,18 +749,46 @@ export function evaluateSetupsMetrics(
     });
   }
 
-  const wins = tp1 + tp2;
-  const losses = stopped;
   const totalTrades = wins + losses;
   const winRate = totalTrades > 0 ? wins / totalTrades : 0;
   const lossRate = totalTrades > 0 ? losses / totalTrades : 0;
   const avgR = totalTrades > 0 ? cumulativeR / totalTrades : 0;
-  const profitFactor =
-    grossLossR > 0
-      ? grossProfitR / grossLossR
-      : grossProfitR > 0
-        ? 999.99
-        : 0;
+  const avgWinR = wins > 0 ? grossProfitR / wins : 0;
+  const avgLossR = losses > 0 ? -(grossLossR / losses) : 0;
+  const profitFactor = computeProfitFactor(grossProfitR, grossLossR);
+
+  positiveRs.sort((a, b) => b - a);
+  let top5Sum = 0;
+  for (let i = 0; i < Math.min(5, positiveRs.length); i++) {
+    top5Sum += positiveRs[i] ?? 0;
+  }
+  const top5ShareOfProfit = grossProfitR > 0 ? top5Sum / grossProfitR : 0;
+
+  const byMonth: MonthlyMetricsRow[] = [...monthMap.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([month, mItems]) => {
+      const d = summarizeDirectionStats(mItems);
+      let mCum = 0;
+      let mPeak = 0;
+      let mDd = 0;
+      for (const it of mItems) {
+        mCum += it.r;
+        if (mCum > mPeak) mPeak = mCum;
+        const localDd = mPeak - mCum;
+        if (localDd > mDd) mDd = localDd;
+      }
+      return {
+        month,
+        trades: d.trades,
+        wins: d.wins,
+        losses: d.losses,
+        winRate: d.winRate,
+        totalR: d.totalR,
+        avgR: d.avgR,
+        profitFactor: d.profitFactor,
+        maxDrawdown: mDd,
+      };
+    });
 
   return {
     metrics: {
@@ -488,17 +800,27 @@ export function evaluateSetupsMetrics(
       active,
       tp1,
       tp2,
+      openTp1Runners,
       stopped,
       expired,
       winRate,
       lossRate,
       avgR,
+      avgWinR,
+      avgLossR,
       expectancy: avgR,
       profitFactor,
       maxDrawdown,
+      longestLosingStreak,
+      top5ShareOfProfit,
       totalR: cumulativeR,
       grossProfitR,
       grossLossR,
+      byDirection: {
+        long: summarizeDirectionStats(longItems),
+        short: summarizeDirectionStats(shortItems),
+      },
+      byMonth,
     },
     equityCurve,
   };
@@ -528,6 +850,8 @@ export function evaluateBacktestParams(
     setupUseHybridConfluence: params.useHybridConfluence,
     setupTwoZoneSplit: params.twoZoneSplit,
     setupFvgMaxMitigationPct: params.fvgMaxMitigationPct,
+    setupTpTradeThroughAtr: params.tpTradeThroughAtr,
+    setupTpTradeThroughTick: params.tpTradeThroughTick,
     htfContext: {
       overlays: context.htfInputs,
       enabled: context.htfInputs.length > 0,
@@ -537,8 +861,14 @@ export function evaluateBacktestParams(
   const setups = detection.setups;
   const funnel = detection.funnel;
   const { metrics, equityCurve } = evaluateSetupsMetrics(setups, {
+    symbol: params.symbol,
     feeRatePerSide: params.feeRatePerSide,
     slippageRatePerSide: params.slippageRatePerSide,
+    stopSlippageMultiplier:
+      params.stopSlippageMultiplier ?? DEFAULT_STOP_SLIPPAGE_MULTIPLIER,
+    costMultiplier: params.costMultiplier,
+    fundingCostEnabled: params.fundingCostEnabled,
+    fundingRates: params.fundingRates,
   });
   return {
     params,
@@ -562,6 +892,7 @@ export function runBacktest(
   const effectiveHtfMode: TradeHtfMode =
     params.htfMode ?? baseConfig.setupHtfMode;
   const resolved: BacktestParams = {
+    ...(params.symbol !== undefined ? { symbol: params.symbol } : {}),
     strictMode: params.strictMode ?? baseConfig.setupStrictMode,
     exitMode: params.exitMode ?? baseConfig.setupExitMode,
     triggerLookbackBars:
@@ -585,9 +916,20 @@ export function runBacktest(
     twoZoneSplit: params.twoZoneSplit ?? baseConfig.setupTwoZoneSplit,
     fvgMaxMitigationPct:
       params.fvgMaxMitigationPct ?? baseConfig.setupFvgMaxMitigationPct,
+    tpTradeThroughAtr:
+      params.tpTradeThroughAtr ?? baseConfig.setupTpTradeThroughAtr,
+    tpTradeThroughTick:
+      params.tpTradeThroughTick ?? baseConfig.setupTpTradeThroughTick,
     feeRatePerSide: params.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE,
     slippageRatePerSide:
-      params.slippageRatePerSide ?? DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+      params.slippageRatePerSide ?? getDefaultSlippageForSymbol(params.symbol),
+    stopSlippageMultiplier:
+      params.stopSlippageMultiplier ?? DEFAULT_STOP_SLIPPAGE_MULTIPLIER,
+    costMultiplier: params.costMultiplier ?? 1,
+    fundingCostEnabled: params.fundingCostEnabled ?? false,
+    ...(params.fundingRates !== undefined
+      ? { fundingRates: params.fundingRates }
+      : {}),
   };
   const ctx = prepareBacktestContext(
     candles,
@@ -657,11 +999,28 @@ function buildSweepGrid(
     baseConfig.setupUseHybridConfluence;
   const twoZoneSplit =
     options.baselineParams?.twoZoneSplit ?? baseConfig.setupTwoZoneSplit;
+  const fvgMaxMitigationPct =
+    options.baselineParams?.fvgMaxMitigationPct ??
+    baseConfig.setupFvgMaxMitigationPct;
+  const tpTradeThroughAtr =
+    options.baselineParams?.tpTradeThroughAtr ??
+    baseConfig.setupTpTradeThroughAtr;
+  const tpTradeThroughTick =
+    options.baselineParams?.tpTradeThroughTick ??
+    baseConfig.setupTpTradeThroughTick;
   const feeRatePerSide =
     options.baselineParams?.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE;
   const slippageRatePerSide =
     options.baselineParams?.slippageRatePerSide ??
-    DEFAULT_SLIPPAGE_RATE_PER_SIDE;
+    getDefaultSlippageForSymbol(options.symbol);
+  const stopSlippageMultiplier =
+    options.baselineParams?.stopSlippageMultiplier ??
+    DEFAULT_STOP_SLIPPAGE_MULTIPLIER;
+  const costMultiplier = options.baselineParams?.costMultiplier ?? 1;
+  const fundingCostEnabled =
+    options.baselineParams?.fundingCostEnabled ?? false;
+  const fundingRates =
+    options.baselineParams?.fundingRates ?? options.fundingRates;
 
   const grid: BacktestParams[] = [];
   for (const minRr of minRrs) {
@@ -671,6 +1030,9 @@ function buildSweepGrid(
           for (const requireKillZone of kzFlags) {
             for (const dcaEnabled of dcaFlags) {
               grid.push({
+                ...(options.symbol !== undefined
+                  ? { symbol: options.symbol }
+                  : {}),
                 strictMode,
                 exitMode,
                 triggerLookbackBars,
@@ -687,8 +1049,15 @@ function buildSweepGrid(
                 shockGuard,
                 useHybridConfluence,
                 twoZoneSplit,
+                fvgMaxMitigationPct,
+                tpTradeThroughAtr,
+                tpTradeThroughTick,
                 feeRatePerSide,
                 slippageRatePerSide,
+                stopSlippageMultiplier,
+                costMultiplier,
+                fundingCostEnabled,
+                ...(fundingRates !== undefined ? { fundingRates } : {}),
               });
             }
           }
@@ -699,10 +1068,26 @@ function buildSweepGrid(
   return grid;
 }
 
-function pickBestTrainRow(rows: readonly BacktestSweepRow[]): BacktestSweepRow | null {
+function compareRowsByNetExpectancy(
+  a: BacktestSweepRow,
+  b: BacktestSweepRow
+): number {
+  if (Math.abs(b.metrics.expectancy - a.metrics.expectancy) > 1e-12) {
+    return b.metrics.expectancy - a.metrics.expectancy;
+  }
+  if (Math.abs(a.metrics.maxDrawdown - b.metrics.maxDrawdown) > 1e-12) {
+    return a.metrics.maxDrawdown - b.metrics.maxDrawdown;
+  }
+  return b.metrics.totalTrades - a.metrics.totalTrades;
+}
+
+export function pickBestTrainRow(
+  rows: readonly BacktestSweepRow[],
+  minTrainTrades = DEFAULT_MIN_TRAIN_TRADES
+): BacktestSweepRow | null {
   if (rows.length === 0) return null;
   const withEnoughTrades = rows.filter(
-    (r) => r.metrics.totalTrades >= MIN_WALK_FORWARD_TRAIN_TRADES
+    (r) => r.metrics.totalTrades >= minTrainTrades
   );
   const withAnyTrades = rows.filter((r) => r.metrics.totalTrades > 0);
   const pool =
@@ -712,22 +1097,332 @@ function pickBestTrainRow(rows: readonly BacktestSweepRow[]): BacktestSweepRow |
         ? withAnyTrades
         : rows;
 
-  const sorted = [...pool].sort((a, b) => {
-    if (b.metrics.profitFactor !== a.metrics.profitFactor) {
-      return b.metrics.profitFactor - a.metrics.profitFactor;
-    }
-    if (b.metrics.expectancy !== a.metrics.expectancy) {
-      return b.metrics.expectancy - a.metrics.expectancy;
-    }
-    return b.metrics.totalTrades - a.metrics.totalTrades;
-  });
-
+  const sorted = [...pool].sort(compareRowsByNetExpectancy);
   return sorted[0] ?? null;
+}
+
+export interface RollingWalkForwardOptions {
+  readonly symbol?: string;
+  readonly profile?: StrategyProfileName;
+  readonly baseConfig?: EngineConfig;
+  readonly nyTimeResolver?: NyTimeResolver;
+  readonly htfSeries?: readonly HtfCandleSeriesInput[];
+  readonly paramGrid?: readonly BacktestParams[];
+  readonly baselineParams?: Partial<BacktestParams>;
+  readonly windowCount?: number;
+  readonly minTrainTrades?: number;
+  readonly minTestTrades?: number;
+  readonly fundingRates?: readonly HistoricalFundingRate[];
+}
+
+/**
+ * Evaluates a sliding rolling walk-forward across `windowCount` (default 6)
+ * disjoint OOS test windows covering the final 60% of historical bars (each window
+ * uses a sliding 40% train window strictly before the OOS test window, selecting
+ * parameters on train only by net expectancy).
+ */
+export function evaluateRollingWalkForward(
+  candles: readonly Candle[],
+  options: RollingWalkForwardOptions = {}
+): RollingWalkForwardResult | null {
+  const windowCount = Math.max(2, Math.floor(options.windowCount ?? 6));
+  if (candles.length < 120) return null;
+
+  const resolvedProfile = getStrategyProfile(options.profile);
+  const baseConfig = options.baseConfig ?? resolvedProfile.config;
+  const nyResolver = options.nyTimeResolver ?? createIntlNyTimeResolver();
+  const htfSeries = options.htfSeries ?? [];
+  const minTrainTrades = Math.max(
+    1,
+    Math.floor(options.minTrainTrades ?? DEFAULT_MIN_TRAIN_TRADES)
+  );
+  const minTestTrades = Math.max(
+    1,
+    Math.floor(options.minTestTrades ?? DEFAULT_MIN_TEST_TRADES)
+  );
+  const fundingRates =
+    options.baselineParams?.fundingRates ?? options.fundingRates;
+
+  const grid: readonly BacktestParams[] =
+    options.paramGrid && options.paramGrid.length > 0
+      ? options.paramGrid
+      : [
+          {
+            ...(options.symbol !== undefined ? { symbol: options.symbol } : {}),
+            strictMode:
+              options.baselineParams?.strictMode ?? baseConfig.setupStrictMode,
+            exitMode:
+              options.baselineParams?.exitMode ?? baseConfig.setupExitMode,
+            triggerLookbackBars:
+              options.baselineParams?.triggerLookbackBars ??
+              baseConfig.triggerLookbackBars,
+            htfMode: options.baselineParams?.htfMode ?? baseConfig.setupHtfMode,
+            minRr: options.baselineParams?.minRr ?? baseConfig.setupMinRr,
+            entryMode:
+              options.baselineParams?.entryMode ?? baseConfig.setupEntryMode,
+            slAtrBuffer:
+              options.baselineParams?.slAtrBuffer ?? baseConfig.setupSlAtrBuffer,
+            maxRiskAtr:
+              options.baselineParams?.maxRiskAtr ?? baseConfig.setupMaxRiskAtr,
+            minRiskPct:
+              options.baselineParams?.minRiskPct ?? baseConfig.setupMinRiskPct,
+            minScore:
+              options.baselineParams?.minScore ?? baseConfig.setupMinScore,
+            requireRejectionBody:
+              options.baselineParams?.requireRejectionBody ??
+              baseConfig.setupRequireRejectionBody,
+            requireKillZone:
+              options.baselineParams?.requireKillZone ??
+              baseConfig.setupRequireKillZone,
+            dcaEnabled:
+              options.baselineParams?.dcaEnabled ?? baseConfig.setupDcaEnabled,
+            maxConcurrentTrades:
+              options.baselineParams?.maxConcurrentTrades ??
+              baseConfig.setupMaxConcurrentTrades,
+            shockGuard:
+              options.baselineParams?.shockGuard ?? baseConfig.setupShockGuard,
+            useHybridConfluence:
+              options.baselineParams?.useHybridConfluence ??
+              baseConfig.setupUseHybridConfluence,
+            twoZoneSplit:
+              options.baselineParams?.twoZoneSplit ??
+              baseConfig.setupTwoZoneSplit,
+            fvgMaxMitigationPct:
+              options.baselineParams?.fvgMaxMitigationPct ??
+              baseConfig.setupFvgMaxMitigationPct,
+            tpTradeThroughAtr:
+              options.baselineParams?.tpTradeThroughAtr ??
+              baseConfig.setupTpTradeThroughAtr,
+            tpTradeThroughTick:
+              options.baselineParams?.tpTradeThroughTick ??
+              baseConfig.setupTpTradeThroughTick,
+            feeRatePerSide:
+              options.baselineParams?.feeRatePerSide ??
+              DEFAULT_FEE_RATE_PER_SIDE,
+            slippageRatePerSide:
+              options.baselineParams?.slippageRatePerSide ??
+              getDefaultSlippageForSymbol(options.symbol),
+            stopSlippageMultiplier:
+              options.baselineParams?.stopSlippageMultiplier ??
+              DEFAULT_STOP_SLIPPAGE_MULTIPLIER,
+            costMultiplier: options.baselineParams?.costMultiplier ?? 1,
+            fundingCostEnabled:
+              options.baselineParams?.fundingCostEnabled ?? false,
+            ...(fundingRates !== undefined ? { fundingRates } : {}),
+          },
+        ];
+
+  const trainSpan = Math.floor(candles.length * 0.4);
+  const oosTotal = candles.length - trainSpan;
+  const testStep = Math.floor(oosTotal / windowCount);
+  if (trainSpan < 40 || testStep < 20) return null;
+
+  const windows: RollingWalkForwardWindow[] = [];
+  const allOosSetups: TradeSetup[] = [];
+
+  for (let w = 0; w < windowCount; w++) {
+    const testStart = trainSpan + w * testStep;
+    const testEnd =
+      w === windowCount - 1 ? candles.length : testStart + testStep;
+    const trainStart = Math.max(0, testStart - trainSpan);
+    const trainEnd = testStart;
+
+    const trainSlice = candles.slice(trainStart, trainEnd);
+    const testSlice = candles.slice(testStart, testEnd);
+    if (trainSlice.length < 40 || testSlice.length < 20) continue;
+
+    const trainCtx = prepareBacktestContext(
+      trainSlice,
+      baseConfig,
+      nyResolver,
+      htfSeries
+    );
+    const trainRows: BacktestSweepRow[] = grid.map((p) => ({
+      params: p,
+      metrics: evaluateBacktestParams(trainCtx, p).metrics,
+    }));
+    const bestTrain = pickBestTrainRow(trainRows, minTrainTrades);
+    if (!bestTrain) continue;
+
+    const testCtx = prepareBacktestContext(
+      testSlice,
+      baseConfig,
+      nyResolver,
+      htfSeries
+    );
+    const testRes = evaluateBacktestParams(testCtx, bestTrain.params);
+    allOosSetups.push(...testRes.setups);
+
+    const isPositive =
+      testRes.metrics.totalTrades > 0 &&
+      testRes.metrics.expectancy > 0 &&
+      (testRes.metrics.profitFactor === null ||
+        testRes.metrics.profitFactor > 1);
+
+    windows.push({
+      windowIndex: windows.length + 1,
+      trainStartTime: trainSlice[0]?.time ?? 0,
+      trainEndTime: trainSlice[trainSlice.length - 1]?.time ?? 0,
+      testStartTime: testSlice[0]?.time ?? 0,
+      testEndTime: testSlice[testSlice.length - 1]?.time ?? 0,
+      trainCandles: trainSlice.length,
+      testCandles: testSlice.length,
+      bestParams: bestTrain.params,
+      trainMetrics: bestTrain.metrics,
+      testMetrics: testRes.metrics,
+      isPositive,
+      meetsMinTrainTrades: bestTrain.metrics.totalTrades >= minTrainTrades,
+      meetsMinTestTrades: testRes.metrics.totalTrades >= minTestTrades,
+    });
+  }
+
+  if (windows.length === 0) return null;
+
+  const sampleParams = windows[0]?.bestParams;
+  const pooledOosMetrics = evaluateSetupsMetrics(allOosSetups, {
+    symbol: options.symbol,
+    feeRatePerSide: sampleParams?.feeRatePerSide,
+    slippageRatePerSide: sampleParams?.slippageRatePerSide,
+    stopSlippageMultiplier: sampleParams?.stopSlippageMultiplier,
+    costMultiplier: sampleParams?.costMultiplier,
+    fundingCostEnabled: sampleParams?.fundingCostEnabled,
+    fundingRates,
+  }).metrics;
+
+  const positiveWindows = windows.filter((w) => w.isPositive).length;
+  return {
+    windows,
+    pooledOosMetrics,
+    pooledOosSetups: allOosSetups,
+    positiveWindows,
+    totalWindows: windows.length,
+    positiveWindowPct: positiveWindows / windows.length,
+  };
+}
+
+export interface ProposalCriterionCheck {
+  readonly id: string;
+  readonly criterion: string;
+  readonly threshold: string;
+  readonly actual: string;
+  readonly passed: boolean;
+}
+
+/**
+ * Evaluates Section 4.5 proposal pass criteria against pooled/per-symbol OOS & stress results.
+ */
+export function evaluateProposalCriteria(input: {
+  readonly pooledOosMetrics: BacktestMetrics;
+  readonly stressedOosMetrics: BacktestMetrics;
+  readonly oosTradesPerSymbol: Readonly<Record<string, number>>;
+  readonly oosTotalRPerSymbol: Readonly<Record<string, number>>;
+  readonly positiveWindows: number;
+  readonly totalWindows: number;
+}): ProposalCriterionCheck[] {
+  const symbolEntries = Object.entries(input.oosTradesPerSymbol);
+  const minSymbolTrades =
+    symbolEntries.length > 0
+      ? Math.min(...symbolEntries.map(([, n]) => n))
+      : 0;
+  const minSymbolLabel =
+    symbolEntries.length > 0
+      ? symbolEntries.reduce((minPair, cur) =>
+          cur[1] < minPair[1] ? cur : minPair
+        )[0]
+      : "none";
+
+  const pooledTotalR = input.pooledOosMetrics.totalR;
+  const symREntries = Object.entries(input.oosTotalRPerSymbol);
+  const maxSymbolR =
+    symREntries.length > 0
+      ? symREntries.reduce((maxPair, cur) =>
+          cur[1] > maxPair[1] ? cur : maxPair
+        )
+      : ["none", 0] as const;
+  const maxShare =
+    pooledTotalR > 0 ? maxSymbolR[1] / pooledTotalR : Number.POSITIVE_INFINITY;
+
+  const positiveWindowPct =
+    input.totalWindows > 0 ? input.positiveWindows / input.totalWindows : 0;
+
+  const pfVal = input.pooledOosMetrics.profitFactor;
+  const pfPassed = pfVal !== null && pfVal >= 1.3;
+
+  const stressed = input.stressedOosMetrics;
+  const stressSurvived =
+    stressed.totalTrades > 0 &&
+    stressed.expectancy > 0 &&
+    (stressed.profitFactor === null || stressed.profitFactor > 1);
+
+  return [
+    {
+      id: "pooled_oos_trades",
+      criterion: "Pooled out-of-sample trades",
+      threshold: ">= 300",
+      actual: String(input.pooledOosMetrics.totalTrades),
+      passed: input.pooledOosMetrics.totalTrades >= 300,
+    },
+    {
+      id: "per_symbol_oos_trades",
+      criterion: "Minimum OOS trades per symbol",
+      threshold: ">= 40",
+      actual: `${String(minSymbolTrades)} (${minSymbolLabel})`,
+      passed: symbolEntries.length > 0 && minSymbolTrades >= 40,
+    },
+    {
+      id: "pooled_expectancy",
+      criterion: "Pooled OOS net expectancy",
+      threshold: ">= +0.15R",
+      actual: `${input.pooledOosMetrics.expectancy >= 0 ? "+" : ""}${input.pooledOosMetrics.expectancy.toFixed(2)}R`,
+      passed: input.pooledOosMetrics.expectancy >= 0.15,
+    },
+    {
+      id: "pooled_pf",
+      criterion: "Pooled OOS profit factor",
+      threshold: ">= 1.30 (with real losses)",
+      actual: formatProfitFactor(
+        pfVal,
+        input.pooledOosMetrics.totalTrades
+      ),
+      passed: pfPassed,
+    },
+    {
+      id: "pooled_max_dd",
+      criterion: "Pooled OOS max drawdown",
+      threshold: "<= 15.0R",
+      actual: `${input.pooledOosMetrics.maxDrawdown.toFixed(2)}R`,
+      passed: input.pooledOosMetrics.maxDrawdown <= 15,
+    },
+    {
+      id: "single_symbol_concentration",
+      criterion: "Max single-symbol share of total OOS R",
+      threshold: "<= 50% (and total R > 0)",
+      actual:
+        pooledTotalR > 0
+          ? `${(maxShare * 100).toFixed(1)}% (${maxSymbolR[0]})`
+          : `n/a (total R ${pooledTotalR.toFixed(2)}R <= 0)`,
+      passed: pooledTotalR > 0 && maxShare <= 0.5,
+    },
+    {
+      id: "positive_windows",
+      criterion: "Share of positive OOS test windows",
+      threshold: ">= 70%",
+      actual: `${(positiveWindowPct * 100).toFixed(1)}% (${String(input.positiveWindows)}/${String(input.totalWindows)})`,
+      passed: input.totalWindows > 0 && positiveWindowPct >= 0.7,
+    },
+    {
+      id: "cost_stress_1_5x",
+      criterion: "Survives +50% fees & slippage stress (1.5x)",
+      threshold: "Net Exp > 0R & PF > 1.00",
+      actual: `${stressed.expectancy >= 0 ? "+" : ""}${stressed.expectancy.toFixed(2)}R / PF ${formatProfitFactor(stressed.profitFactor, stressed.totalTrades)}`,
+      passed: stressSurvived,
+    },
+  ];
 }
 
 /**
  * Runs headless backtest comparison (DCA off vs DCA on), parameter grid sweep,
- * and optional 70% Train / 30% Test out-of-sample walk-forward validation.
+ * 70/30 walk-forward, and 6-window rolling walk-forward validation.
  */
 export function runBacktestSuite(
   candles: readonly Candle[],
@@ -737,8 +1432,19 @@ export function runBacktestSuite(
   const baseConfig = options.baseConfig ?? resolvedProfile.config;
   const nyResolver = options.nyTimeResolver ?? createIntlNyTimeResolver();
   const htfSeries = options.htfSeries ?? [];
+  const minTrainTrades = Math.max(
+    1,
+    Math.floor(options.minTrainTrades ?? DEFAULT_MIN_TRAIN_TRADES)
+  );
+  const minTestTrades = Math.max(
+    1,
+    Math.floor(options.minTestTrades ?? DEFAULT_MIN_TEST_TRADES)
+  );
+  const fundingRates =
+    options.baselineParams?.fundingRates ?? options.fundingRates;
 
   const baseParams: BacktestParams = {
+    ...(options.symbol !== undefined ? { symbol: options.symbol } : {}),
     strictMode:
       options.baselineParams?.strictMode ?? baseConfig.setupStrictMode,
     exitMode: options.baselineParams?.exitMode ?? baseConfig.setupExitMode,
@@ -767,11 +1473,27 @@ export function runBacktestSuite(
       baseConfig.setupUseHybridConfluence,
     twoZoneSplit:
       options.baselineParams?.twoZoneSplit ?? baseConfig.setupTwoZoneSplit,
+    fvgMaxMitigationPct:
+      options.baselineParams?.fvgMaxMitigationPct ??
+      baseConfig.setupFvgMaxMitigationPct,
+    tpTradeThroughAtr:
+      options.baselineParams?.tpTradeThroughAtr ??
+      baseConfig.setupTpTradeThroughAtr,
+    tpTradeThroughTick:
+      options.baselineParams?.tpTradeThroughTick ??
+      baseConfig.setupTpTradeThroughTick,
     feeRatePerSide:
       options.baselineParams?.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE,
     slippageRatePerSide:
       options.baselineParams?.slippageRatePerSide ??
-      DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+      getDefaultSlippageForSymbol(options.symbol),
+    stopSlippageMultiplier:
+      options.baselineParams?.stopSlippageMultiplier ??
+      DEFAULT_STOP_SLIPPAGE_MULTIPLIER,
+    costMultiplier: options.baselineParams?.costMultiplier ?? 1,
+    fundingCostEnabled:
+      options.baselineParams?.fundingCostEnabled ?? false,
+    ...(fundingRates !== undefined ? { fundingRates } : {}),
   };
 
   const fullContext = prepareBacktestContext(
@@ -794,17 +1516,10 @@ export function runBacktestSuite(
     const res = evaluateBacktestParams(fullContext, params);
     return { params, metrics: res.metrics };
   });
-  sweep.sort((a, b) => {
-    if (b.metrics.profitFactor !== a.metrics.profitFactor) {
-      return b.metrics.profitFactor - a.metrics.profitFactor;
-    }
-    if (b.metrics.expectancy !== a.metrics.expectancy) {
-      return b.metrics.expectancy - a.metrics.expectancy;
-    }
-    return b.metrics.totalTrades - a.metrics.totalTrades;
-  });
+  sweep.sort(compareRowsByNetExpectancy);
 
   let walkForward: WalkForwardResult | null = null;
+  let rollingWalkForward: RollingWalkForwardResult | null = null;
   if (options.runWalkForward && candles.length >= 20) {
     const splitIndex = Math.floor(candles.length * 0.7);
     const trainCandles = candles.slice(0, splitIndex);
@@ -821,7 +1536,7 @@ export function runBacktestSuite(
       params,
       metrics: evaluateBacktestParams(trainCtx, params).metrics,
     }));
-    const bestTrain = pickBestTrainRow(trainRows);
+    const bestTrain = pickBestTrainRow(trainRows, minTrainTrades);
 
     if (bestTrain) {
       const testCtx = prepareBacktestContext(
@@ -831,6 +1546,9 @@ export function runBacktestSuite(
         htfSeries
       );
       const testRes = evaluateBacktestParams(testCtx, bestTrain.params);
+      const meetsMinTrainTrades =
+        bestTrain.metrics.totalTrades >= minTrainTrades;
+      const meetsMinTestTrades = testRes.metrics.totalTrades >= minTestTrades;
       walkForward = {
         splitIndex,
         splitTime,
@@ -840,12 +1558,29 @@ export function runBacktestSuite(
         trainMetrics: bestTrain.metrics,
         testMetrics: testRes.metrics,
         testEquityCurve: testRes.equityCurve,
+        meetsMinTrainTrades,
+        meetsMinTestTrades,
         remainsProfitable:
-          testRes.metrics.totalTrades > 0 &&
-          testRes.metrics.profitFactor > 1 &&
-          testRes.metrics.avgR > 0,
+          meetsMinTestTrades &&
+          testRes.metrics.expectancy > 0 &&
+          (testRes.metrics.profitFactor === null ||
+            testRes.metrics.profitFactor > 1),
       };
     }
+
+    rollingWalkForward = evaluateRollingWalkForward(candles, {
+      symbol: options.symbol,
+      profile: resolvedProfile.name,
+      baseConfig,
+      nyTimeResolver: nyResolver,
+      htfSeries,
+      paramGrid: grid,
+      baselineParams: options.baselineParams,
+      windowCount: options.rollingWindows ?? 6,
+      minTrainTrades,
+      minTestTrades,
+      fundingRates,
+    });
   }
 
   const first = candles[0];
@@ -859,6 +1594,7 @@ export function runBacktestSuite(
     dcaOn,
     sweep,
     walkForward,
+    rollingWalkForward,
   };
 }
 
@@ -1153,14 +1889,14 @@ export interface MatrixVariantAggregate {
   readonly trainWinRate: number;
   readonly trainTotalR: number;
   readonly trainAvgR: number;
-  readonly trainProfitFactor: number;
+  readonly trainProfitFactor: number | null;
   readonly testTrades: number;
   readonly testWins: number;
   readonly testLosses: number;
   readonly testWinRate: number;
   readonly testTotalR: number;
   readonly testAvgR: number;
-  readonly testProfitFactor: number;
+  readonly testProfitFactor: number | null;
 }
 
 /**
@@ -1225,18 +1961,14 @@ export function aggregateMatrixRows(
 
   const out: MatrixVariantAggregate[] = [];
   for (const [variant, a] of map.entries()) {
-    const trainProfitFactor =
-      a.trainGrossLossR > 0
-        ? a.trainGrossProfitR / a.trainGrossLossR
-        : a.trainGrossProfitR > 0
-          ? 999.99
-          : 0;
-    const testProfitFactor =
-      a.testGrossLossR > 0
-        ? a.testGrossProfitR / a.testGrossLossR
-        : a.testGrossProfitR > 0
-          ? 999.99
-          : 0;
+    const trainProfitFactor = computeProfitFactor(
+      a.trainGrossProfitR,
+      a.trainGrossLossR
+    );
+    const testProfitFactor = computeProfitFactor(
+      a.testGrossProfitR,
+      a.testGrossLossR
+    );
     out.push({
       variant,
       pairCount: a.pairCount,
@@ -1270,12 +2002,22 @@ export function evaluateWalkForwardComparisonMatrix(
   htfSeries: readonly HtfCandleSeriesInput[] = [],
   variants: readonly MatrixVariantSpec[] = DEFAULT_MATRIX_VARIANTS,
   baseConfig: EngineConfig = DEFAULT_ENGINE_CONFIG,
-  nyTimeResolver: NyTimeResolver = createIntlNyTimeResolver()
+  nyTimeResolver: NyTimeResolver = createIntlNyTimeResolver(),
+  options: {
+    readonly minTestTrades?: number;
+    readonly costMultiplier?: number;
+    readonly fundingCostEnabled?: boolean;
+    readonly fundingRates?: readonly HistoricalFundingRate[];
+  } = {}
 ): MatrixComparisonRow[] {
   if (candles.length < 40) return [];
   const splitIndex = Math.floor(candles.length * 0.7);
   const trainSlice = candles.slice(0, splitIndex);
   const testSlice = candles.slice(splitIndex);
+  const minTestTrades = Math.max(
+    1,
+    Math.floor(options.minTestTrades ?? DEFAULT_MIN_TEST_TRADES)
+  );
 
   const trainCtx = prepareBacktestContext(
     trainSlice,
@@ -1291,8 +2033,21 @@ export function evaluateWalkForwardComparisonMatrix(
   );
 
   return variants.map((v) => {
-    const trainRes = evaluateBacktestParams(trainCtx, v.params);
-    const testRes = evaluateBacktestParams(testCtx, v.params);
+    const resolvedVariantParams: BacktestParams = {
+      ...v.params,
+      symbol,
+      slippageRatePerSide: getDefaultSlippageForSymbol(symbol),
+      stopSlippageMultiplier:
+        v.params.stopSlippageMultiplier ?? DEFAULT_STOP_SLIPPAGE_MULTIPLIER,
+      costMultiplier: options.costMultiplier ?? v.params.costMultiplier ?? 1,
+      fundingCostEnabled:
+        options.fundingCostEnabled ?? v.params.fundingCostEnabled ?? false,
+      ...(options.fundingRates !== undefined
+        ? { fundingRates: options.fundingRates }
+        : {}),
+    };
+    const trainRes = evaluateBacktestParams(trainCtx, resolvedVariantParams);
+    const testRes = evaluateBacktestParams(testCtx, resolvedVariantParams);
     return {
       symbol,
       timeframe,
@@ -1303,9 +2058,10 @@ export function evaluateWalkForwardComparisonMatrix(
       train: trainRes.metrics,
       test: testRes.metrics,
       remainsProfitable:
-        testRes.metrics.totalTrades > 0 &&
-        testRes.metrics.profitFactor > 1 &&
-        testRes.metrics.avgR > 0,
+        testRes.metrics.totalTrades >= minTestTrades &&
+        testRes.metrics.expectancy > 0 &&
+        (testRes.metrics.profitFactor === null ||
+          testRes.metrics.profitFactor > 1),
     };
   });
 }

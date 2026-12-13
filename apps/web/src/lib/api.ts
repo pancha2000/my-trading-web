@@ -1,4 +1,5 @@
 import type {
+  BacktestMetrics,
   BacktestParams,
   BacktestSuiteResult,
   Candle,
@@ -17,6 +18,7 @@ import type {
   PreEntryWatchPlan,
   ScenarioMapResult,
   StrategyProfileName,
+  SymbolClass,
   Timeframe,
   TrackedTrade,
   TrackedTradeMode,
@@ -43,11 +45,26 @@ export interface BacktestApiRequest {
   readonly requireKillZoneOptions?: readonly boolean[];
   readonly dcaOptions?: readonly boolean[];
   readonly runWalkForward?: boolean;
+  readonly includeFunding?: boolean;
+  readonly tpTradeThroughAtr?: number;
+  readonly costMultiplier?: number;
+}
+
+export interface BacktestCostModelInfo {
+  readonly symbolClass: SymbolClass;
+  readonly feeRatePerSide: number;
+  readonly entrySlippageRate: number;
+  readonly stopSlippageMultiplier: number;
+  readonly costMultiplier: number;
+  readonly fundingCostEnabled: boolean;
+  readonly fundingRateCount: number;
 }
 
 export interface BacktestApiResponse extends BacktestSuiteResult {
   readonly symbol: string;
   readonly interval: Timeframe;
+  readonly stressedMetrics?: BacktestMetrics;
+  readonly costModel?: BacktestCostModelInfo;
 }
 
 export interface BacktestMatrixApiRequest {
@@ -56,12 +73,18 @@ export interface BacktestMatrixApiRequest {
   readonly timeframes?: readonly Timeframe[];
   readonly candleLimit?: number;
   readonly preset?: "default" | "phase93" | "phase93b";
+  readonly includeFunding?: boolean;
+  readonly costMultiplier?: number;
 }
 
 export interface BacktestMatrixApiResponse {
   readonly profile?: StrategyProfileName;
   readonly feeRatePerSide: number;
   readonly slippageRatePerSide: number;
+  readonly altSlippageRatePerSide?: number;
+  readonly stopSlippageMultiplier?: number;
+  readonly costMultiplier?: number;
+  readonly fundingCostEnabled?: boolean;
   readonly rows: readonly MatrixComparisonRow[];
 }
 

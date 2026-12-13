@@ -4,6 +4,7 @@ import {
   runBacktestSuite,
   type BacktestSuiteOptions,
   type Candle,
+  type HistoricalFundingRate,
   type HtfCandleSeriesInput,
   type MatrixVariantSpec,
   type Timeframe,
@@ -29,6 +30,12 @@ export type CpuWorkerTask =
       readonly candles: readonly Candle[];
       readonly htfSeries: readonly HtfCandleSeriesInput[];
       readonly variants: readonly MatrixVariantSpec[];
+      readonly matrixOptions?: {
+        readonly minTestTrades?: number;
+        readonly costMultiplier?: number;
+        readonly fundingCostEnabled?: boolean;
+        readonly fundingRates?: readonly HistoricalFundingRate[];
+      };
       readonly testBurnMs?: number;
     }
   | {
@@ -75,7 +82,10 @@ export function executeCpuTaskSync(task: CpuWorkerTask): unknown {
         task.timeframe,
         task.candles,
         task.htfSeries,
-        task.variants
+        task.variants,
+        undefined,
+        undefined,
+        task.matrixOptions
       );
     }
     case "screenerCoin": {

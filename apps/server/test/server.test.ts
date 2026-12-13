@@ -216,6 +216,20 @@ describe("server routes", () => {
 
     const latestSec = 1_705_000_000;
     const fetcher = vi.fn<FetchLike>((url) => {
+      if (url.includes("/fapi/v1/fundingRate")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve([
+              {
+                symbol: "BTCUSDT",
+                fundingTime: (latestSec - 28_800) * 1000,
+                fundingRate: "0.0001",
+              },
+            ]),
+        });
+      }
       if (url.includes("interval=15m")) {
         const endMatch = /endTime=(\d+)/.exec(url);
         const endMs = endMatch ? Number(endMatch[1]) : latestSec * 1000;
@@ -258,6 +272,8 @@ describe("server routes", () => {
         requireKillZoneOptions: [false],
         dcaOptions: [false, true],
         runWalkForward: true,
+        includeFunding: true,
+        tpTradeThroughAtr: 0.05,
       }
     );
 
@@ -268,6 +284,9 @@ describe("server routes", () => {
       candleCount: number;
       sweep: unknown[];
       walkForward: { trainCandleCount: number; testCandleCount: number } | null;
+      rollingWalkForward: { windows: unknown[] } | null;
+      stressedMetrics: { totalTrades: number };
+      costModel: { fundingCostEnabled: boolean; fundingRateCount: number; symbolClass: string };
     };
     expect(parsed.symbol).toBe("BTCUSDT");
     expect(parsed.interval).toBe("15m");
@@ -275,6 +294,11 @@ describe("server routes", () => {
     expect(parsed.sweep).toHaveLength(4);
     expect(parsed.walkForward?.trainCandleCount).toBe(175);
     expect(parsed.walkForward?.testCandleCount).toBe(75);
+    expect(parsed.rollingWalkForward?.windows.length).toBeGreaterThanOrEqual(4);
+    expect(typeof parsed.stressedMetrics.totalTrades).toBe("number");
+    expect(parsed.costModel.fundingCostEnabled).toBe(true);
+    expect(parsed.costModel.fundingRateCount).toBe(1);
+    expect(parsed.costModel.symbolClass).toBe("major");
 
     const matrix = await invokeApp(
       app,

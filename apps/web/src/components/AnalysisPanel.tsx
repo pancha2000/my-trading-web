@@ -10,6 +10,7 @@ import {
   computeTradeSetupStats,
   evaluateSetupsMetrics,
   formatAiSnapshot,
+  formatProfitFactor,
   getCurrentMarketTrend,
   isInShockCooldown,
   resolveHtfTimeframes,
@@ -2786,21 +2787,6 @@ export function AnalysisPanel() {
           >
             <div>Analysis only, not financial advice · Profile: <strong>{profileDisplayName}</strong></div>
             <div>
-              Trades: <strong>{String(tradeSetupEval.totalTrades)}</strong> · Win:{" "}
-              <strong>
-                {tradeSetupEval.totalTrades > 0
-                  ? `${(tradeSetupEval.winRate * 100).toFixed(1)}%`
-                  : "—"}
-              </strong>
-              {" · "}
-              Avg R:{" "}
-              <strong>
-                {tradeSetupEval.totalTrades > 0
-                  ? `${tradeSetupEval.avgR >= 0 ? "+" : ""}${tradeSetupEval.avgR.toFixed(2)}R`
-                  : "—"}
-              </strong>
-            </div>
-            <div>
               Expectancy:{" "}
               <strong>
                 {tradeSetupEval.totalTrades > 0
@@ -2811,9 +2797,32 @@ export function AnalysisPanel() {
               PF:{" "}
               <strong>
                 {tradeSetupEval.totalTrades > 0
-                  ? tradeSetupEval.profitFactor.toFixed(2)
+                  ? formatProfitFactor(
+                      tradeSetupEval.profitFactor,
+                      tradeSetupEval.totalTrades
+                    )
                   : "—"}
               </strong>
+              {" · "}
+              DD: <strong>-{tradeSetupEval.maxDrawdown.toFixed(2)}R</strong>
+            </div>
+            <div>
+              Trades: <strong>{String(tradeSetupEval.totalTrades)}</strong> · Win:{" "}
+              <strong>
+                {tradeSetupEval.totalTrades > 0
+                  ? `${(tradeSetupEval.winRate * 100).toFixed(1)}%`
+                  : "—"}
+              </strong>
+              {" · "}
+              Avg W/L:{" "}
+              <strong>
+                {tradeSetupEval.totalTrades > 0
+                  ? `${tradeSetupEval.avgWinR.toFixed(2)}/${tradeSetupEval.avgLossR.toFixed(2)}R`
+                  : "—"}
+              </strong>
+              {tradeSetupEval.openTp1Runners > 0
+                ? ` · Open TP1: ${String(tradeSetupEval.openTp1Runners)}`
+                : ""}
             </div>
           </div>
 

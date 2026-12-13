@@ -384,7 +384,9 @@ export function TradesView({ onBackToChart, onOpenGuide }: TradesViewProps) {
             {stats
               ? Number.isFinite(stats.profitFactor)
                 ? stats.profitFactor.toFixed(2)
-                : "∞"
+                : stats.winRate > 0
+                  ? "n/a, no losses"
+                  : "0.00"
               : "0.00"}
           </strong>
         </div>

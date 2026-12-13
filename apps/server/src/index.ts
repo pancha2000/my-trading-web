@@ -4,16 +4,21 @@ import helmet from "helmet";
 import compression from "compression";
 import rateLimit from "express-rate-limit";
 import {
+  DEFAULT_ALT_SLIPPAGE_RATE_PER_SIDE,
   DEFAULT_FEE_RATE_PER_SIDE,
   DEFAULT_HTF_MAPPING,
   DEFAULT_MATRIX_VARIANTS,
   DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+  DEFAULT_STOP_SLIPPAGE_MULTIPLIER,
   PHASE_93_MATRIX_VARIANTS,
   PHASE_93B_MATRIX_VARIANTS,
   TIMEFRAME_SECONDS,
+  classifySymbol,
   computeJournalStats,
+  evaluateSetupsMetrics,
   formatTradeSignalMessage,
   formatTradeUpdateMessage,
+  getDefaultSlippageForSymbol,
   isStrategyProfileName,
   isTimeframe,
   migrateLegacyTradeHtfMode,
@@ -22,6 +27,7 @@ import {
   type BacktestSuiteOptions,
   type BacktestSuiteResult,
   type Candle,
+  type HistoricalFundingRate,
   type MatrixComparisonRow,
   type StrategyProfileName,
   type Timeframe,
@@ -32,8 +38,10 @@ import {
   BINANCE_FAPI_BASE,
   DERIVATIVES_TTL_MS,
   EXCHANGE_INFO_TTL_MS,
+  HISTORICAL_KLINES_TTL_MS,
   computeKlineCacheTtlMs,
   parseExchangeInfo,
+  parseFundingRates,
   parseKlines,
   parseOpenInterest,
   parseOpenInterestHist,
@@ -151,6 +159,10 @@ export function createApp(options: ServerOptions = {}) {
 
   const symbolsCache = new TtlCache<SymbolsPayload>({ maxEntries: 2, now });
   const klinesCache = new TtlCache<Candle[]>({ maxEntries: 500, now });
+  const fundingCache = new TtlCache<HistoricalFundingRate[]>({
+    maxEntries: 250,
+    now,
+  });
   const derivativesCache = new TtlCache<DerivativesSnapshot>({
     maxEntries: 100,
     now,
@@ -468,6 +480,57 @@ export function createApp(options: ServerOptions = {}) {
     return pending;
   }
 
+  async function fetchPaginatedFundingRates(
+    symbol: string,
+    startTimeMs: number,
+    endTimeMs: number
+  ): Promise<HistoricalFundingRate[]> {
+    const startSec = Math.floor(startTimeMs / 1000);
+    const endSec = Math.floor(endTimeMs / 1000);
+    const cacheKey = `funding:${symbol}:${String(Math.floor(startSec / 28_800))}:${String(Math.floor(endSec / 28_800))}`;
+    const cached = fundingCache.get(cacheKey);
+    if (cached) return cached;
+
+    const byTime = new Map<number, HistoricalFundingRate>();
+    let cursorStartMs = Math.max(0, Math.floor(startTimeMs));
+    const safeEndMs = Math.floor(endTimeMs);
+
+    for (let page = 0; page < 10; page++) {
+      const params = new URLSearchParams({
+        symbol,
+        startTime: String(cursorStartMs),
+        endTime: String(safeEndMs),
+        limit: "1000",
+      });
+      const resp = await fetcher(
+        `${BINANCE_FAPI_BASE}/fapi/v1/fundingRate?${params.toString()}`
+      );
+      if (!resp.ok) {
+        break;
+      }
+      const raw = await resp.json();
+      const batch = parseFundingRates(raw);
+      if (batch.length === 0) break;
+
+      let latestMs = 0;
+      for (const f of batch) {
+        if (f.fundingTime * 1000 > safeEndMs) continue;
+        byTime.set(f.fundingTime, f);
+        if (f.fundingTime * 1000 > latestMs) {
+          latestMs = f.fundingTime * 1000;
+        }
+      }
+      if (batch.length < 1000 || latestMs <= cursorStartMs) break;
+      cursorStartMs = latestMs + 1;
+    }
+
+    const sorted = [...byTime.values()].sort(
+      (a, b) => a.fundingTime - b.fundingTime
+    );
+    fundingCache.set(cacheKey, sorted, HISTORICAL_KLINES_TTL_MS);
+    return sorted;
+  }
+
   async function fetchPaginatedKlines(
     symbol: string,
     interval: Timeframe,
@@ -752,13 +815,72 @@ export function createApp(options: ServerOptions = {}) {
                 ...(typeof rawBase["slippageRatePerSide"] === "number"
                   ? { slippageRatePerSide: rawBase["slippageRatePerSide"] }
                   : {}),
+                ...(typeof rawBase["stopSlippageMultiplier"] === "number"
+                  ? { stopSlippageMultiplier: rawBase["stopSlippageMultiplier"] }
+                  : {}),
+                ...(typeof rawBase["tpTradeThroughAtr"] === "number"
+                  ? { tpTradeThroughAtr: rawBase["tpTradeThroughAtr"] }
+                  : {}),
+                ...(typeof rawBase["tpTradeThroughTick"] === "number"
+                  ? { tpTradeThroughTick: rawBase["tpTradeThroughTick"] }
+                  : {}),
+                ...(typeof rawBase["costMultiplier"] === "number"
+                  ? { costMultiplier: rawBase["costMultiplier"] }
+                  : {}),
+                ...(typeof rawBase["fundingCostEnabled"] === "boolean"
+                  ? { fundingCostEnabled: rawBase["fundingCostEnabled"] }
+                  : {}),
               }
             : undefined;
 
+          const includeFunding =
+            body["includeFunding"] === true ||
+            parsedBaseline?.fundingCostEnabled === true;
+          const tpTradeThroughAtr =
+            typeof body["tpTradeThroughAtr"] === "number" &&
+            Number.isFinite(body["tpTradeThroughAtr"])
+              ? Math.max(0, Math.min(0.5, body["tpTradeThroughAtr"]))
+              : parsedBaseline?.tpTradeThroughAtr;
+          const tpTradeThroughTick =
+            typeof body["tpTradeThroughTick"] === "number" &&
+            Number.isFinite(body["tpTradeThroughTick"])
+              ? Math.max(0, body["tpTradeThroughTick"])
+              : parsedBaseline?.tpTradeThroughTick;
+          const costMultiplier =
+            typeof body["costMultiplier"] === "number" &&
+            Number.isFinite(body["costMultiplier"])
+              ? Math.max(0, Math.min(5, body["costMultiplier"]))
+              : (parsedBaseline?.costMultiplier ?? 1);
+
+          const fundingRates = includeFunding
+            ? await fetchPaginatedFundingRates(
+                rawSymbol,
+                firstCandleMs,
+                lastCandleMs + TIMEFRAME_SECONDS[rawInterval] * 1000
+              )
+            : [];
+
           const suiteOpts: BacktestSuiteOptions = {
+            symbol: rawSymbol,
             profile: profileName,
             htfSeries,
-            baselineParams: parsedBaseline,
+            baselineParams: {
+              ...parsedBaseline,
+              symbol: rawSymbol,
+              slippageRatePerSide:
+                parsedBaseline?.slippageRatePerSide ??
+                getDefaultSlippageForSymbol(rawSymbol),
+              stopSlippageMultiplier:
+                parsedBaseline?.stopSlippageMultiplier ??
+                DEFAULT_STOP_SLIPPAGE_MULTIPLIER,
+              ...(tpTradeThroughAtr !== undefined ? { tpTradeThroughAtr } : {}),
+              ...(tpTradeThroughTick !== undefined
+                ? { tpTradeThroughTick }
+                : {}),
+              costMultiplier,
+              fundingCostEnabled: includeFunding,
+            },
+            fundingRates,
             minRrValues: parseNumberList(body["minRrValues"]),
             entryModes: parseEntryModes(body["entryModes"]),
             slAtrBuffers: parseNumberList(body["slAtrBuffers"]),
@@ -769,10 +891,19 @@ export function createApp(options: ServerOptions = {}) {
             requireKillZoneOptions: parseBoolList(body["requireKillZoneOptions"]),
             dcaOptions: parseBoolList(body["dcaOptions"]),
             runWalkForward: body["runWalkForward"] !== false,
+            ...(typeof body["rollingWindows"] === "number"
+              ? { rollingWindows: body["rollingWindows"] }
+              : {}),
+            ...(typeof body["minTrainTrades"] === "number"
+              ? { minTrainTrades: body["minTrainTrades"] }
+              : {}),
+            ...(typeof body["minTestTrades"] === "number"
+              ? { minTestTrades: body["minTestTrades"] }
+              : {}),
           };
 
           const remainingMs = Math.max(1, deadlineMs - Date.now());
-          return cpuPool.runTask<BacktestSuiteResult>(
+          const suiteResult = await cpuPool.runTask<BacktestSuiteResult>(
             {
               type: "backtestSuite",
               candles,
@@ -783,6 +914,39 @@ export function createApp(options: ServerOptions = {}) {
             },
             remainingMs
           );
+          const stressedMetrics = evaluateSetupsMetrics(
+            suiteResult.dcaOff.setups,
+            {
+              symbol: rawSymbol,
+              feeRatePerSide: suiteResult.dcaOff.params.feeRatePerSide,
+              slippageRatePerSide: suiteResult.dcaOff.params.slippageRatePerSide,
+              stopSlippageMultiplier:
+                suiteResult.dcaOff.params.stopSlippageMultiplier,
+              costMultiplier: 1.5,
+              fundingCostEnabled: includeFunding,
+              fundingRates,
+            }
+          ).metrics;
+
+          return {
+            ...suiteResult,
+            stressedMetrics,
+            costModel: {
+              symbolClass: classifySymbol(rawSymbol),
+              feeRatePerSide:
+                suiteResult.dcaOff.params.feeRatePerSide ??
+                DEFAULT_FEE_RATE_PER_SIDE,
+              entrySlippageRate:
+                suiteResult.dcaOff.params.slippageRatePerSide ??
+                getDefaultSlippageForSymbol(rawSymbol),
+              stopSlippageMultiplier:
+                suiteResult.dcaOff.params.stopSlippageMultiplier ??
+                DEFAULT_STOP_SLIPPAGE_MULTIPLIER,
+              costMultiplier,
+              fundingCostEnabled: includeFunding,
+              fundingRateCount: fundingRates.length,
+            },
+          };
         });
 
         res.json({
@@ -853,11 +1017,19 @@ export function createApp(options: ServerOptions = {}) {
           ? "quality93b"
           : "default";
 
+      const includeFunding = body["includeFunding"] === true;
+      const matrixCostMultiplier =
+        typeof body["costMultiplier"] === "number" &&
+        Number.isFinite(body["costMultiplier"])
+          ? Math.max(0, Math.min(5, body["costMultiplier"]))
+          : 1;
+
       try {
         const rows = await cpuPool.runBacktestExclusive(async (deadlineMs) => {
           const collected: MatrixComparisonRow[] = [];
           for (const sym of symbols) {
             const htfCache = new Map<Timeframe, Candle[]>();
+            let symFundingRates: HistoricalFundingRate[] | undefined;
             for (const tf of timeframes) {
               const candles = await fetchPaginatedKlines(sym, tf, candleLimit);
               if (candles.length < 40) continue;
@@ -865,6 +1037,13 @@ export function createApp(options: ServerOptions = {}) {
               const firstCandleMs = (candles[0]?.time ?? 0) * 1000;
               const lastCandleMs =
                 (candles[candles.length - 1]?.time ?? 0) * 1000;
+              if (includeFunding && symFundingRates === undefined) {
+                symFundingRates = await fetchPaginatedFundingRates(
+                  sym,
+                  firstCandleMs,
+                  lastCandleMs + TIMEFRAME_SECONDS[tf] * 1000
+                );
+              }
               const htfSeries = [];
               for (const htf of DEFAULT_HTF_MAPPING[tf]) {
                 const warmupMs = TIMEFRAME_SECONDS[htf] * 100 * 1000;
@@ -907,6 +1086,13 @@ export function createApp(options: ServerOptions = {}) {
                   candles,
                   htfSeries,
                   variants,
+                  matrixOptions: {
+                    costMultiplier: matrixCostMultiplier,
+                    fundingCostEnabled: includeFunding,
+                    ...(symFundingRates !== undefined
+                      ? { fundingRates: symFundingRates }
+                      : {}),
+                  },
                   ...(options.testBacktestBurnMs !== undefined
                     ? { testBurnMs: options.testBacktestBurnMs }
                     : {}),
@@ -923,6 +1109,10 @@ export function createApp(options: ServerOptions = {}) {
           profile: matrixProfile,
           feeRatePerSide: DEFAULT_FEE_RATE_PER_SIDE,
           slippageRatePerSide: DEFAULT_SLIPPAGE_RATE_PER_SIDE,
+          altSlippageRatePerSide: DEFAULT_ALT_SLIPPAGE_RATE_PER_SIDE,
+          stopSlippageMultiplier: DEFAULT_STOP_SLIPPAGE_MULTIPLIER,
+          costMultiplier: matrixCostMultiplier,
+          fundingCostEnabled: includeFunding,
           rows,
         });
       } catch (err) {

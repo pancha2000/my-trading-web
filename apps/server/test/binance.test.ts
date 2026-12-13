@@ -4,6 +4,7 @@ import {
   HISTORICAL_KLINES_TTL_MS,
   computeKlineCacheTtlMs,
   parseExchangeInfo,
+  parseFundingRates,
   parseKlines,
   precisionFromTickSize,
 } from "../src/binance.js";
@@ -139,6 +140,19 @@ describe("parseKlines", () => {
         volume: 20,
         takerBuyVolume: 13.5,
       },
+    ]);
+  });
+});
+
+describe("parseFundingRates", () => {
+  it("parses Binance fundingRate history into unix-second ascending points", () => {
+    const raw = [
+      { symbol: "BTCUSDT", fundingTime: 1_700_028_800_000, fundingRate: "0.00025" },
+      { symbol: "BTCUSDT", fundingTime: 1_700_000_000_000, fundingRate: "-0.0001" },
+    ];
+    expect(parseFundingRates(raw)).toEqual([
+      { fundingTime: 1_700_000_000, fundingRate: -0.0001 },
+      { fundingTime: 1_700_028_800, fundingRate: 0.00025 },
     ]);
   });
 });

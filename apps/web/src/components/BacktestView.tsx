@@ -5,6 +5,7 @@ import {
   TIMEFRAMES,
   aggregateMatrixRows,
   computeTradeNetR,
+  formatProfitFactor,
   getStrategyProfile,
   type BacktestMetrics,
   type EquityPoint,
@@ -95,7 +96,9 @@ function MetricsCard({
       >
         <span>{title}</span>
         <span style={{ color: accentColor }}>
-          PF {metrics.profitFactor.toFixed(2)}
+          Exp {metrics.expectancy >= 0 ? "+" : ""}
+          {metrics.expectancy.toFixed(2)}R · PF{" "}
+          {formatProfitFactor(metrics.profitFactor, metrics.totalTrades)}
         </span>
       </div>
       <div
@@ -107,24 +110,6 @@ function MetricsCard({
         }}
       >
         <div>
-          Trades: <strong>{String(metrics.totalTrades)}</strong>
-        </div>
-        <div>
-          Win Rate:{" "}
-          <strong>{(metrics.winRate * 100).toFixed(1)}%</strong>
-        </div>
-        <div>
-          Loss Rate:{" "}
-          <strong>{(metrics.lossRate * 100).toFixed(1)}%</strong>
-        </div>
-        <div>
-          Avg R:{" "}
-          <strong>
-            {metrics.avgR >= 0 ? "+" : ""}
-            {metrics.avgR.toFixed(2)}R
-          </strong>
-        </div>
-        <div>
           Expectancy:{" "}
           <strong>
             {metrics.expectancy >= 0 ? "+" : ""}
@@ -135,16 +120,41 @@ function MetricsCard({
           Max DD: <strong>-{metrics.maxDrawdown.toFixed(2)}R</strong>
         </div>
         <div>
+          Closed: <strong>{String(metrics.totalTrades)}</strong>
+        </div>
+        <div>
+          Win Rate:{" "}
+          <strong>{(metrics.winRate * 100).toFixed(1)}%</strong>
+        </div>
+        <div>
+          Avg Win / Loss:{" "}
+          <strong>
+            +{metrics.avgWinR.toFixed(2)} / {metrics.avgLossR.toFixed(2)}R
+          </strong>
+        </div>
+        <div>
+          Top-5 Share:{" "}
+          <strong>{(metrics.top5ShareOfProfit * 100).toFixed(1)}%</strong>
+        </div>
+        <div>
+          Lose Streak: <strong>{String(metrics.longestLosingStreak)}</strong>
+        </div>
+        <div>
           Total R:{" "}
           <strong>
             {metrics.totalR >= 0 ? "+" : ""}
             {metrics.totalR.toFixed(2)}R
           </strong>
         </div>
-        <div>
-          W/L: <strong>{String(metrics.wins)}/{String(metrics.losses)}</strong>
-        </div>
       </div>
+      {(metrics.openTp1Runners > 0 || metrics.active > 0 || metrics.pending > 0) && (
+        <div style={{ marginTop: "6px", fontSize: "11px", color: "#9598a1" }}>
+          Open (not in closed W/L): TP1 Runners{" "}
+          <strong>{String(metrics.openTp1Runners)}</strong> · Active{" "}
+          <strong>{String(metrics.active)}</strong> · Pending{" "}
+          <strong>{String(metrics.pending)}</strong>
+        </div>
+      )}
     </div>
   );
 }
@@ -186,6 +196,9 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
   const [shockGuard, setShockGuard] = useState(true);
   const [useHybridConfluence, setUseHybridConfluence] = useState(true);
   const [twoZoneSplit, setTwoZoneSplit] = useState(false);
+  const [tpTradeThroughAtr, setTpTradeThroughAtr] = useState(0);
+  const [includeFunding, setIncludeFunding] = useState(false);
+  const [stressTest15x, setStressTest15x] = useState(false);
   const [matrixTfFilter, setMatrixTfFilter] = useState<
     "all" | "4h" | "1h" | "15m"
   >("all");
@@ -258,6 +271,9 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
         requireKillZoneOptions,
         dcaOptions,
         runWalkForward,
+        includeFunding,
+        tpTradeThroughAtr,
+        costMultiplier: stressTest15x ? 1.5 : 1,
       });
       setResult(data);
     } catch (err) {
@@ -280,6 +296,8 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
         timeframes: ["15m", "1h", "4h"],
         candleLimit,
         preset,
+        includeFunding,
+        costMultiplier: stressTest15x ? 1.5 : 1,
       });
       setMatrixResult(data);
     } catch (err) {
@@ -347,7 +365,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
         </span>
         <div className="tv-topbar-spacer" />
         <span style={{ fontSize: "11px", color: "#9598a1" }}>
-          Analysis only, not financial advice. (0.04% fee + 0.01% slippage / side)
+          Analysis only, not financial advice. (0.04% fee + 0.01%/0.03% slippage, 2x stop exit)
         </span>
       </header>
 
@@ -767,6 +785,50 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
               />
               <span>Two-Zone Split (0.5R+0.5R)</span>
             </label>
+            <label style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+              <span>TP Trade-Through (ATR)</span>
+              <input
+                type="number"
+                min={0}
+                max={0.5}
+                step={0.01}
+                value={tpTradeThroughAtr}
+                onChange={(e) => {
+                  const raw = Number(e.target.value);
+                  setTpTradeThroughAtr(
+                    Number.isFinite(raw) ? Math.max(0, Math.min(0.5, raw)) : 0
+                  );
+                }}
+                style={{
+                  background: "#131722",
+                  color: "#f0f3fa",
+                  border: "1px solid #363a45",
+                  borderRadius: "4px",
+                  padding: "2px 6px",
+                  width: "56px",
+                }}
+              />
+            </label>
+            <label style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+              <input
+                type="checkbox"
+                checked={includeFunding}
+                onChange={(e) => {
+                  setIncludeFunding(e.target.checked);
+                }}
+              />
+              <span>Historical Funding Cost</span>
+            </label>
+            <label style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+              <input
+                type="checkbox"
+                checked={stressTest15x}
+                onChange={(e) => {
+                  setStressTest15x(e.target.checked);
+                }}
+              />
+              <span>Cost Stress 1.5x</span>
+            </label>
           </div>
 
           <div
@@ -941,7 +1003,8 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                 Multi-Symbol Walk-Forward Matrix (Profile:{" "}
                 {matrixResult.profile ?? "default"} · 70% Train / 30% Test ·{" "}
                 {(matrixResult.feeRatePerSide * 100).toFixed(2)}% fee +{" "}
-                {(matrixResult.slippageRatePerSide * 100).toFixed(2)}% slippage / side)
+                {((matrixResult.costMultiplier ?? 1) * 100).toFixed(0)}% cost mult ·{" "}
+                {matrixResult.fundingCostEnabled ? "Funding ON" : "Funding OFF"})
               </strong>
               <span style={{ color: "#9598a1" }}>
                 {String(filteredMatrixRows.length)} / {String(matrixResult.rows.length)} evaluated rows
@@ -1020,7 +1083,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                           {agg.trainAvgR >= 0 ? "+" : ""}
                           {agg.trainAvgR.toFixed(2)}R
                         </td>
-                        <td>{agg.trainProfitFactor.toFixed(2)}</td>
+                        <td>{formatProfitFactor(agg.trainProfitFactor, agg.trainTrades)}</td>
                         <td>
                           {agg.trainTotalR >= 0 ? "+" : ""}
                           {agg.trainTotalR.toFixed(2)}R
@@ -1029,7 +1092,8 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                         <td>{(agg.testWinRate * 100).toFixed(1)}%</td>
                         <td
                           className={
-                            agg.testAvgR > 0 && agg.testProfitFactor > 1
+                            agg.testAvgR > 0 &&
+                            (agg.testProfitFactor === null || agg.testProfitFactor > 1)
                               ? "is-bullish"
                               : "is-bearish"
                           }
@@ -1037,7 +1101,11 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                           {agg.testAvgR >= 0 ? "+" : ""}
                           {agg.testAvgR.toFixed(2)}R
                         </td>
-                        <td><strong>{agg.testProfitFactor.toFixed(2)}</strong></td>
+                        <td>
+                          <strong>
+                            {formatProfitFactor(agg.testProfitFactor, agg.testTrades)}
+                          </strong>
+                        </td>
                         <td>
                           {agg.testTotalR >= 0 ? "+" : ""}
                           {agg.testTotalR.toFixed(2)}R
@@ -1081,7 +1149,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                         {row.train.avgR >= 0 ? "+" : ""}
                         {row.train.avgR.toFixed(2)}R
                       </td>
-                      <td>{row.train.profitFactor.toFixed(2)}</td>
+                      <td>{formatProfitFactor(row.train.profitFactor, row.train.totalTrades)}</td>
                       <td>
                         {row.train.expectancy >= 0 ? "+" : ""}
                         {row.train.expectancy.toFixed(2)}R
@@ -1093,7 +1161,11 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                         {row.test.avgR >= 0 ? "+" : ""}
                         {row.test.avgR.toFixed(2)}R
                       </td>
-                      <td><strong>{row.test.profitFactor.toFixed(2)}</strong></td>
+                      <td>
+                        <strong>
+                          {formatProfitFactor(row.test.profitFactor, row.test.totalTrades)}
+                        </strong>
+                      </td>
                       <td>
                         {row.test.expectancy >= 0 ? "+" : ""}
                         {row.test.expectancy.toFixed(2)}R
@@ -1134,6 +1206,105 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                 metrics={result.dcaOn.metrics}
                 accentColor="#26a69a"
               />
+              {result.stressedMetrics && (
+                <MetricsCard
+                  title={`Cost Stress 1.5x (Profile: ${result.profile})`}
+                  metrics={result.stressedMetrics}
+                  accentColor="#f7a600"
+                />
+              )}
+            </div>
+
+            {/* Direction & Per-Month Breakdown */}
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))",
+                gap: "12px",
+              }}
+            >
+              <section
+                style={{
+                  background: "#1e222d",
+                  border: "1px solid #2a2e39",
+                  borderRadius: "6px",
+                  padding: "10px 14px",
+                  fontSize: "12px",
+                }}
+              >
+                <strong style={{ display: "block", marginBottom: "6px" }}>
+                  By Direction (Baseline · Profile: {result.profile})
+                </strong>
+                <table className="tv-replay-table">
+                  <thead>
+                    <tr>
+                      <th>Dir</th>
+                      <th>Trades</th>
+                      <th>Win %</th>
+                      <th>Net Exp</th>
+                      <th>PF</th>
+                      <th>Total R</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(["long", "short"] as const).map((dir) => {
+                      const d = result.dcaOff.metrics.byDirection[dir];
+                      return (
+                        <tr key={dir}>
+                          <td><strong>{dir.toUpperCase()}</strong></td>
+                          <td>{String(d.trades)}</td>
+                          <td>{(d.winRate * 100).toFixed(1)}%</td>
+                          <td>{d.avgR >= 0 ? "+" : ""}{d.avgR.toFixed(2)}R</td>
+                          <td>{formatProfitFactor(d.profitFactor, d.trades)}</td>
+                          <td>{d.totalR >= 0 ? "+" : ""}{d.totalR.toFixed(2)}R</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </section>
+
+              <section
+                style={{
+                  background: "#1e222d",
+                  border: "1px solid #2a2e39",
+                  borderRadius: "6px",
+                  padding: "10px 14px",
+                  fontSize: "12px",
+                  maxHeight: "220px",
+                  overflowY: "auto",
+                }}
+              >
+                <strong style={{ display: "block", marginBottom: "6px" }}>
+                  Per-Month Results (Baseline · Profile: {result.profile})
+                </strong>
+                <table className="tv-replay-table">
+                  <thead>
+                    <tr>
+                      <th>Month</th>
+                      <th>Trades</th>
+                      <th>Win %</th>
+                      <th>Net Exp</th>
+                      <th>PF</th>
+                      <th>Max DD</th>
+                      <th>Total R</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {result.dcaOff.metrics.byMonth.map((mRow) => (
+                      <tr key={mRow.month}>
+                        <td>{mRow.month}</td>
+                        <td>{String(mRow.trades)}</td>
+                        <td>{(mRow.winRate * 100).toFixed(1)}%</td>
+                        <td>{mRow.avgR >= 0 ? "+" : ""}{mRow.avgR.toFixed(2)}R</td>
+                        <td>{formatProfitFactor(mRow.profitFactor, mRow.trades)}</td>
+                        <td>-{mRow.maxDrawdown.toFixed(2)}R</td>
+                        <td>{mRow.totalR >= 0 ? "+" : ""}{mRow.totalR.toFixed(2)}R</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
             </div>
 
             {/* Filter Funnel Diagnostics */}
@@ -1335,6 +1506,109 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
               </section>
             )}
 
+            {/* Rolling Walk-Forward Windows */}
+            {result.rollingWalkForward && (
+              <section
+                style={{
+                  background: "#1e222d",
+                  border: "1px solid #2a2e39",
+                  borderRadius: "6px",
+                  padding: "12px 14px",
+                  fontSize: "12px",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    marginBottom: "8px",
+                    flexWrap: "wrap",
+                    gap: "8px",
+                  }}
+                >
+                  <strong>
+                    Rolling Walk-Forward ({String(result.rollingWalkForward.totalWindows)} Sliding Windows · Profile: {result.profile})
+                  </strong>
+                  <span>
+                    Positive Windows:{" "}
+                    <strong>
+                      {String(result.rollingWalkForward.positiveWindows)} /{" "}
+                      {String(result.rollingWalkForward.totalWindows)} (
+                      {(result.rollingWalkForward.positiveWindowPct * 100).toFixed(1)}%)
+                    </strong>{" "}
+                    · Pooled OOS:{" "}
+                    <strong>
+                      {result.rollingWalkForward.pooledOosMetrics.expectancy >= 0 ? "+" : ""}
+                      {result.rollingWalkForward.pooledOosMetrics.expectancy.toFixed(2)}R
+                    </strong>{" "}
+                    (PF{" "}
+                    {formatProfitFactor(
+                      result.rollingWalkForward.pooledOosMetrics.profitFactor,
+                      result.rollingWalkForward.pooledOosMetrics.totalTrades
+                    )}
+                    , {String(result.rollingWalkForward.pooledOosMetrics.totalTrades)} trades)
+                  </span>
+                </div>
+                <div style={{ overflowX: "auto" }}>
+                  <table className="tv-replay-table">
+                    <thead>
+                      <tr>
+                        <th>Win</th>
+                        <th>Train Trades</th>
+                        <th>Train Exp</th>
+                        <th>Train PF</th>
+                        <th>Test Trades</th>
+                        <th>Test WR</th>
+                        <th>Test Exp</th>
+                        <th>Test PF</th>
+                        <th>Test Total R</th>
+                        <th>Pass</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {result.rollingWalkForward.windows.map((w) => (
+                        <tr key={w.windowIndex}>
+                          <td>#{String(w.windowIndex)}</td>
+                          <td>{String(w.trainMetrics.totalTrades)}</td>
+                          <td>
+                            {w.trainMetrics.expectancy >= 0 ? "+" : ""}
+                            {w.trainMetrics.expectancy.toFixed(2)}R
+                          </td>
+                          <td>
+                            {formatProfitFactor(
+                              w.trainMetrics.profitFactor,
+                              w.trainMetrics.totalTrades
+                            )}
+                          </td>
+                          <td>{String(w.testMetrics.totalTrades)}</td>
+                          <td>{(w.testMetrics.winRate * 100).toFixed(1)}%</td>
+                          <td className={w.isPositive ? "is-bullish" : "is-bearish"}>
+                            {w.testMetrics.expectancy >= 0 ? "+" : ""}
+                            {w.testMetrics.expectancy.toFixed(2)}R
+                          </td>
+                          <td>
+                            <strong>
+                              {formatProfitFactor(
+                                w.testMetrics.profitFactor,
+                                w.testMetrics.totalTrades
+                              )}
+                            </strong>
+                          </td>
+                          <td>
+                            {w.testMetrics.totalR >= 0 ? "+" : ""}
+                            {w.testMetrics.totalR.toFixed(2)}R
+                          </td>
+                          <td className={w.isPositive ? "is-bullish" : "is-bearish"}>
+                            {w.isPositive ? "YES" : "NO"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+
             {/* Parameter Sweep Leaderboard */}
             <section
               style={{
@@ -1345,7 +1619,7 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
               }}
             >
               <strong style={{ fontSize: "12px", display: "block", marginBottom: "8px" }}>
-                Parameter Sweep Results (sorted by Profit Factor)
+                Parameter Sweep Results (sorted by Net Expectancy)
               </strong>
               <div style={{ maxHeight: "280px", overflowY: "auto" }}>
                 <table className="tv-replay-table">
@@ -1387,7 +1661,12 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                           {row.metrics.expectancy.toFixed(2)}R
                         </td>
                         <td>
-                          <strong>{row.metrics.profitFactor.toFixed(2)}</strong>
+                          <strong>
+                            {formatProfitFactor(
+                              row.metrics.profitFactor,
+                              row.metrics.totalTrades
+                            )}
+                          </strong>
                         </td>
                         <td>-{row.metrics.maxDrawdown.toFixed(2)}R</td>
                       </tr>

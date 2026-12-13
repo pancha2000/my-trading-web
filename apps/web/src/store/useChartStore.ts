@@ -1385,6 +1385,8 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     setupUseHybridConfluence: layers.tradeSetup.useHybridConfluence,
     setupTwoZoneSplit: layers.tradeSetup.twoZoneSplit,
     setupFvgMaxMitigationPct: layers.tradeSetup.fvgMaxMitigationPct,
+    setupTpTradeThroughAtr: DEFAULT_ENGINE_CONFIG.setupTpTradeThroughAtr,
+    setupTpTradeThroughTick: DEFAULT_ENGINE_CONFIG.setupTpTradeThroughTick,
     vpLookbackCandles: layers.volumeProfile.lookbackCandles,
     vpBins: layers.volumeProfile.bins,
     shockAtrMultiple: DEFAULT_ENGINE_CONFIG.shockAtrMultiple,

@@ -236,6 +236,8 @@ export interface EngineConfig {
   readonly setupUseHybridConfluence: boolean;
   readonly setupTwoZoneSplit: boolean;
   readonly setupFvgMaxMitigationPct: number;
+  readonly setupTpTradeThroughAtr: number;
+  readonly setupTpTradeThroughTick: number;
   readonly vpLookbackCandles: number;
   readonly vpBins: number;
   readonly shockAtrMultiple: number;
@@ -276,6 +278,8 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   setupUseHybridConfluence: true,
   setupTwoZoneSplit: false,
   setupFvgMaxMitigationPct: 0.7,
+  setupTpTradeThroughAtr: 0,
+  setupTpTradeThroughTick: 0,
   vpLookbackCandles: 200,
   vpBins: 48,
   shockAtrMultiple: 3.5,
@@ -494,6 +498,7 @@ export interface TradeSetupStats {
   readonly active: number;
   readonly tp1: number;
   readonly tp2: number;
+  readonly openRunners: number;
   readonly stopped: number;
   readonly expired: number;
   readonly winRate: number;

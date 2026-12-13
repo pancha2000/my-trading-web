@@ -421,7 +421,9 @@ export class IncrementalEngineSession {
       config.setupShockGuard !== prev.setupShockGuard ||
       config.setupUseHybridConfluence !== prev.setupUseHybridConfluence ||
       config.setupTwoZoneSplit !== prev.setupTwoZoneSplit ||
-      config.setupFvgMaxMitigationPct !== prev.setupFvgMaxMitigationPct;
+      config.setupFvgMaxMitigationPct !== prev.setupFvgMaxMitigationPct ||
+      config.setupTpTradeThroughAtr !== prev.setupTpTradeThroughAtr ||
+      config.setupTpTradeThroughTick !== prev.setupTpTradeThroughTick;
     if (
       internalSwingChanged ||
       majorSwingChanged ||
@@ -721,6 +723,8 @@ function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
     a.setupUseHybridConfluence === b.setupUseHybridConfluence &&
     a.setupTwoZoneSplit === b.setupTwoZoneSplit &&
     a.setupFvgMaxMitigationPct === b.setupFvgMaxMitigationPct &&
+    a.setupTpTradeThroughAtr === b.setupTpTradeThroughAtr &&
+    a.setupTpTradeThroughTick === b.setupTpTradeThroughTick &&
     a.vpLookbackCandles === b.vpLookbackCandles &&
     a.vpBins === b.vpBins &&
     a.shockAtrMultiple === b.shockAtrMultiple &&

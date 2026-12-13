@@ -2928,4 +2928,165 @@ describe("trade setups Phase 8c concurrent limit & causal HTF gate", () => {
     expect(allowedAt85[0]?.poiHigh).toBe(92);
     expect(allowedAt85[0]?.entry).toBeCloseTo(91);
   });
+
+  it("fills gapped-through stops at candle open, supports optional TP trade-through, and excludes open TP1 runners from wins (F7/F8)", () => {
+    // Long setup: OB [100, 110] (formed bar 0), sweep bar 1, touch bar 2 -> entry=105, SL=99, risk=6, TP1=117 (2R), TP2=129 (4R)
+    const gapCandles = [
+      bar(0, 100, 120, 100, 118),
+      bar(1, 118, 120, 112, 114),
+      bar(2, 114, 115, 102, 105), // setup forms at bar 2 close
+      bar(3, 108, 109, 104, 106), // limit fills at 105
+      bar(4, 95, 102, 94, 96), // gaps DOWN through SL 99 at open=95 -> fill at 95 (-10 / 6 = -1.6667R)
+    ];
+
+    const gapInputs: TradeSetupEngineInputs = {
+      ...buildBaseInputs(gapCandles),
+      majorBreaks: [
+        {
+          id: "brk:gap",
+          type: "BOS",
+          direction: "bullish",
+          level: 120,
+          pivotTime: at(gapCandles, 0).time,
+          breakTime: at(gapCandles, 0).time,
+          scope: "major",
+          trendBefore: "none",
+          trendAfter: "bullish",
+          formedAt: at(gapCandles, 0).time,
+          status: "active",
+        },
+      ],
+      liquiditySweeps: [
+        {
+          id: "swp:gap",
+          levelId: "lvl:gap",
+          kind: "EQL",
+          side: "low",
+          level: 103,
+          sweepPrice: 102,
+          levelStartTime: at(gapCandles, 0).time,
+          levelFormedAt: at(gapCandles, 0).time,
+          time: at(gapCandles, 1).time,
+          formedAt: at(gapCandles, 1).time,
+        },
+      ],
+      orderBlocks: [
+        {
+          id: "ob:gap",
+          direction: "bullish",
+          scope: "major",
+          originTime: at(gapCandles, 0).time,
+          obTime: at(gapCandles, 0).time,
+          startTime: at(gapCandles, 0).time,
+          bodyLow: 100,
+          bodyHigh: 110,
+          wickLow: 100,
+          wickHigh: 110,
+          low: 100,
+          high: 110,
+          quality: "valid",
+          status: "active",
+          testCount: 0,
+          formedAt: at(gapCandles, 0).time,
+          formIndex: 0,
+        },
+      ],
+      internalSwings: [
+        {
+          id: "sw:gap:tp1",
+          scope: "internal",
+          type: "high",
+          price: 125,
+          pivotTime: at(gapCandles, 0).time,
+          pivotIndex: 0,
+          formedAt: at(gapCandles, 0).time,
+          confirmIndex: 0,
+          status: "active",
+        },
+        {
+          id: "sw:gap:tp2",
+          scope: "internal",
+          type: "high",
+          price: 138,
+          pivotTime: at(gapCandles, 0).time,
+          pivotIndex: 0,
+          formedAt: at(gapCandles, 0).time,
+          confirmIndex: 0,
+          status: "active",
+        },
+      ],
+    };
+
+    const gapRes = detectTradeSetups(gapInputs, {
+      setupStrictMode: false,
+      setupExitMode: "singleTp",
+      setupUseHybridConfluence: false,
+      setupMinRr: 2,
+    });
+    expect(gapRes).toHaveLength(1);
+    expect(gapRes[0]?.status).toBe("stopped");
+    expect(gapRes[0]?.realizedR).toBeCloseTo((95 - 105) / 6, 5);
+
+    // Optional TP trade-through pad: ATR=10, tpTradeThroughAtr=0.1 -> pad=1.0, TP1=125 needs high >= 126
+    const tpTouchOnlyCandles = [
+      gapCandles[0] as Candle,
+      gapCandles[1] as Candle,
+      gapCandles[2] as Candle,
+      gapCandles[3] as Candle, // limit fills at 105
+      bar(4, 106, 125.2, 104, 112), // touches 125.2 < 126 -> still active when pad=1.0
+      bar(5, 112, 126.1, 111, 120), // trades >= 126 -> hits TP1 when pad=1.0
+    ];
+    const tpPadInputs: TradeSetupEngineInputs = {
+      ...gapInputs,
+      candles: tpTouchOnlyCandles,
+      atr: tpTouchOnlyCandles.map(() => 10),
+    };
+    const withoutEnoughPad = detectTradeSetups(
+      { ...tpPadInputs, candles: tpTouchOnlyCandles.slice(0, 5) },
+      {
+        setupStrictMode: false,
+        setupExitMode: "singleTp",
+        setupUseHybridConfluence: false,
+        setupMinRr: 2,
+        setupTpTradeThroughAtr: 0.1,
+      }
+    );
+    expect(withoutEnoughPad[0]?.status).toBe("active");
+
+    const withPadHit = detectTradeSetups(tpPadInputs, {
+      setupStrictMode: false,
+      setupExitMode: "singleTp",
+      setupUseHybridConfluence: false,
+      setupMinRr: 2,
+      setupTpTradeThroughAtr: 0.1,
+    });
+    expect(withPadHit[0]?.status).toBe("tp1");
+    expect(withPadHit[0]?.tp1At).toBe(at(tpTouchOnlyCandles, 5).time);
+
+    // Open TP1 runner (partialBe with unresolved TP2): must NOT count as a closed win in computeTradeSetupStats
+    const openRunnerRes = detectTradeSetups(
+      {
+        ...tpPadInputs,
+        candles: [
+          tpTouchOnlyCandles[0] as Candle,
+          tpTouchOnlyCandles[1] as Candle,
+          tpTouchOnlyCandles[2] as Candle,
+          tpTouchOnlyCandles[3] as Candle,
+          bar(4, 106, 127, 104, 124), // hits TP1=125 (closed 50%), TP2=138 still open -> resolvedAt undefined
+        ],
+      },
+      {
+        setupStrictMode: false,
+        setupExitMode: "partialBe",
+        setupUseHybridConfluence: false,
+        setupMinRr: 2,
+      }
+    );
+    expect(openRunnerRes[0]?.status).toBe("tp1");
+    expect(openRunnerRes[0]?.resolvedAt).toBeUndefined();
+    const runnerStats = computeTradeSetupStats(openRunnerRes);
+    expect(runnerStats.resolved).toBe(0);
+    expect(runnerStats.wins).toBe(0);
+    expect(runnerStats.openRunners).toBe(1);
+  });
 });

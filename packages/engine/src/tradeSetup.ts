@@ -66,6 +66,8 @@ export interface TradeSetupConfig {
   readonly setupUseHybridConfluence?: boolean;
   readonly setupTwoZoneSplit?: boolean;
   readonly setupFvgMaxMitigationPct?: number;
+  readonly setupTpTradeThroughAtr?: number;
+  readonly setupTpTradeThroughTick?: number;
   readonly vpLookbackCandles?: number;
   readonly vpBins?: number;
   readonly htfContext?: TradeSetupHtfContext;
@@ -495,7 +497,9 @@ function updateEffectiveEntry(setup: MutableSetup): void {
 function evaluateStopAndTargets(
   setup: MutableSetup,
   candle: Candle,
-  internalBosList: readonly StructureBreak[] = []
+  internalBosList: readonly StructureBreak[] = [],
+  tpTradeThroughAtr = 0,
+  tpTradeThroughTick = 0
 ): boolean {
   const dir = setup.direction;
   const wantedDir: "bullish" | "bearish" =
@@ -509,21 +513,35 @@ function evaluateStopAndTargets(
     dir === "long"
       ? candle.low <= setup.stopLoss
       : candle.high >= setup.stopLoss;
+  const tpPad = Math.max(
+    0,
+    tpTradeThroughTick,
+    tpTradeThroughAtr * (setup.atrValue ?? 0)
+  );
   const hitTp1 =
-    dir === "long" ? candle.high >= setup.tp1 : candle.low <= setup.tp1;
+    dir === "long"
+      ? candle.high >= setup.tp1 + tpPad
+      : candle.low <= setup.tp1 - tpPad;
   const tp2Price = setup.tp2;
   const hitTp2Price =
     tp2Price !== null &&
-    (dir === "long" ? candle.high >= tp2Price : candle.low <= tp2Price)
+    (dir === "long"
+      ? candle.high >= tp2Price + tpPad
+      : candle.low <= tp2Price - tpPad)
       ? tp2Price
       : null;
 
   if (setup.status === "active") {
     if (hitOriginalSl) {
+      // Gap-through stop realism: fill at the worse of stopLoss and candle.open
+      const stopFill =
+        dir === "long"
+          ? Math.min(setup.stopLoss, candle.open)
+          : Math.max(setup.stopLoss, candle.open);
       setup.status = "stopped";
       setup.stoppedAt = candle.time;
       setup.resolvedAt = candle.time;
-      setup.realizedR = computePositionR(setup, setup.stopLoss);
+      setup.realizedR = computePositionR(setup, stopFill);
       return true;
     }
 
@@ -584,9 +602,13 @@ function evaluateStopAndTargets(
     const hitRunnerSl =
       dir === "long" ? candle.low <= runnerSl : candle.high >= runnerSl;
     if (hitRunnerSl) {
+      const runnerStopFill =
+        dir === "long"
+          ? Math.min(runnerSl, candle.open)
+          : Math.max(runnerSl, candle.open);
       setup.realizedR =
         0.5 * computePositionR(setup, setup.tp1) +
-        0.5 * computePositionR(setup, runnerSl);
+        0.5 * computePositionR(setup, runnerStopFill);
       setup.resolvedAt = candle.time;
       return true;
     }
@@ -713,6 +735,16 @@ export function detectTradeSetupsWithDiagnostics(
       config.setupFvgMaxMitigationPct ??
         DEFAULT_ENGINE_CONFIG.setupFvgMaxMitigationPct
     )
+  );
+  const tpTradeThroughAtr = Math.max(
+    0,
+    config.setupTpTradeThroughAtr ??
+      DEFAULT_ENGINE_CONFIG.setupTpTradeThroughAtr
+  );
+  const tpTradeThroughTick = Math.max(
+    0,
+    config.setupTpTradeThroughTick ??
+      DEFAULT_ENGINE_CONFIG.setupTpTradeThroughTick
   );
   const vpLookbackCandles =
     config.vpLookbackCandles ?? DEFAULT_ENGINE_CONFIG.vpLookbackCandles;
@@ -1073,7 +1105,9 @@ export function detectTradeSetupsWithDiagnostics(
           const done = evaluateStopAndTargets(
             setup,
             candle,
-            internalBosByIdx.get(i) ?? []
+            internalBosByIdx.get(i) ?? [],
+            tpTradeThroughAtr,
+            tpTradeThroughTick
           );
           if (done) {
             openSetups.splice(sIdx, 1);
@@ -1104,10 +1138,14 @@ export function detectTradeSetupsWithDiagnostics(
             ? candle.low <= setup.stopLoss
             : candle.high >= setup.stopLoss;
         if (hitSlOnFill) {
+          const stopFill =
+            setup.direction === "long"
+              ? Math.min(setup.stopLoss, candle.open)
+              : Math.max(setup.stopLoss, candle.open);
           setup.status = "stopped";
           setup.stoppedAt = candle.time;
           setup.resolvedAt = candle.time;
-          setup.realizedR = computePositionR(setup, setup.stopLoss);
+          setup.realizedR = computePositionR(setup, stopFill);
           openSetups.splice(sIdx, 1);
         }
         continue;
@@ -1147,7 +1185,9 @@ export function detectTradeSetupsWithDiagnostics(
       const done = evaluateStopAndTargets(
         setup,
         candle,
-        internalBosByIdx.get(i) ?? []
+        internalBosByIdx.get(i) ?? [],
+        tpTradeThroughAtr,
+        tpTradeThroughTick
       );
       if (done) {
         openSetups.splice(sIdx, 1);
@@ -1962,6 +2002,7 @@ export function computeTradeSetupStats(
   let active = 0;
   let tp1 = 0;
   let tp2 = 0;
+  let openRunners = 0;
   let stopped = 0;
   let expired = 0;
   let sumR = 0;
@@ -1970,8 +2011,13 @@ export function computeTradeSetupStats(
     if (s.status === "pending") pending += 1;
     else if (s.status === "active") active += 1;
     else if (s.status === "tp1") {
-      tp1 += 1;
-      sumR += s.realizedR ?? (s.tp2 === null ? s.tp1Rr : 0.5 * s.tp1Rr);
+      if (s.tp2 !== null && s.resolvedAt === undefined) {
+        // Runner still open at TP1 — keep separate and do NOT count as a closed win
+        openRunners += 1;
+      } else {
+        tp1 += 1;
+        sumR += s.realizedR ?? (s.tp2 === null ? s.tp1Rr : 0.5 * s.tp1Rr);
+      }
     } else if (s.status === "tp2") {
       tp2 += 1;
       sumR += s.realizedR ?? 0.5 * s.tp1Rr + 0.5 * (s.tp2Rr ?? s.tp1Rr);
@@ -1996,6 +2042,7 @@ export function computeTradeSetupStats(
     active,
     tp1,
     tp2,
+    openRunners,
     stopped,
     expired,
     winRate: resolved > 0 ? wins / resolved : 0,
