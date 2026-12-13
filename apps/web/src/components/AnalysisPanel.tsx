@@ -350,11 +350,11 @@ export function AnalysisPanel() {
       analysis: analysisResult,
       derivatives: derivatives
         ? {
-            fundingRate: derivatives.fundingRate,
-            fundingExtreme: derivatives.fundingExtreme,
-            openInterest: derivatives.openInterest,
-            oiChange24hPct: derivatives.oiChange24hPct,
-          }
+          fundingRate: derivatives.fundingRate,
+          fundingExtreme: derivatives.fundingExtreme,
+          openInterest: derivatives.openInterest,
+          oiChange24hPct: derivatives.oiChange24hPct,
+        }
         : null,
       liveEntries: [],
       scenarioMap,

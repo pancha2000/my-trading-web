@@ -4,6 +4,7 @@ import {
   analyze,
   applyHtfAlignmentToTradeSetups,
   buildScenarioMap,
+  detectPreEntryWatchPlans,
   evaluateMtfLiveEntries,
   formatAiSnapshot,
   getCurrentMarketTrend,
@@ -11,6 +12,7 @@ import {
   type Candle,
   type DailyBtcBiasResult,
   type MtfLiveEntry,
+  type PreEntryWatchPlan,
   type ScenarioMapResult,
   type TrendDirection,
 } from "@trading-app/engine";
@@ -31,6 +33,75 @@ const STAGE1_TTL_MS = 120_000;
 const STAGE2_TTL_MS = 180_000;
 const DETAIL_TTL_MS = 60_000;
 
+const NON_CRYPTO_BASES = new Set<string>([
+  "XAU",
+  "XAG",
+  "WTI",
+  "BRENT",
+  "NG",
+  "QQQ",
+  "SPY",
+  "IWM",
+  "DIA",
+  "TQQQ",
+  "SQQQ",
+  "SOXL",
+  "SOXS",
+  "NVDA",
+  "AAPL",
+  "MSFT",
+  "AMZN",
+  "GOOG",
+  "GOOGL",
+  "META",
+  "TSLA",
+  "NFLX",
+  "AMD",
+  "INTC",
+  "AVGO",
+  "ARM",
+  "MU",
+  "PLTR",
+  "COIN",
+  "MSTR",
+  "HOOD",
+  "ORCL",
+  "CRM",
+  "SKHYNIX",
+  "SNDK",
+  "SPCX",
+  "SPX",
+  "NDX",
+  "DJI",
+  "EUR",
+  "GBP",
+  "JPY",
+  "AUD",
+  "CAD",
+  "CHF",
+  "DXY",
+  "TRADFI",
+]);
+
+/**
+ * Returns true only for native crypto USDT-M perpetual symbols (excludes TradFi stocks, ETFs, commodities, FX).
+ */
+export function isCryptoPerpSymbol(symbol: string): boolean {
+  const clean = symbol.trim().toUpperCase();
+  if (!clean.endsWith("USDT") || !SYMBOL_RE.test(clean)) return false;
+  const base = clean.slice(0, -4);
+  if (base.length === 0) return false;
+  return !NON_CRYPTO_BASES.has(base);
+}
+
+export interface BtcIntradayWarning {
+  readonly active: boolean;
+  readonly btcLivePrice: number;
+  readonly intradayMovePct: number;
+  readonly btc24hPct: number;
+  readonly message: string | null;
+}
+
 export interface ScreenerCoinRow {
   readonly symbol: string;
   readonly lastPrice: number;
@@ -46,12 +117,16 @@ export interface ScreenerCoinRow {
   readonly hasLiveSetup: boolean;
   readonly bestSetupDirection: "long" | "short" | null;
   readonly bestSetupScore: number | null;
+  readonly watchPlanCount: number;
+  readonly nearestWatchDirection: "long" | "short" | null;
+  readonly nearestWatchDistancePct: number | null;
   readonly poiProximityAtr: number | null;
   readonly reasons: readonly string[];
 }
 
 export interface ScreenerResponse {
   readonly dailyBtcBias: DailyBtcBiasResult;
+  readonly btcIntradayWarning: BtcIntradayWarning;
   readonly coins: readonly ScreenerCoinRow[];
   readonly universeSize: number;
   readonly scannedCount: number;
@@ -62,6 +137,7 @@ export interface ScannerCoinDetailResponse {
   readonly symbol: string;
   readonly lastPrice: number;
   readonly dailyBtcBias: DailyBtcBiasResult;
+  readonly btcIntradayWarning: BtcIntradayWarning;
   readonly derivatives: DerivativesSnapshot | null;
   readonly mtfTrends: {
     readonly d1: TrendDirection;
@@ -70,6 +146,7 @@ export interface ScannerCoinDetailResponse {
     readonly m15: TrendDirection;
   };
   readonly liveEntries: readonly MtfLiveEntry[];
+  readonly watchPlans: readonly PreEntryWatchPlan[];
   readonly scenarioMap: ScenarioMapResult;
   readonly aiSnapshot: string;
   readonly fetchedAt: number;
@@ -78,6 +155,7 @@ export interface ScannerCoinDetailResponse {
 interface Stage1Bundle {
   readonly tickers: readonly Ticker24hRow[];
   readonly premiumMap: ReadonlyMap<string, PremiumIndexRow>;
+  readonly btcLivePrice: number | null;
   readonly btcChange24h: number;
 }
 
@@ -91,6 +169,46 @@ interface ScreenerServiceDeps {
   readonly getDailyBtcBias: (forceRefresh?: boolean) => Promise<DailyBtcBiasResult>;
   readonly getDerivatives: (symbol: string) => Promise<DerivativesSnapshot>;
   readonly now: () => number;
+}
+
+function buildBtcIntradayWarning(
+  dailyBtcBias: DailyBtcBiasResult,
+  btcLivePrice: number | null,
+  btc24hPct: number
+): BtcIntradayWarning {
+  const live = btcLivePrice ?? dailyBtcBias.btcPrice;
+  const intradayMovePct =
+    dailyBtcBias.btcPrice > 0 && live > 0
+      ? Number(
+          (((live - dailyBtcBias.btcPrice) / dailyBtcBias.btcPrice) * 100).toFixed(2)
+        )
+      : 0;
+  const chg24h = Number(btc24hPct.toFixed(2));
+
+  let active = false;
+  let message: string | null = null;
+
+  if (
+    dailyBtcBias.bias === "SELL" &&
+    (intradayMovePct >= 3.0 || chg24h >= 4.0)
+  ) {
+    active = true;
+    message = `Intraday BTC Reversal Caution: BTC jumped ${intradayMovePct >= 0 ? "+" : ""}${intradayMovePct.toFixed(1)}% (24h ${chg24h >= 0 ? "+" : ""}${chg24h.toFixed(1)}%) against SELL daily bias — tighten shorts / half risk.`;
+  } else if (
+    dailyBtcBias.bias === "BUY" &&
+    (intradayMovePct <= -3.0 || chg24h <= -4.0)
+  ) {
+    active = true;
+    message = `Intraday BTC Reversal Caution: BTC dropped ${intradayMovePct.toFixed(1)}% (24h ${chg24h.toFixed(1)}%) against BUY daily bias — tighten longs / half risk.`;
+  }
+
+  return {
+    active,
+    btcLivePrice: live,
+    intradayMovePct,
+    btc24hPct: chg24h,
+    message,
+  };
 }
 
 function filterClosed(
@@ -154,9 +272,9 @@ function sleep(ms: number): Promise<void> {
 
 export function createScreenerService(deps: ScreenerServiceDeps) {
   const stage1Cache = new TtlCache<Stage1Bundle>({ maxEntries: 4, now: deps.now });
-  const stage2Cache = new TtlCache<ScreenerResponse>({ maxEntries: 20, now: deps.now });
+  const stage2Cache = new TtlCache<ScreenerResponse>({ maxEntries: 6, now: deps.now });
   const detailCache = new TtlCache<ScannerCoinDetailResponse>({
-    maxEntries: 40,
+    maxEntries: 15,
     now: deps.now,
   });
 
@@ -190,9 +308,15 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           premiumMap.set(row.symbol, row);
         }
         const btcTicker = tickers.find((t) => t.symbol === "BTCUSDT");
+        const btcLivePrice = btcTicker ? btcTicker.lastPrice : null;
         const btcChange24h = btcTicker?.priceChangePercent ?? 0;
 
-        const bundle: Stage1Bundle = { tickers, premiumMap, btcChange24h };
+        const bundle: Stage1Bundle = {
+          tickers,
+          premiumMap,
+          btcLivePrice,
+          btcChange24h,
+        };
         stage1Cache.set(key, bundle, STAGE1_TTL_MS);
         return bundle;
       })().finally(() => {
@@ -207,6 +331,7 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
   async function scanMarket(options: {
     readonly minVolumeUsd?: number;
     readonly limit?: number;
+    readonly cryptoOnly?: boolean;
     readonly forceRefresh?: boolean;
   } = {}): Promise<ScreenerResponse> {
     const minVolumeUsd = Math.max(
@@ -214,7 +339,8 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
       options.minVolumeUsd ?? 50_000_000
     );
     const limit = Math.max(1, Math.min(25, Math.floor(options.limit ?? 18)));
-    const cacheKey = `${String(minVolumeUsd)}:${String(limit)}`;
+    const cryptoOnly = options.cryptoOnly ?? true;
+    const cacheKey = `${String(cryptoOnly)}:${String(minVolumeUsd)}:${String(limit)}`;
 
     if (!options.forceRefresh) {
       const cached = stage2Cache.get(cacheKey);
@@ -229,8 +355,15 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           deps.getDailyBtcBias(false),
         ]);
 
+        const btcIntradayWarning = buildBtcIntradayWarning(
+          dailyBtcBias,
+          stage1.btcLivePrice,
+          stage1.btcChange24h
+        );
+
         const filtered = stage1.tickers.filter((t) => {
           if (!t.symbol.endsWith("USDT") || !SYMBOL_RE.test(t.symbol)) return false;
+          if (cryptoOnly && !isCryptoPerpSymbol(t.symbol)) return false;
           if (t.lastPrice <= 0 || t.quoteVolume < minVolumeUsd) return false;
           const rangePct = (t.highPrice - t.lowPrice) / t.lastPrice;
           if (rangePct < 0.015) return false;
@@ -255,150 +388,155 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
         const selected = candidates.slice(0, limit);
         const rows: ScreenerCoinRow[] = [];
 
-        // Concurrency 2 with 120ms stagger between batches
-        for (let i = 0; i < selected.length; i += 2) {
-          if (i > 0) await sleep(120);
-          const batch = selected.slice(i, i + 2);
-          const batchResults = await Promise.all(
-            batch.map(async (ticker): Promise<ScreenerCoinRow | null> => {
-              try {
-                const nowMs = deps.now();
-                const [d1Raw, h4Raw] = await Promise.all([
-                  deps.fetchSeries(ticker.symbol, "1d", 200),
-                  deps.fetchSeries(ticker.symbol, "4h", 250),
-                ]);
-                const d1Candles = filterClosed(d1Raw, "1d", nowMs);
-                const h4Candles = filterClosed(h4Raw, "4h", nowMs);
-                const d1Analysis = analyze(d1Candles, PHASE93B_QUALITY_CONFIG);
-                const h4Analysis = analyze(h4Candles, PHASE93B_QUALITY_CONFIG);
+        // Strictly sequential (concurrency = 1) with 150ms stagger for 1GB-RAM VPS safety
+        for (let i = 0; i < selected.length; i += 1) {
+          if (i > 0) await sleep(150);
+          const ticker = selected[i];
+          if (!ticker) continue;
+          try {
+            const nowMs = deps.now();
+            const [d1Raw, h4Raw] = await Promise.all([
+              deps.fetchSeries(ticker.symbol, "1d", 200),
+              deps.fetchSeries(ticker.symbol, "4h", 250),
+            ]);
+            const d1Candles = filterClosed(d1Raw, "1d", nowMs);
+            const h4Candles = filterClosed(h4Raw, "4h", nowMs);
+            const d1Analysis = analyze(d1Candles, PHASE93B_QUALITY_CONFIG);
+            const h4Analysis = analyze(h4Candles, PHASE93B_QUALITY_CONFIG);
 
-                const d1Trend = getCurrentMarketTrend(d1Analysis);
-                const h4Trend = getCurrentMarketTrend(h4Analysis);
-                const prem = stage1.premiumMap.get(ticker.symbol);
-                const fundingRate = prem?.fundingRate ?? 0;
-                const fundingExtreme = Math.abs(fundingRate) >= 0.0005;
-                const rsVsBtc =
-                  ticker.priceChangePercent - stage1.btcChange24h;
-                const rangePct =
-                  ((ticker.highPrice - ticker.lowPrice) / ticker.lastPrice) * 100;
-                const lastH4Atr =
-                  h4Analysis.atr[h4Analysis.atr.length - 1] ??
-                  ticker.lastPrice * 0.02;
-                const poiProximityAtr = computePoiProximityAtr(
-                  ticker.lastPrice,
-                  lastH4Atr,
-                  d1Analysis,
-                  h4Analysis
-                );
+            const d1Trend = getCurrentMarketTrend(d1Analysis);
+            const h4Trend = getCurrentMarketTrend(h4Analysis);
+            const prem = stage1.premiumMap.get(ticker.symbol);
+            const fundingRate = prem?.fundingRate ?? 0;
+            const fundingExtreme = Math.abs(fundingRate) >= 0.0005;
+            const rsVsBtc = ticker.priceChangePercent - stage1.btcChange24h;
+            const rangePct =
+              ((ticker.highPrice - ticker.lowPrice) / ticker.lastPrice) * 100;
+            const lastH4Atr =
+              h4Analysis.atr[h4Analysis.atr.length - 1] ?? ticker.lastPrice * 0.02;
+            const poiProximityAtr = computePoiProximityAtr(
+              ticker.lastPrice,
+              lastH4Atr,
+              d1Analysis,
+              h4Analysis
+            );
 
-                let score = 0;
-                const reasons: string[] = [];
+            let score = 0;
+            const reasons: string[] = [];
 
-                // 1. Liquidity
-                if (ticker.quoteVolume >= 1_000_000_000) {
-                  score += 20;
-                  reasons.push("High Liq ($1B+)");
-                } else if (ticker.quoteVolume >= 250_000_000) {
-                  score += 15;
-                } else {
-                  score += 10;
-                }
+            // 1. Liquidity
+            if (ticker.quoteVolume >= 1_000_000_000) {
+              score += 20;
+              reasons.push("High Liq ($1B+)");
+            } else if (ticker.quoteVolume >= 250_000_000) {
+              score += 15;
+            } else {
+              score += 10;
+            }
 
-                // 2. Healthy Volatility
-                if (rangePct >= 2 && rangePct <= 12) {
-                  score += 15;
-                  reasons.push(`Range ${rangePct.toFixed(1)}%`);
-                } else {
-                  score += 8;
-                }
+            // 2. Healthy Volatility
+            if (rangePct >= 2 && rangePct <= 12) {
+              score += 15;
+              reasons.push(`Range ${rangePct.toFixed(1)}%`);
+            } else {
+              score += 8;
+            }
 
-                // 3. Relative Strength/Weakness vs BTC
-                const wantedBiasDir =
-                  dailyBtcBias.bias === "BUY"
-                    ? "bullish"
-                    : dailyBtcBias.bias === "SELL"
-                      ? "bearish"
-                      : "ranging";
-                if (
-                  (wantedBiasDir === "bullish" && rsVsBtc > 0) ||
-                  (wantedBiasDir === "bearish" && rsVsBtc < 0)
-                ) {
-                  score += 15;
-                  reasons.push(`RS ${rsVsBtc >= 0 ? "+" : ""}${rsVsBtc.toFixed(1)}%`);
-                } else {
-                  score += 5;
-                }
+            // 3. Relative Strength/Weakness vs BTC
+            const wantedBiasDir =
+              dailyBtcBias.bias === "BUY"
+                ? "bullish"
+                : dailyBtcBias.bias === "SELL"
+                  ? "bearish"
+                  : "ranging";
+            if (
+              (wantedBiasDir === "bullish" && rsVsBtc > 0) ||
+              (wantedBiasDir === "bearish" && rsVsBtc < 0)
+            ) {
+              score += 15;
+              reasons.push(`RS ${rsVsBtc >= 0 ? "+" : ""}${rsVsBtc.toFixed(1)}%`);
+            } else {
+              score += 5;
+            }
 
-                // 4. HTF Structure Alignment
-                if (
-                  wantedBiasDir !== "ranging" &&
-                  d1Trend === wantedBiasDir &&
-                  h4Trend === wantedBiasDir
-                ) {
-                  score += 20;
-                  reasons.push(`1D+4h ${wantedBiasDir}`);
-                } else if (d1Trend === h4Trend && d1Trend !== "ranging") {
-                  score += 12;
-                  reasons.push(`1D+4h ${d1Trend}`);
-                }
+            // 4. HTF Structure Alignment
+            if (
+              wantedBiasDir !== "ranging" &&
+              d1Trend === wantedBiasDir &&
+              h4Trend === wantedBiasDir
+            ) {
+              score += 20;
+              reasons.push(`1D+4h ${wantedBiasDir}`);
+            } else if (d1Trend === h4Trend && d1Trend !== "ranging") {
+              score += 12;
+              reasons.push(`1D+4h ${d1Trend}`);
+            }
 
-                // 5. HTF POI Proximity
-                if (poiProximityAtr !== null && poiProximityAtr <= 1.0) {
-                  score += 20;
-                  reasons.push(`At HTF POI (${String(poiProximityAtr)} ATR)`);
-                } else if (poiProximityAtr !== null && poiProximityAtr <= 1.5) {
-                  score += 12;
-                }
+            // 5. HTF POI Proximity
+            if (poiProximityAtr !== null && poiProximityAtr <= 1.0) {
+              score += 20;
+              reasons.push(`At HTF POI (${String(poiProximityAtr)} ATR)`);
+            } else if (poiProximityAtr !== null && poiProximityAtr <= 1.5) {
+              score += 12;
+            }
 
-                // 6. Funding Health
-                if (!fundingExtreme) {
-                  score += 10;
-                } else {
-                  const crowdedWithTrend =
-                    (fundingRate > 0 && d1Trend === "bullish") ||
-                    (fundingRate < 0 && d1Trend === "bearish");
-                  if (crowdedWithTrend) {
-                    score = Math.max(0, score - 5);
-                    reasons.push("Crowded funding");
-                  }
-                }
-
-                const live4hSetups = applyHtfAlignmentToTradeSetups(
-                  h4Analysis.tradeSetups,
-                  [{ htf: "1d", rawAnalysis: d1Analysis }],
-                  true,
-                  "required",
-                  PHASE93B_QUALITY_CONFIG.setupMinScore
-                ).filter(
-                  (s) => s.status === "active" || s.status === "pending"
-                );
-                const topSetup = live4hSetups[live4hSetups.length - 1];
-
-                return {
-                  symbol: ticker.symbol,
-                  lastPrice: ticker.lastPrice,
-                  priceChangePercent: ticker.priceChangePercent,
-                  quoteVolume: ticker.quoteVolume,
-                  rangePct,
-                  rsVsBtc,
-                  fundingRate,
-                  fundingExtreme,
-                  d1Trend,
-                  h4Trend,
-                  screenerScore: Math.min(100, Math.round(score)),
-                  hasLiveSetup: Boolean(topSetup),
-                  bestSetupDirection: topSetup ? topSetup.direction : null,
-                  bestSetupScore: topSetup ? topSetup.score : null,
-                  poiProximityAtr,
-                  reasons,
-                };
-              } catch {
-                return null;
+            // 6. Funding Health
+            if (!fundingExtreme) {
+              score += 10;
+            } else {
+              const crowdedWithTrend =
+                (fundingRate > 0 && d1Trend === "bullish") ||
+                (fundingRate < 0 && d1Trend === "bearish");
+              if (crowdedWithTrend) {
+                score = Math.max(0, score - 5);
+                reasons.push("Crowded funding");
               }
-            })
-          );
-          for (const item of batchResults) {
-            if (item) rows.push(item);
+            }
+
+            const live4hSetups = applyHtfAlignmentToTradeSetups(
+              h4Analysis.tradeSetups,
+              [{ htf: "1d", rawAnalysis: d1Analysis }],
+              true,
+              "required",
+              PHASE93B_QUALITY_CONFIG.setupMinScore
+            ).filter((s) => s.status === "active" || s.status === "pending");
+            const topSetup = live4hSetups[live4hSetups.length - 1];
+
+            // Pre-Entry Watch Plans reusing d1Analysis & h4Analysis (zero extra API calls)
+            const watchPlans = detectPreEntryWatchPlans({
+              symbol: ticker.symbol,
+              currentPrice: ticker.lastPrice,
+              d1Analysis,
+              h4Analysis,
+              dailyBtcBias,
+              derivatives: { fundingRate, fundingExtreme },
+              maxPlans: 3,
+            });
+            const nearestWatch = watchPlans[0];
+
+            rows.push({
+              symbol: ticker.symbol,
+              lastPrice: ticker.lastPrice,
+              priceChangePercent: ticker.priceChangePercent,
+              quoteVolume: ticker.quoteVolume,
+              rangePct,
+              rsVsBtc,
+              fundingRate,
+              fundingExtreme,
+              d1Trend,
+              h4Trend,
+              screenerScore: Math.min(100, Math.round(score)),
+              hasLiveSetup: Boolean(topSetup),
+              bestSetupDirection: topSetup ? topSetup.direction : null,
+              bestSetupScore: topSetup ? topSetup.score : null,
+              watchPlanCount: watchPlans.length,
+              nearestWatchDirection: nearestWatch ? nearestWatch.direction : null,
+              nearestWatchDistancePct: nearestWatch ? nearestWatch.distancePct : null,
+              poiProximityAtr,
+              reasons,
+            });
+          } catch {
+            // Skip coin on transient failure
           }
         }
 
@@ -406,11 +544,19 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           if (a.hasLiveSetup !== b.hasLiveSetup) {
             return a.hasLiveSetup ? -1 : 1;
           }
+          const aNearWatch =
+            a.watchPlanCount > 0 && (a.nearestWatchDistancePct ?? Infinity) <= 2.0;
+          const bNearWatch =
+            b.watchPlanCount > 0 && (b.nearestWatchDistancePct ?? Infinity) <= 2.0;
+          if (aNearWatch !== bNearWatch) {
+            return aNearWatch ? -1 : 1;
+          }
           return b.screenerScore - a.screenerScore;
         });
 
         const response: ScreenerResponse = {
           dailyBtcBias,
+          btcIntradayWarning,
           coins: rows,
           universeSize: filtered.length,
           scannedCount: selected.length,
@@ -450,6 +596,7 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           m1Raw,
           derivatives,
           dailyBtcBias,
+          stage1,
         ] = await Promise.all([
           deps.fetchSeries(cleanSymbol, "1d", 250),
           deps.fetchSeries(cleanSymbol, "4h", 300),
@@ -459,7 +606,14 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           deps.fetchSeries(cleanSymbol, "1M", 24).catch(() => []),
           deps.getDerivatives(cleanSymbol).catch(() => null),
           deps.getDailyBtcBias(false),
+          fetchStage1(false).catch(() => null),
         ]);
+
+        const btcIntradayWarning = buildBtcIntradayWarning(
+          dailyBtcBias,
+          stage1?.btcLivePrice ?? null,
+          stage1?.btcChange24h ?? 0
+        );
 
         const d1Candles = filterClosed(d1Raw, "1d", nowMs);
         const h4Candles = filterClosed(h4Raw, "4h", nowMs);
@@ -487,21 +641,34 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           m15: getCurrentMarketTrend(m15Analysis),
         };
 
+        const derivSummary = derivatives
+          ? {
+              fundingRate: derivatives.fundingRate,
+              fundingExtreme: derivatives.fundingExtreme,
+              openInterest: derivatives.openInterest,
+              oiChange24hPct: derivatives.oiChange24hPct,
+            }
+          : null;
+
         const liveEntries = evaluateMtfLiveEntries({
           symbol: cleanSymbol,
+          currentPrice: lastPrice,
           d1Analysis,
           h4Analysis,
           h1Analysis,
           m15Analysis,
           dailyBtcBias,
-          derivatives: derivatives
-            ? {
-                fundingRate: derivatives.fundingRate,
-                fundingExtreme: derivatives.fundingExtreme,
-                openInterest: derivatives.openInterest,
-                oiChange24hPct: derivatives.oiChange24hPct,
-              }
-            : null,
+          derivatives: derivSummary,
+        });
+
+        const watchPlans = detectPreEntryWatchPlans({
+          symbol: cleanSymbol,
+          currentPrice: lastPrice,
+          d1Analysis,
+          h4Analysis,
+          dailyBtcBias,
+          derivatives: derivSummary,
+          maxPlans: 3,
         });
 
         const lastW1 = w1Candles[w1Candles.length - 1];
@@ -523,15 +690,9 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           dailyBtcBias,
           mtfTrends,
           analysis: h4Analysis,
-          derivatives: derivatives
-            ? {
-                fundingRate: derivatives.fundingRate,
-                fundingExtreme: derivatives.fundingExtreme,
-                openInterest: derivatives.openInterest,
-                oiChange24hPct: derivatives.oiChange24hPct,
-              }
-            : null,
+          derivatives: derivSummary,
           liveEntries,
+          watchPlans,
           scenarioMap,
         });
 
@@ -539,9 +700,11 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           symbol: cleanSymbol,
           lastPrice,
           dailyBtcBias,
+          btcIntradayWarning,
           derivatives,
           mtfTrends,
           liveEntries,
+          watchPlans,
           scenarioMap,
           aiSnapshot,
           fetchedAt: deps.now(),
@@ -560,5 +723,48 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
   return {
     scanMarket,
     getCoinDetail,
+  };
+}
+
+/**
+ * Starts a non-blocking 15m candle-close pre-warm loop for the sequential market scanner.
+ */
+export function startScannerPrewarmScheduler(
+  screener: ReturnType<typeof createScreenerService>,
+  now: () => number = () => Date.now()
+): () => void {
+  const STEP_15M_MS = 15 * 60_000;
+  let lastWarmedBucket = -1;
+  let running = false;
+
+  const tick = () => {
+    if (running) return;
+    const nowMs = now();
+    const bucket = Math.floor(nowMs / STEP_15M_MS);
+    const msIntoBucket = nowMs % STEP_15M_MS;
+    if (msIntoBucket < 5000 || bucket === lastWarmedBucket) return;
+
+    lastWarmedBucket = bucket;
+    running = true;
+    void screener
+      .scanMarket({
+        minVolumeUsd: 50_000_000,
+        limit: 15,
+        cryptoOnly: true,
+        forceRefresh: true,
+      })
+      .catch(() => {
+        // Non-fatal: retries on next interval or client request
+      })
+      .finally(() => {
+        running = false;
+      });
+  };
+
+  const handle = setInterval(tick, 60_000);
+  handle.unref();
+
+  return () => {
+    clearInterval(handle);
   };
 }

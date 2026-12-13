@@ -1750,7 +1750,10 @@ export function ChartCanvas() {
           aria-label="Auto Inspect Bar"
         >
           <span style={{ fontWeight: 700, color: "#70a2ff" }}>
-            AUTO INSPECT · {currentInspect.symbol} {currentInspect.timeframe} ·{" "}
+            {currentInspect.entry.category === "Watch Plan"
+              ? "WATCH PLAN · "
+              : "AUTO INSPECT · "}
+            {currentInspect.symbol} {currentInspect.timeframe} ·{" "}
             {currentInspect.entry.setup.direction.toUpperCase()} (
             {currentInspect.entry.setup.score})
           </span>

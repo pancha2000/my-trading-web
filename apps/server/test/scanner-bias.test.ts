@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { createApp, type FetchLike } from "../src/index.js";
+import { isCryptoPerpSymbol } from "../src/screener.js";
 
 interface TestResponse {
   status: number;
@@ -91,13 +92,20 @@ async function invokeApp(
   });
 }
 
-function makeRawKlines(count: number, stepSec: number, endSec: number, basePrice = 50000) {
+function makeRawKlines(
+  count: number,
+  stepSec: number,
+  endSec: number,
+  basePrice = 50000,
+  direction: "up" | "down" = "up"
+) {
   const rows: unknown[] = [];
   let price = basePrice;
   const startSec = endSec - count * stepSec;
   for (let i = 0; i < count; i++) {
     const cycle = i % 20;
-    const delta = cycle >= 12 ? -80 : 140;
+    const rawDelta = cycle >= 12 ? -80 : 140;
+    const delta = direction === "up" ? rawDelta : -rawDelta;
     const open = price;
     const close = price + delta;
     const high = Math.max(open, close) + 60;
@@ -349,13 +357,151 @@ describe("Daily BTC Bias, 2-Stage Screener, and Deep Coin routes", () => {
       symbol: string;
       dailyBtcBias: { bias: string };
       liveEntries: unknown[];
+      watchPlans: unknown[];
+      btcIntradayWarning: { active: boolean };
       scenarioMap: { upsideMagnets: unknown[]; downsideMagnets: unknown[] };
       aiSnapshot: string;
     };
     expect(detailBody.symbol).toBe("ETHUSDT");
     expect(["BUY", "SELL", "RANGING"]).toContain(detailBody.dailyBtcBias.bias);
     expect(Array.isArray(detailBody.liveEntries)).toBe(true);
+    expect(Array.isArray(detailBody.watchPlans)).toBe(true);
+    expect(typeof detailBody.btcIntradayWarning.active).toBe("boolean");
     expect(detailBody.scenarioMap).toBeDefined();
     expect(detailBody.aiSnapshot).toContain("ETHUSDT");
+  });
+
+  it("filters non-crypto TradFi/commodity perps when cryptoOnly=true and fires btcIntradayWarning on >=3% counter-bias pump", async () => {
+    expect(isCryptoPerpSymbol("BTCUSDT")).toBe(true);
+    expect(isCryptoPerpSymbol("ETHUSDT")).toBe(true);
+    expect(isCryptoPerpSymbol("SOLUSDT")).toBe(true);
+    expect(isCryptoPerpSymbol("BNBUSDT")).toBe(true);
+    expect(isCryptoPerpSymbol("SUIUSDT")).toBe(true);
+    expect(isCryptoPerpSymbol("PEPEUSDT")).toBe(true);
+    expect(isCryptoPerpSymbol("QQQUSDT")).toBe(false);
+    expect(isCryptoPerpSymbol("NVDAUSDT")).toBe(false);
+    expect(isCryptoPerpSymbol("XAUUSDT")).toBe(false);
+    expect(isCryptoPerpSymbol("SOXLUSDT")).toBe(false);
+    expect(isCryptoPerpSymbol("BTCUSDC")).toBe(false);
+
+    const clockMs = Date.UTC(2026, 2, 16, 12, 0, 0);
+    const nowSec = Math.floor(clockMs / 1000);
+
+    const fetcher = vi.fn<FetchLike>((url) => {
+      if (url.includes("/fapi/v1/ticker/24hr")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve([
+              {
+                symbol: "BTCUSDT",
+                lastPrice: "62700",
+                priceChangePercent: "4.5", // triggers BTC SELL counter-move caution (>= 4.0%)
+                highPrice: "63500",
+                lowPrice: "60000",
+                quoteVolume: "18000000000",
+              },
+              {
+                symbol: "QQQUSDT",
+                lastPrice: "500",
+                priceChangePercent: "2.2",
+                highPrice: "510",
+                lowPrice: "490",
+                quoteVolume: "900000000",
+              },
+              {
+                symbol: "XAUUSDT",
+                lastPrice: "2800",
+                priceChangePercent: "1.9",
+                highPrice: "2850",
+                lowPrice: "2760",
+                quoteVolume: "800000000",
+              },
+              {
+                symbol: "SUIUSDT",
+                lastPrice: "3.2",
+                priceChangePercent: "6.0",
+                highPrice: "3.35",
+                lowPrice: "3.0",
+                quoteVolume: "600000000",
+              },
+            ]),
+        });
+      }
+      if (url.includes("/fapi/v1/premiumIndex") && !url.includes("symbol=")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve([
+              { symbol: "BTCUSDT", markPrice: "62700", lastFundingRate: "0.0001", nextFundingTime: clockMs + 3600_000 },
+              { symbol: "QQQUSDT", markPrice: "500", lastFundingRate: "0.0001", nextFundingTime: clockMs + 3600_000 },
+              { symbol: "XAUUSDT", markPrice: "2800", lastFundingRate: "0.0001", nextFundingTime: clockMs + 3600_000 },
+              { symbol: "SUIUSDT", markPrice: "3.2", lastFundingRate: "0.0001", nextFundingTime: clockMs + 3600_000 },
+            ]),
+        });
+      }
+      if (url.includes("/fapi/v1/klines")) {
+        const step = url.includes("interval=1d")
+          ? 86400
+          : url.includes("interval=4h")
+            ? 14400
+            : url.includes("interval=1w")
+              ? 604800
+              : 2592000;
+        const isBtc = url.includes("BTCUSDT");
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve(
+              makeRawKlines(120, step, nowSec, isBtc ? 75000 : 10, isBtc ? "down" : "up")
+            ),
+        });
+      }
+      return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });
+    });
+
+    const app = createApp({
+      fetcher,
+      dbPath: ":memory:",
+      now: () => clockMs,
+      disableRateLimit: true,
+    });
+
+    const cryptoOnlyRes = await invokeApp(
+      app,
+      "GET",
+      "/api/scanner?minVolume=50000000&limit=10&cryptoOnly=true"
+    );
+    expect(cryptoOnlyRes.status).toBe(200);
+    const cryptoBody = cryptoOnlyRes.json() as {
+      dailyBtcBias: { bias: string };
+      btcIntradayWarning: { active: boolean; btc24hPct: number; message: string | null };
+      coins: { symbol: string }[];
+    };
+    expect(cryptoBody.dailyBtcBias.bias).toBe("SELL");
+    expect(cryptoBody.btcIntradayWarning.active).toBe(true);
+    expect(cryptoBody.btcIntradayWarning.btc24hPct).toBeCloseTo(4.5, 2);
+    expect(cryptoBody.btcIntradayWarning.message).toBeTruthy();
+
+    const cryptoSyms = cryptoBody.coins.map((c) => c.symbol);
+    expect(cryptoSyms).toContain("BTCUSDT");
+    expect(cryptoSyms).toContain("SUIUSDT");
+    expect(cryptoSyms).not.toContain("QQQUSDT");
+    expect(cryptoSyms).not.toContain("XAUUSDT");
+
+    const allMarketsRes = await invokeApp(
+      app,
+      "GET",
+      "/api/scanner?minVolume=50000000&limit=10&cryptoOnly=false"
+    );
+    expect(allMarketsRes.status).toBe(200);
+    const allSyms = (allMarketsRes.json() as { coins: { symbol: string }[] }).coins.map(
+      (c) => c.symbol
+    );
+    expect(allSyms).toContain("QQQUSDT");
+    expect(allSyms).toContain("XAUUSDT");
   });
 });

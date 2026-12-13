@@ -9,6 +9,7 @@ import type {
   PinnedItem,
   PinnedItemKind,
   PinnedItemPayload,
+  PreEntryWatchPlan,
   ScenarioMapResult,
   Timeframe,
   TradeEntryMode,
@@ -285,6 +286,14 @@ export interface DailyBtcBiasResponse {
   readonly history: readonly DailyBtcBiasResult[];
 }
 
+export interface BtcIntradayWarning {
+  readonly active: boolean;
+  readonly btcLivePrice: number;
+  readonly intradayMovePct: number;
+  readonly btc24hPct: number;
+  readonly message: string | null;
+}
+
 export interface ScreenerCoinRow {
   readonly symbol: string;
   readonly lastPrice: number;
@@ -300,12 +309,16 @@ export interface ScreenerCoinRow {
   readonly hasLiveSetup: boolean;
   readonly bestSetupDirection: "long" | "short" | null;
   readonly bestSetupScore: number | null;
+  readonly watchPlanCount: number;
+  readonly nearestWatchDirection: "long" | "short" | null;
+  readonly nearestWatchDistancePct: number | null;
   readonly poiProximityAtr: number | null;
   readonly reasons: readonly string[];
 }
 
 export interface ScreenerResponse {
   readonly dailyBtcBias: DailyBtcBiasResult;
+  readonly btcIntradayWarning: BtcIntradayWarning;
   readonly coins: readonly ScreenerCoinRow[];
   readonly universeSize: number;
   readonly scannedCount: number;
@@ -316,6 +329,7 @@ export interface ScannerCoinDetailResponse {
   readonly symbol: string;
   readonly lastPrice: number;
   readonly dailyBtcBias: DailyBtcBiasResult;
+  readonly btcIntradayWarning: BtcIntradayWarning;
   readonly derivatives: DerivativesSnapshot | null;
   readonly mtfTrends: {
     readonly d1: TrendDirection;
@@ -324,6 +338,7 @@ export interface ScannerCoinDetailResponse {
     readonly m15: TrendDirection;
   };
   readonly liveEntries: readonly MtfLiveEntry[];
+  readonly watchPlans: readonly PreEntryWatchPlan[];
   readonly scenarioMap: ScenarioMapResult;
   readonly aiSnapshot: string;
   readonly fetchedAt: number;
@@ -359,6 +374,7 @@ export async function fetchScanner(
   options: {
     readonly minVolume?: number;
     readonly limit?: number;
+    readonly cryptoOnly?: boolean;
     readonly forceRefresh?: boolean;
   } = {},
   signal?: AbortSignal
@@ -369,6 +385,9 @@ export async function fetchScanner(
   }
   if (options.limit !== undefined) {
     params.set("limit", String(options.limit));
+  }
+  if (options.cryptoOnly !== undefined) {
+    params.set("cryptoOnly", String(options.cryptoOnly));
   }
   if (options.forceRefresh) {
     params.set("forceRefresh", "true");

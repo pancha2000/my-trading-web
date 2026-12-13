@@ -6,6 +6,7 @@ import type {
   DailyBtcBiasResult,
   DerivativesContextSummary,
   MtfLiveEntry,
+  PreEntryWatchPlan,
   ScenarioMapResult,
   TrendDirection,
 } from "./types.js";
@@ -24,6 +25,7 @@ export interface FormatAiSnapshotInput {
   readonly analysis: AnalysisResult;
   readonly derivatives?: DerivativesContextSummary | null;
   readonly liveEntries: readonly MtfLiveEntry[];
+  readonly watchPlans?: readonly PreEntryWatchPlan[];
   readonly scenarioMap: ScenarioMapResult;
 }
 
@@ -47,6 +49,7 @@ export function formatAiSnapshot(input: FormatAiSnapshotInput): string {
     analysis,
     derivatives,
     liveEntries,
+    watchPlans,
     scenarioMap,
   } = input;
 
@@ -142,8 +145,14 @@ export function formatAiSnapshot(input: FormatAiSnapshotInput): string {
       const s = entry.setup;
       const tierLabel =
         entry.riskTier === "full" ? "Full (1x)" : "Half (0.5x)";
+      const chaseTag =
+        entry.chaseStatus === "fresh"
+          ? "FRESH PENDING"
+          : entry.chaseStatus === "running_late"
+            ? `LATE TO CHASE (+${String(Math.round(entry.progressToTp1Pct))}% to TP1)`
+            : `ACTIVE · NEAR ENTRY (+${String(Math.round(entry.progressToTp1Pct))}% to TP1)`;
       lines.push(
-        `- **${entry.category} [${entry.sourceTf}] ${s.direction.toUpperCase()} (${s.status.toUpperCase()})** | Score ${String(s.score)}/100 | Risk Tier: ${tierLabel}`
+        `- **${entry.category} [${entry.sourceTf}] ${s.direction.toUpperCase()} (${chaseTag})** | Score ${String(s.score)}/100 | Risk Tier: ${tierLabel}`
       );
       lines.push(
         `  Entry: ${fmtPrice(s.effectiveEntry)} | SL: ${fmtPrice(s.stopLoss)} | TP1: ${fmtPrice(s.tp1)} (${s.rewardRisk.toFixed(2)}R) | Reasons: ${s.reasonsLine}`
@@ -154,6 +163,24 @@ export function formatAiSnapshot(input: FormatAiSnapshotInput): string {
     }
   }
   lines.push("");
+
+  if (watchPlans && watchPlans.length > 0) {
+    lines.push("### 5b. Pre-Entry Watch Plans (Upcoming Limits)");
+    for (const wp of watchPlans) {
+      const tierLabel = wp.riskTier === "full" ? "Full (1x)" : "Half (0.5x)";
+      lines.push(
+        `- **${wp.status.toUpperCase()} (${wp.distancePct.toFixed(2)}% away) | ${wp.direction.toUpperCase()} [${wp.sourceTf}] ${wp.zoneLabel}** | Score ${String(wp.score)}/100 | Risk Tier: ${tierLabel}`
+      );
+      lines.push(
+        `  Entry 1 (0.5R): ${fmtPrice(wp.entry1)} | Zone 2 (0.5R): ${fmtPrice(wp.zone2Entry)} | Hard SL: ${fmtPrice(wp.stopLoss)} | TP1: ${fmtPrice(wp.tp1)} (${wp.rewardRisk.toFixed(2)}R)`
+      );
+      if (wp.warnings.length > 0) {
+        lines.push(`  Warnings: ${wp.warnings.join("; ")}`);
+      }
+      lines.push(`  Cancel Rules: ${wp.cancelRules.join("; ")}`);
+    }
+    lines.push("");
+  }
 
   lines.push("### 6. If-Then Scenario Map & Magnets");
   if (scenarioMap.upsideMagnets.length > 0) {

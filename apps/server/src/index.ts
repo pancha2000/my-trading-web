@@ -39,8 +39,12 @@ import {
   type ExtendedTimeframe,
 } from "./dailyBias.js";
 import { createAppDatabase } from "./db.js";
-import { PinValidationError, createPinsStore } from "./pins.js";
-import { createScreenerService } from "./screener.js";
+import { createPinsStore } from "./pins.js";
+import { PinValidationError } from "./pins.js";
+import {
+  createScreenerService,
+  startScannerPrewarmScheduler,
+} from "./screener.js";
 import type { DerivativesSnapshot, SymbolInfo } from "./types.js";
 
 export type FetchLike = (url: string) => Promise<{
@@ -974,6 +978,7 @@ export function createApp(options: ServerOptions = {}) {
 
   if (options.enableScheduler) {
     startDailyBtcBiasScheduler(db, fetchSeries, now);
+    startScannerPrewarmScheduler(screenerService, now);
   }
 
   app.get("/api/btc-bias", async (_req, res) => {
@@ -1008,6 +1013,7 @@ export function createApp(options: ServerOptions = {}) {
   app.get("/api/scanner", async (req, res) => {
     const rawMinVol = Number(req.query["minVolume"]);
     const rawLimit = Number(req.query["limit"]);
+    const cryptoOnly = req.query["cryptoOnly"] !== "false";
     const forceRefresh = req.query["forceRefresh"] === "true";
     try {
       const result = await screenerService.scanMarket({
@@ -1015,6 +1021,7 @@ export function createApp(options: ServerOptions = {}) {
           ? { minVolumeUsd: rawMinVol }
           : {}),
         ...(Number.isFinite(rawLimit) && rawLimit > 0 ? { limit: rawLimit } : {}),
+        cryptoOnly,
         forceRefresh,
       });
       res.json(result);

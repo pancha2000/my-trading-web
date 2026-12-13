@@ -10,7 +10,11 @@ import {
   type ScreenerResponse,
 } from "../lib/api.js";
 import { useChartStore } from "../store/useChartStore.js";
-import type { MtfLiveEntry } from "@trading-app/engine";
+import {
+  watchPlanToInspectEntry,
+  type MtfLiveEntry,
+  type PreEntryWatchPlan,
+} from "@trading-app/engine";
 
 interface ScannerViewProps {
   readonly onBackToChart: () => void;
@@ -53,6 +57,32 @@ function biasBadgeColor(bias: string): { bg: string; fg: string; border: string 
   };
 }
 
+function chaseBadgeStyle(entry: MtfLiveEntry): {
+  label: string;
+  bg: string;
+  fg: string;
+} {
+  if (entry.chaseStatus === "fresh") {
+    return {
+      label: "FRESH PENDING",
+      bg: "rgba(41, 98, 255, 0.2)",
+      fg: "#70a2ff",
+    };
+  }
+  if (entry.chaseStatus === "running_late") {
+    return {
+      label: `LATE TO CHASE (+${String(Math.round(entry.progressToTp1Pct))}% to TP1)`,
+      bg: "rgba(247, 166, 0, 0.22)",
+      fg: "#f7a600",
+    };
+  }
+  return {
+    label: `ACTIVE · NEAR ENTRY (+${String(Math.round(entry.progressToTp1Pct))}%)`,
+    bg: "rgba(38, 166, 154, 0.2)",
+    fg: "#26a69a",
+  };
+}
+
 export function ScannerView({ onBackToChart }: ScannerViewProps) {
   const setSymbol = useChartStore((s) => s.setSymbol);
   const exitInspectMode = useChartStore((s) => s.exitInspectMode);
@@ -61,6 +91,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
 
   const [minVolume, setMinVolume] = useState(50_000_000);
   const [limit, setLimit] = useState(18);
+  const [cryptoOnly, setCryptoOnly] = useState(true);
   const [biasData, setBiasData] = useState<DailyBtcBiasResponse | null>(null);
   const [biasLoading, setBiasLoading] = useState(true);
   const [screenerData, setScreenerData] = useState<ScreenerResponse | null>(null);
@@ -84,7 +115,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
       try {
         const [biasRes, scanRes] = await Promise.all([
           fetchDailyBtcBias(),
-          fetchScanner({ minVolume, limit, forceRefresh }),
+          fetchScanner({ minVolume, limit, cryptoOnly, forceRefresh }),
         ]);
         setBiasData(biasRes);
         setScreenerData(scanRes);
@@ -103,7 +134,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
         setScreenerLoading(false);
       }
     },
-    [minVolume, limit, biasData, selectedSymbol]
+    [minVolume, limit, cryptoOnly, biasData, selectedSymbol]
   );
 
   useEffect(() => {
@@ -115,7 +146,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
 
     Promise.all([
       fetchDailyBtcBias(controller.signal),
-      fetchScanner({ minVolume, limit }, controller.signal),
+      fetchScanner({ minVolume, limit, cryptoOnly }, controller.signal),
     ])
       .then(([biasRes, scanRes]) => {
         if (!active) return;
@@ -138,7 +169,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
       active = false;
       controller.abort();
     };
-  }, [minVolume, limit]);
+  }, [minVolume, limit, cryptoOnly]);
 
   useEffect(() => {
     if (!selectedSymbol) return;
@@ -175,7 +206,12 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
     try {
       const updated = await refreshDailyBtcBias();
       setBiasData(updated);
-      const scanRes = await fetchScanner({ minVolume, limit, forceRefresh: true });
+      const scanRes = await fetchScanner({
+        minVolume,
+        limit,
+        cryptoOnly,
+        forceRefresh: true,
+      });
       setScreenerData(scanRes);
     } catch (err) {
       setErrorMsg(
@@ -205,6 +241,16 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
     onBackToChart();
   };
 
+  const handleInspectWatchPlan = (plan: PreEntryWatchPlan) => {
+    if (!detailData) return;
+    enterInspectMode(
+      detailData.symbol,
+      plan.sourceTf,
+      watchPlanToInspectEntry(plan)
+    );
+    onBackToChart();
+  };
+
   const handleOpenManualChart = (sym: string) => {
     exitInspectMode();
     setSymbol(sym);
@@ -213,6 +259,10 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
 
   const todayBias = biasData?.today ?? screenerData?.dailyBtcBias ?? null;
   const biasColors = biasBadgeColor(todayBias?.bias ?? "RANGING");
+  const btcWarning =
+    screenerData?.btcIntradayWarning ?? detailData?.btcIntradayWarning ?? null;
+  const totalEntriesCount =
+    (detailData?.liveEntries.length ?? 0) + (detailData?.watchPlans.length ?? 0);
 
   return (
     <div
@@ -270,7 +320,27 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
           </span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px" }}>
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "5px",
+              fontSize: "12px",
+              color: "#d1d4dc",
+              cursor: "pointer",
+            }}
+            title="Exclude Binance TradFi equities, ETFs, commodities, and FX perps"
+          >
+            <input
+              type="checkbox"
+              checked={cryptoOnly}
+              onChange={(e) => {
+                setCryptoOnly(e.target.checked);
+              }}
+            />
+            <span>Crypto Only</span>
+          </label>
           <label style={{ fontSize: "12px", color: "#9598a1" }}>
             Min 24h Vol:{" "}
             <select
@@ -360,10 +430,8 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
           border: `1px solid ${biasColors.border}`,
           borderRadius: "6px",
           display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: "12px",
+          flexDirection: "column",
+          gap: "8px",
         }}
         aria-label="Daily BTC Macro Bias"
       >
@@ -373,82 +441,109 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
           </span>
         ) : todayBias ? (
           <>
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "12px" }}>
-              <div
-                style={{
-                  background: biasColors.bg,
-                  color: biasColors.fg,
-                  border: `1px solid ${biasColors.border}`,
-                  borderRadius: "4px",
-                  padding: "4px 10px",
-                  fontSize: "13px",
-                  fontWeight: 700,
-                }}
-              >
-                BTC BIAS: {todayBias.bias}
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "12px",
+              }}
+            >
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "12px" }}>
+                <div
+                  style={{
+                    background: biasColors.bg,
+                    color: biasColors.fg,
+                    border: `1px solid ${biasColors.border}`,
+                    borderRadius: "4px",
+                    padding: "4px 10px",
+                    fontSize: "13px",
+                    fontWeight: 700,
+                  }}
+                >
+                  BTC BIAS: {todayBias.bias}
+                </div>
+                <div style={{ fontSize: "12px" }}>
+                  <strong>Day:</strong> {todayBias.dayKey} UTC ·{" "}
+                  <strong>BTC:</strong> {fmtPrice(todayBias.btcPrice)} ·{" "}
+                  <strong>1D:</strong> {todayBias.d1Trend} ·{" "}
+                  <strong>4h:</strong> {todayBias.h4Trend}
+                </div>
+                <div style={{ fontSize: "11px", color: "#9598a1" }}>
+                  PWH {fmtPrice(todayBias.prevWeekHigh)} / PWL{" "}
+                  {fmtPrice(todayBias.prevWeekLow)} | PMH{" "}
+                  {fmtPrice(todayBias.prevMonthHigh)} / PML{" "}
+                  {fmtPrice(todayBias.prevMonthLow)}
+                </div>
               </div>
-              <div style={{ fontSize: "12px" }}>
-                <strong>Day:</strong> {todayBias.dayKey} UTC ·{" "}
-                <strong>BTC:</strong> {fmtPrice(todayBias.btcPrice)} ·{" "}
-                <strong>1D:</strong> {todayBias.d1Trend} ·{" "}
-                <strong>4h:</strong> {todayBias.h4Trend}
-              </div>
-              <div style={{ fontSize: "11px", color: "#9598a1" }}>
-                PWH {fmtPrice(todayBias.prevWeekHigh)} / PWL{" "}
-                {fmtPrice(todayBias.prevWeekLow)} | PMH{" "}
-                {fmtPrice(todayBias.prevMonthHigh)} / PML{" "}
-                {fmtPrice(todayBias.prevMonthLow)}
+
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
+                {biasData && biasData.history.length > 0 && (
+                  <div style={{ display: "flex", gap: "4px", fontSize: "10px" }}>
+                    {biasData.history.slice(0, 7).map((h) => (
+                      <span
+                        key={h.dayKey}
+                        style={{
+                          padding: "2px 5px",
+                          borderRadius: "3px",
+                          border: "1px solid #363a45",
+                          color:
+                            h.bias === "BUY"
+                              ? "#26a69a"
+                              : h.bias === "SELL"
+                                ? "#ef5350"
+                                : "#f7a600",
+                        }}
+                        title={h.reasons.join("\n")}
+                      >
+                        {h.dayKey.slice(5)}: {h.bias}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  disabled={biasLoading || !authStatus.authenticated}
+                  onClick={() => {
+                    void handleRefreshBias();
+                  }}
+                  title={
+                    authStatus.authenticated
+                      ? "Force recompute Daily BTC Bias (owner only)"
+                      : "Sign in as Owner to force refresh"
+                  }
+                  style={{
+                    background: "#2a2e39",
+                    color: authStatus.authenticated ? "#d1d4dc" : "#6b7280",
+                    border: "1px solid #363a45",
+                    borderRadius: "4px",
+                    padding: "4px 9px",
+                    fontSize: "11px",
+                    cursor: authStatus.authenticated ? "pointer" : "not-allowed",
+                  }}
+                >
+                  Refresh Bias
+                </button>
               </div>
             </div>
 
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
-              {biasData && biasData.history.length > 0 && (
-                <div style={{ display: "flex", gap: "4px", fontSize: "10px" }}>
-                  {biasData.history.slice(0, 7).map((h) => (
-                    <span
-                      key={h.dayKey}
-                      style={{
-                        padding: "2px 5px",
-                        borderRadius: "3px",
-                        border: "1px solid #363a45",
-                        color:
-                          h.bias === "BUY"
-                            ? "#26a69a"
-                            : h.bias === "SELL"
-                              ? "#ef5350"
-                              : "#f7a600",
-                      }}
-                      title={h.reasons.join("\n")}
-                    >
-                      {h.dayKey.slice(5)}: {h.bias}
-                    </span>
-                  ))}
-                </div>
-              )}
-              <button
-                type="button"
-                disabled={biasLoading || !authStatus.authenticated}
-                onClick={() => {
-                  void handleRefreshBias();
-                }}
-                title={
-                  authStatus.authenticated
-                    ? "Force recompute Daily BTC Bias (owner only)"
-                    : "Sign in as Owner to force refresh"
-                }
+            {btcWarning?.active && btcWarning.message && (
+              <div
+                role="alert"
                 style={{
-                  background: "#2a2e39",
-                  color: authStatus.authenticated ? "#d1d4dc" : "#6b7280",
-                  border: "1px solid #363a45",
+                  background: "rgba(247, 166, 0, 0.16)",
+                  border: "1px solid #f7a600",
                   borderRadius: "4px",
-                  padding: "4px 9px",
-                  fontSize: "11px",
-                  cursor: authStatus.authenticated ? "pointer" : "not-allowed",
+                  padding: "6px 10px",
+                  fontSize: "12px",
+                  color: "#ffd580",
+                  fontWeight: 600,
                 }}
               >
-                Refresh Bias
-              </button>
-            </div>
+                ⚠ Intraday Caution: {btcWarning.message}
+              </div>
+            )}
           </>
         ) : null}
       </section>
@@ -458,7 +553,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
         style={{
           flex: 1,
           display: "grid",
-          gridTemplateColumns: "minmax(480px, 1.35fr) minmax(360px, 1fr)",
+          gridTemplateColumns: "minmax(500px, 1.35fr) minmax(380px, 1fr)",
           gap: "12px",
           padding: "12px 16px 16px",
           alignItems: "start",
@@ -516,7 +611,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
                   <th style={{ padding: "8px 8px" }}>Funding</th>
                   <th style={{ padding: "8px 8px" }}>1D / 4h</th>
                   <th style={{ padding: "8px 8px" }}>Score</th>
-                  <th style={{ padding: "8px 10px" }}>4h Live</th>
+                  <th style={{ padding: "8px 10px" }}>Live / Watch</th>
                 </tr>
               </thead>
               <tbody>
@@ -598,8 +693,24 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
                                   : "#ef5350",
                             }}
                           >
-                            {coin.bestSetupDirection.toUpperCase()}{" "}
+                            {coin.bestSetupDirection.toUpperCase()} ·{" "}
                             {coin.bestSetupScore ?? ""}
+                          </span>
+                        ) : coin.watchPlanCount > 0 && coin.nearestWatchDirection ? (
+                          <span
+                            style={{
+                              padding: "2px 6px",
+                              borderRadius: "3px",
+                              fontSize: "10px",
+                              fontWeight: 700,
+                              background: "rgba(247, 166, 0, 0.16)",
+                              color: "#f7a600",
+                            }}
+                          >
+                            WATCH {coin.nearestWatchDirection.toUpperCase()} ·{" "}
+                            {coin.nearestWatchDistancePct !== null
+                              ? `${coin.nearestWatchDistancePct.toFixed(1)}%`
+                              : ""}
                           </span>
                         ) : (
                           <span style={{ color: "#6b7280", fontSize: "11px" }}>
@@ -656,7 +767,9 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
               <h2 style={{ margin: 0, fontSize: "15px" }}>
                 {selectedSymbol}{" "}
                 {detailData && (
-                  <span style={{ fontWeight: 400, color: "#9598a1", fontSize: "13px" }}>
+                  <span
+                    style={{ fontWeight: 400, color: "#9598a1", fontSize: "13px" }}
+                  >
                     @ {fmtPrice(detailData.lastPrice)}
                   </span>
                 )}
@@ -716,7 +829,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
               [
                 {
                   id: "entries",
-                  label: `Live Entries (${String(detailData?.liveEntries.length ?? 0)})`,
+                  label: `Entries & Watch (${String(totalEntriesCount)})`,
                 },
                 { id: "scenarios", label: "If-Then Scenario Map" },
                 { id: "snapshot", label: "AI Snapshot" },
@@ -754,155 +867,347 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
           )}
 
           {!detailLoading && detailData && detailTab === "entries" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-              {detailData.liveEntries.length === 0 ? (
-                <div
-                  style={{
-                    fontSize: "12px",
-                    color: "#9598a1",
-                    padding: "12px",
-                    background: "#131722",
-                    borderRadius: "4px",
-                    border: "1px solid #2a2e39",
-                  }}
-                >
-                  No active or pending Swing (4h/1h) or MTF Scalp (15m) entries right
-                  now. Check the <strong>If-Then Scenario Map</strong> tab for conditional
-                  pullback levels.
+            <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+              {/* Section 1: Confirmed Live Entries */}
+              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                <div style={{ fontSize: "11px", fontWeight: 700, color: "#9598a1" }}>
+                  CONFIRMED LIVE ENTRIES ({String(detailData.liveEntries.length)})
                 </div>
-              ) : (
-                detailData.liveEntries.map((entry) => {
-                  const s = entry.setup;
-                  const isLong = s.direction === "long";
-                  return (
-                    <div
-                      key={entry.id}
-                      style={{
-                        background: "#131722",
-                        border: "1px solid #2a2e39",
-                        borderRadius: "5px",
-                        padding: "10px",
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: "6px",
-                        fontSize: "12px",
-                      }}
-                    >
+                {detailData.liveEntries.length === 0 ? (
+                  <div
+                    style={{
+                      fontSize: "12px",
+                      color: "#9598a1",
+                      padding: "10px",
+                      background: "#131722",
+                      borderRadius: "4px",
+                      border: "1px solid #2a2e39",
+                    }}
+                  >
+                    No active/pending confirmed Swing (4h/1h) or MTF Scalp (15m)
+                    triggers right now.
+                  </div>
+                ) : (
+                  detailData.liveEntries.map((entry) => {
+                    const s = entry.setup;
+                    const isLong = s.direction === "long";
+                    const chase = chaseBadgeStyle(entry);
+                    return (
                       <div
+                        key={entry.id}
                         style={{
+                          background: "#131722",
+                          border: "1px solid #2a2e39",
+                          borderRadius: "5px",
+                          padding: "10px",
                           display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
+                          flexDirection: "column",
+                          gap: "6px",
+                          fontSize: "12px",
                         }}
                       >
-                        <div>
-                          <span
-                            style={{
-                              fontWeight: 700,
-                              color: isLong ? "#26a69a" : "#ef5350",
-                            }}
-                          >
-                            {s.direction.toUpperCase()}
-                          </span>{" "}
-                          · <strong>{entry.category}</strong> [{entry.sourceTf}] ·{" "}
-                          <span style={{ color: "#9598a1" }}>
-                            {s.status.toUpperCase()}
-                          </span>
-                        </div>
-                        <span
-                          style={{
-                            fontSize: "11px",
-                            padding: "2px 6px",
-                            borderRadius: "3px",
-                            background:
-                              entry.riskTier === "full"
-                                ? "rgba(38, 166, 154, 0.16)"
-                                : "rgba(247, 166, 0, 0.16)",
-                            color:
-                              entry.riskTier === "full" ? "#26a69a" : "#f7a600",
-                            fontWeight: 600,
-                          }}
-                        >
-                          {entry.riskTier === "full" ? "Full (1x)" : "Half (0.5x)"} ·
-                          Score {s.score}
-                        </span>
-                      </div>
-
-                      <div style={{ fontSize: "11px", color: "#d1d4dc" }}>
-                        Entry: <strong>{fmtPrice(s.effectiveEntry)}</strong> | SL:{" "}
-                        <strong style={{ color: "#ef5350" }}>
-                          {fmtPrice(s.stopLoss)}
-                        </strong>{" "}
-                        | TP1:{" "}
-                        <strong style={{ color: "#26a69a" }}>
-                          {fmtPrice(s.tp1)}
-                        </strong>{" "}
-                        ({s.rewardRisk.toFixed(2)}R)
-                      </div>
-
-                      <div style={{ fontSize: "11px", color: "#9598a1" }}>
-                        {s.reasonsLine}
-                      </div>
-
-                      {entry.warnings.length > 0 && (
                         <div
                           style={{
-                            fontSize: "11px",
-                            color: "#f7a600",
-                            background: "rgba(247, 166, 0, 0.1)",
-                            padding: "4px 6px",
-                            borderRadius: "3px",
+                            display: "flex",
+                            flexWrap: "wrap",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: "6px",
                           }}
                         >
-                          {entry.warnings.join(" | ")}
+                          <div>
+                            <span
+                              style={{
+                                fontWeight: 700,
+                                color: isLong ? "#26a69a" : "#ef5350",
+                              }}
+                            >
+                              {s.direction.toUpperCase()}
+                            </span>{" "}
+                            · <strong>{entry.category}</strong> [{entry.sourceTf}]
+                          </div>
+                          <div style={{ display: "flex", gap: "5px", alignItems: "center" }}>
+                            <span
+                              style={{
+                                fontSize: "10px",
+                                padding: "2px 6px",
+                                borderRadius: "3px",
+                                background: chase.bg,
+                                color: chase.fg,
+                                fontWeight: 700,
+                              }}
+                            >
+                              {chase.label}
+                            </span>
+                            <span
+                              style={{
+                                fontSize: "10px",
+                                padding: "2px 6px",
+                                borderRadius: "3px",
+                                background:
+                                  entry.riskTier === "full"
+                                    ? "rgba(38, 166, 154, 0.16)"
+                                    : "rgba(247, 166, 0, 0.16)",
+                                color:
+                                  entry.riskTier === "full" ? "#26a69a" : "#f7a600",
+                                fontWeight: 600,
+                              }}
+                            >
+                              {entry.riskTier === "full"
+                                ? "Full (1x)"
+                                : "Half (0.5x)"}{" "}
+                              · {s.score}
+                            </span>
+                          </div>
                         </div>
-                      )}
 
-                      <div
-                        style={{
-                          display: "flex",
-                          flexWrap: "wrap",
-                          gap: "6px",
-                          fontSize: "10px",
-                          color: "#9598a1",
-                        }}
-                      >
-                        {entry.inspectArtifacts.confirmations.map((c) => (
-                          <span
-                            key={c.id}
+                        <div style={{ fontSize: "11px", color: "#d1d4dc" }}>
+                          Entry: <strong>{fmtPrice(s.effectiveEntry)}</strong> | SL:{" "}
+                          <strong style={{ color: "#ef5350" }}>
+                            {fmtPrice(s.stopLoss)}
+                          </strong>{" "}
+                          | TP1:{" "}
+                          <strong style={{ color: "#26a69a" }}>
+                            {fmtPrice(s.tp1)}
+                          </strong>{" "}
+                          ({s.rewardRisk.toFixed(2)}R)
+                        </div>
+
+                        <div style={{ fontSize: "11px", color: "#9598a1" }}>
+                          {s.reasonsLine}
+                        </div>
+
+                        {entry.warnings.length > 0 && (
+                          <div
                             style={{
-                              color: c.passed ? "#26a69a" : "#6b7280",
+                              fontSize: "11px",
+                              color: "#f7a600",
+                              background: "rgba(247, 166, 0, 0.1)",
+                              padding: "4px 6px",
+                              borderRadius: "3px",
                             }}
                           >
-                            {c.passed ? "✓" : "○"} {c.label}
-                          </span>
-                        ))}
-                      </div>
+                            {entry.warnings.join(" | ")}
+                          </div>
+                        )}
 
-                      <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            handleInspectEntry(entry);
-                          }}
+                        <div
                           style={{
-                            background: "#2962ff",
-                            color: "#ffffff",
-                            border: "none",
-                            borderRadius: "4px",
-                            padding: "4px 10px",
-                            fontSize: "11px",
-                            fontWeight: 600,
-                            cursor: "pointer",
+                            display: "flex",
+                            flexWrap: "wrap",
+                            gap: "6px",
+                            fontSize: "10px",
+                            color: "#9598a1",
                           }}
                         >
-                          Inspect on Chart
-                        </button>
+                          {entry.inspectArtifacts.confirmations.map((c) => (
+                            <span
+                              key={c.id}
+                              style={{
+                                color: c.passed ? "#26a69a" : "#6b7280",
+                              }}
+                            >
+                              {c.passed ? "✓" : "○"} {c.label}
+                            </span>
+                          ))}
+                        </div>
+
+                        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleInspectEntry(entry);
+                            }}
+                            style={{
+                              background: "#2962ff",
+                              color: "#ffffff",
+                              border: "none",
+                              borderRadius: "4px",
+                              padding: "4px 10px",
+                              fontSize: "11px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            Inspect on Chart
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })
-              )}
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Section 2: Pre-Entry Watch Plans (Upcoming Limits 1-3) */}
+              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                <div style={{ fontSize: "11px", fontWeight: 700, color: "#9598a1" }}>
+                  PRE-ENTRY WATCH PLANS (UPCOMING LIMITS 1–3) (
+                  {String(detailData.watchPlans.length)})
+                </div>
+                {detailData.watchPlans.length === 0 ? (
+                  <div
+                    style={{
+                      fontSize: "12px",
+                      color: "#9598a1",
+                      padding: "10px",
+                      background: "#131722",
+                      borderRadius: "4px",
+                      border: "1px solid #2a2e39",
+                    }}
+                  >
+                    No untouched high-R:R limit zones within 0.25%–12% right now.
+                  </div>
+                ) : (
+                  detailData.watchPlans.map((plan) => {
+                    const isLong = plan.direction === "long";
+                    const isApproaching = plan.status === "approaching";
+                    return (
+                      <div
+                        key={plan.id}
+                        style={{
+                          background: "#131722",
+                          border: `1px solid ${isApproaching ? "#f7a600" : "#2a2e39"}`,
+                          borderRadius: "5px",
+                          padding: "10px",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "6px",
+                          fontSize: "12px",
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            flexWrap: "wrap",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: "6px",
+                          }}
+                        >
+                          <div>
+                            <span
+                              style={{
+                                fontWeight: 700,
+                                color: isLong ? "#26a69a" : "#ef5350",
+                              }}
+                            >
+                              {plan.direction.toUpperCase()}
+                            </span>{" "}
+                            · <strong>{plan.zoneLabel}</strong>
+                          </div>
+                          <div style={{ display: "flex", gap: "5px", alignItems: "center" }}>
+                            <span
+                              style={{
+                                fontSize: "10px",
+                                padding: "2px 6px",
+                                borderRadius: "3px",
+                                background: isApproaching
+                                  ? "rgba(247, 166, 0, 0.2)"
+                                  : "rgba(149, 152, 161, 0.16)",
+                                color: isApproaching ? "#f7a600" : "#9598a1",
+                                fontWeight: 700,
+                              }}
+                            >
+                              {isApproaching ? "APPROACHING" : "WATCHING"} ·{" "}
+                              {plan.distancePct.toFixed(2)}% away
+                            </span>
+                            <span
+                              style={{
+                                fontSize: "10px",
+                                padding: "2px 6px",
+                                borderRadius: "3px",
+                                background:
+                                  plan.riskTier === "full"
+                                    ? "rgba(38, 166, 154, 0.16)"
+                                    : "rgba(247, 166, 0, 0.16)",
+                                color:
+                                  plan.riskTier === "full" ? "#26a69a" : "#f7a600",
+                                fontWeight: 600,
+                              }}
+                            >
+                              {plan.riskTier === "full"
+                                ? "Full (1x)"
+                                : "Half (0.5x)"}{" "}
+                              · {plan.score}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div style={{ fontSize: "11px", color: "#d1d4dc" }}>
+                          Entry 1 (0.5R): <strong>{fmtPrice(plan.entry1)}</strong> |
+                          Zone 2 DCA (0.5R):{" "}
+                          <strong>{fmtPrice(plan.zone2Entry)}</strong> | Fixed Hard SL:{" "}
+                          <strong style={{ color: "#ef5350" }}>
+                            {fmtPrice(plan.stopLoss)}
+                          </strong>
+                        </div>
+                        <div style={{ fontSize: "11px", color: "#d1d4dc" }}>
+                          TP1:{" "}
+                          <strong style={{ color: "#26a69a" }}>
+                            {fmtPrice(plan.tp1)}
+                          </strong>
+                          {plan.tp2 !== null ? (
+                            <>
+                              {" "}
+                              | TP2:{" "}
+                              <strong style={{ color: "#26a69a" }}>
+                                {fmtPrice(plan.tp2)}
+                              </strong>
+                            </>
+                          ) : null}{" "}
+                          ({plan.rewardRisk.toFixed(2)}R)
+                        </div>
+
+                        {plan.warnings.length > 0 && (
+                          <div
+                            style={{
+                              fontSize: "11px",
+                              color: "#f7a600",
+                              background: "rgba(247, 166, 0, 0.1)",
+                              padding: "4px 6px",
+                              borderRadius: "3px",
+                            }}
+                          >
+                            {plan.warnings.join(" | ")}
+                          </div>
+                        )}
+
+                        <details style={{ fontSize: "11px", color: "#9598a1" }}>
+                          <summary style={{ cursor: "pointer" }}>
+                            Auto-Cancel Rules ({String(plan.cancelRules.length)})
+                          </summary>
+                          <ul style={{ margin: "4px 0 0 16px", padding: 0 }}>
+                            {plan.cancelRules.map((r, i) => (
+                              <li key={i}>{r}</li>
+                            ))}
+                          </ul>
+                        </details>
+
+                        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleInspectWatchPlan(plan);
+                            }}
+                            style={{
+                              background: "#2962ff",
+                              color: "#ffffff",
+                              border: "none",
+                              borderRadius: "4px",
+                              padding: "4px 10px",
+                              fontSize: "11px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            Inspect on Chart
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             </div>
           )}
 

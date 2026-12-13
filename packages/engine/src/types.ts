@@ -728,7 +728,8 @@ export interface DerivativesContextSummary {
   readonly oiChange24hPct?: number | null;
 }
 
-export type MtfEntryCategory = "Swing" | "MTF Scalp";
+export type MtfEntryCategory = "Swing" | "MTF Scalp" | "Watch Plan";
+export type MtfChaseStatus = "fresh" | "active_near_entry" | "running_late";
 
 export interface MtfEntryConfirmation {
   readonly id: string;
@@ -765,9 +766,36 @@ export interface MtfLiveEntry {
   readonly sourceTf: Timeframe;
   readonly htfAlignedWith: readonly Timeframe[];
   readonly setup: TradeSetup;
+  readonly chaseStatus: MtfChaseStatus;
+  readonly progressToTp1Pct: number;
   readonly riskTier: TradeRiskTier;
   readonly riskMultiplier: 1 | 0.5;
   readonly warnings: readonly string[];
+  readonly inspectArtifacts: MtfInspectArtifacts;
+}
+
+export interface PreEntryWatchPlan {
+  readonly id: string;
+  readonly direction: TradeDirection;
+  readonly sourceTf: Timeframe;
+  readonly zoneKind: "ob" | "sr" | "fvg";
+  readonly zoneLabel: string;
+  readonly zoneLow: number;
+  readonly zoneHigh: number;
+  readonly entry1: number;
+  readonly zone2Entry: number;
+  readonly stopLoss: number;
+  readonly tp1: number;
+  readonly tp2: number | null;
+  readonly rewardRisk: number;
+  readonly distancePct: number;
+  readonly status: "approaching" | "watching";
+  readonly score: number;
+  readonly riskTier: TradeRiskTier;
+  readonly riskMultiplier: 1 | 0.5;
+  readonly reasons: readonly string[];
+  readonly warnings: readonly string[];
+  readonly cancelRules: readonly string[];
   readonly inspectArtifacts: MtfInspectArtifacts;
 }
 

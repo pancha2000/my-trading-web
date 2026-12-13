@@ -162,7 +162,10 @@ export {
 } from "./scenarioMap.js";
 export {
   PHASE93B_QUALITY_CONFIG,
+  detectPreEntryWatchPlans,
   evaluateMtfLiveEntries,
+  watchPlanToInspectEntry,
+  type DetectPreEntryWatchPlansInput,
   type EvaluateMtfLiveEntriesInput,
 } from "./mtfEntry.js";
 export {

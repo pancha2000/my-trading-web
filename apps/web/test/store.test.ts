@@ -451,6 +451,8 @@ describe("useChartStore persistence and presets", () => {
       },
       riskTier: "full",
       riskMultiplier: 1,
+      chaseStatus: "fresh",
+      progressToTp1Pct: 0,
       warnings: [],
       inspectArtifacts: {
         poi: {
