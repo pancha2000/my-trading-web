@@ -172,3 +172,13 @@ export {
   formatAiSnapshot,
   type FormatAiSnapshotInput,
 } from "./aiSnapshot.js";
+export {
+  computePositionMetrics,
+  isDrawingVisibleOnTimeframe,
+  type DrawingPoint,
+  type ManualDrawing,
+  type ManualDrawingKind,
+  type ManualDrawingPayload,
+  type ManualDrawingVisibility,
+  type PositionMetrics,
+} from "./drawings.js";

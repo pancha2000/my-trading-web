@@ -7,6 +7,8 @@ import {
   type EvaluatedPinnedItem,
   type HtfMode,
   type HtfOverlayResult,
+  type ManualDrawing,
+  type ManualDrawingKind,
   type MtfLiveEntry,
   type ObInvalidateMode,
   type PinnedItem,
@@ -18,14 +20,20 @@ import {
   type TradeHtfMode,
 } from "@trading-app/engine";
 import {
+  clearDrawings as apiClearDrawings,
+  deleteDrawing as apiDeleteDrawing,
   deletePinById,
   deletePinsBySymbol,
   fetchAuthStatus,
+  fetchDrawings,
   fetchPins,
   loginOwner as apiLoginOwner,
   logoutOwner as apiLogoutOwner,
+  saveDrawing as apiSaveDrawing,
+  updateDrawing as apiUpdateDrawing,
   upsertPin,
   type AuthStatusResponse,
+  type DrawingUpsertInput,
   type PinUpsertInput,
 } from "../lib/api.js";
 import type { ConnectionStatus, SymbolInfo } from "../types.js";
@@ -1375,6 +1383,21 @@ interface ChartState extends PersistedSettings {
   pinItem: (input: PinUpsertInput) => Promise<boolean>;
   unpinItem: (id: string) => Promise<void>;
   clearPins: (symbol?: string, ids?: readonly string[]) => Promise<void>;
+  activeTool: "pointer" | ManualDrawingKind;
+  manualDrawings: readonly ManualDrawing[];
+  selectedDrawingId: string | null;
+  drawingError: string | null;
+  setActiveTool: (tool: "pointer" | ManualDrawingKind) => void;
+  setSelectedDrawingId: (id: string | null) => void;
+  clearDrawingError: () => void;
+  loadDrawings: (symbol?: string) => Promise<void>;
+  createDrawing: (input: DrawingUpsertInput) => Promise<ManualDrawing | null>;
+  updateDrawing: (
+    id: string,
+    input: DrawingUpsertInput
+  ) => Promise<ManualDrawing | null>;
+  removeDrawing: (id: string) => Promise<void>;
+  clearSymbolDrawings: (symbol?: string) => Promise<void>;
 }
 
 const initial = loadPersistedSettings();
@@ -1405,6 +1428,22 @@ export const useChartStore = create<ChartState>((set, get) => ({
   authStatus: { authRequired: false, authenticated: true },
   chartMode: "manual",
   inspectState: null,
+  activeTool: "pointer",
+  manualDrawings: [],
+  selectedDrawingId: null,
+  drawingError: null,
+
+  setActiveTool: (activeTool) => {
+    set({ activeTool });
+  },
+
+  setSelectedDrawingId: (selectedDrawingId) => {
+    set({ selectedDrawingId });
+  },
+
+  clearDrawingError: () => {
+    set({ drawingError: null });
+  },
 
   enterInspectMode: (symbolArg, timeframeArg, entry) => {
     const cleanSymbol = symbolArg.trim().toUpperCase();
@@ -1419,7 +1458,12 @@ export const useChartStore = create<ChartState>((set, get) => ({
             analysisResult: null,
             htfOverlays: [],
             ...(prevSymbol !== cleanSymbol
-              ? { pinnedItems: [], evaluatedPinnedItems: [] }
+              ? {
+                  pinnedItems: [],
+                  evaluatedPinnedItems: [],
+                  manualDrawings: [],
+                  selectedDrawingId: null,
+                }
               : {}),
           }
         : {}),
@@ -1621,6 +1665,90 @@ export const useChartStore = create<ChartState>((set, get) => ({
     } catch (err) {
       set({
         pinError: err instanceof Error ? err.message : "Failed to clear pins",
+      });
+    }
+  },
+  loadDrawings: async (symbolArg) => {
+    const targetSymbol = (symbolArg ?? get().symbol).toUpperCase();
+    try {
+      const drawings = await fetchDrawings(targetSymbol);
+      if (get().symbol === targetSymbol) {
+        set({ manualDrawings: drawings, drawingError: null });
+      }
+    } catch (err) {
+      set({
+        drawingError:
+          err instanceof Error ? err.message : "Failed to load drawings",
+      });
+    }
+  },
+  createDrawing: async (input) => {
+    try {
+      const created = await apiSaveDrawing(input);
+      if (get().symbol === created.symbol) {
+        const filtered = get().manualDrawings.filter((d) => d.id !== created.id);
+        set({ manualDrawings: [...filtered, created], drawingError: null });
+      }
+      return created;
+    } catch (err) {
+      set({
+        drawingError:
+          err instanceof Error ? err.message : "Failed to save drawing",
+      });
+      return null;
+    }
+  },
+  updateDrawing: async (id, input) => {
+    try {
+      const updated = await apiUpdateDrawing(id, input);
+      if (get().symbol === updated.symbol) {
+        set({
+          manualDrawings: get().manualDrawings.map((d) =>
+            d.id === id ? updated : d
+          ),
+          drawingError: null,
+        });
+      }
+      return updated;
+    } catch (err) {
+      set({
+        drawingError:
+          err instanceof Error ? err.message : "Failed to update drawing",
+      });
+      return null;
+    }
+  },
+  removeDrawing: async (id) => {
+    try {
+      await apiDeleteDrawing(id);
+      set({
+        manualDrawings: get().manualDrawings.filter((d) => d.id !== id),
+        selectedDrawingId:
+          get().selectedDrawingId === id ? null : get().selectedDrawingId,
+        drawingError: null,
+      });
+    } catch (err) {
+      set({
+        drawingError:
+          err instanceof Error ? err.message : "Failed to remove drawing",
+      });
+    }
+  },
+  clearSymbolDrawings: async (symbolArg) => {
+    const targetSymbol = (symbolArg ?? get().symbol).toUpperCase();
+    try {
+      await apiClearDrawings(targetSymbol);
+      if (get().symbol === targetSymbol) {
+        set({
+          manualDrawings: [],
+          selectedDrawingId: null,
+          drawingError: null,
+        });
+      }
+    } catch (err) {
+      set({
+        drawingError:
+          err instanceof Error ? err.message : "Failed to clear drawings",
       });
     }
   },

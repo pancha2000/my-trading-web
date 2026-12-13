@@ -254,6 +254,11 @@ button {
 .tv-leftrail {
   border-right: 1px solid var(--tv-border);
   background: var(--tv-surface);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px;
 }
 
 .tv-chart-area {

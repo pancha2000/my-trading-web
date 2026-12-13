@@ -69,6 +69,23 @@ export function createAppDatabase(explicitPath?: string): DatabaseSyncType {
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS manual_drawings (
+      id TEXT PRIMARY KEY,
+      symbol TEXT NOT NULL,
+      source_tf TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      color TEXT NOT NULL,
+      label TEXT NOT NULL,
+      locked INTEGER NOT NULL DEFAULT 0,
+      visibility TEXT NOT NULL DEFAULT 'all',
+      payload_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_drawings_symbol
+      ON manual_drawings (symbol);
   `);
 
   return db;

@@ -3,6 +3,10 @@ import type {
   BacktestSuiteResult,
   Candle,
   DailyBtcBiasResult,
+  ManualDrawing,
+  ManualDrawingKind,
+  ManualDrawingPayload,
+  ManualDrawingVisibility,
   MatrixComparisonRow,
   MtfLiveEntry,
   PinnedDirection,
@@ -418,4 +422,106 @@ export async function fetchScannerCoinDetail(
     );
   }
   return (await resp.json()) as ScannerCoinDetailResponse;
+}
+
+export interface DrawingUpsertInput {
+  readonly id: string;
+  readonly symbol: string;
+  readonly sourceTf: Timeframe;
+  readonly kind: ManualDrawingKind;
+  readonly color: string;
+  readonly label: string;
+  readonly locked: boolean;
+  readonly visibility: ManualDrawingVisibility;
+  readonly payload: ManualDrawingPayload;
+}
+
+export async function fetchDrawings(
+  symbol: string,
+  signal?: AbortSignal
+): Promise<ManualDrawing[]> {
+  const params = new URLSearchParams({ symbol });
+  const resp = await fetch(`/api/drawings?${params.toString()}`, {
+    credentials: "include",
+    signal,
+  });
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch drawings (${String(resp.status)})`);
+  }
+  const data = (await resp.json()) as { drawings?: ManualDrawing[] };
+  return Array.isArray(data.drawings) ? data.drawings : [];
+}
+
+export async function saveDrawing(
+  input: DrawingUpsertInput
+): Promise<ManualDrawing> {
+  const resp = await fetch("/api/drawings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(input),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    drawing?: ManualDrawing;
+    error?: string;
+  };
+  if (!resp.ok || !data.drawing) {
+    throw new Error(
+      data.error ?? `Failed to save drawing (${String(resp.status)})`
+    );
+  }
+  return data.drawing;
+}
+
+export async function updateDrawing(
+  id: string,
+  input: DrawingUpsertInput
+): Promise<ManualDrawing> {
+  const resp = await fetch(`/api/drawings/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(input),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    drawing?: ManualDrawing;
+    error?: string;
+  };
+  if (!resp.ok || !data.drawing) {
+    throw new Error(
+      data.error ?? `Failed to update drawing (${String(resp.status)})`
+    );
+  }
+  return data.drawing;
+}
+
+export async function deleteDrawing(id: string): Promise<void> {
+  const resp = await fetch(`/api/drawings/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!resp.ok && resp.status !== 404) {
+    const data = (await resp.json().catch(() => ({}))) as { error?: string };
+    throw new Error(
+      data.error ?? `Failed to delete drawing (${String(resp.status)})`
+    );
+  }
+}
+
+export async function clearDrawings(symbol: string): Promise<number> {
+  const params = new URLSearchParams({ symbol });
+  const resp = await fetch(`/api/drawings?${params.toString()}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    deletedCount?: number;
+    error?: string;
+  };
+  if (!resp.ok) {
+    throw new Error(
+      data.error ?? `Failed to clear drawings (${String(resp.status)})`
+    );
+  }
+  return data.deletedCount ?? 0;
 }

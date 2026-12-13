@@ -39,6 +39,7 @@ import {
   type ExtendedTimeframe,
 } from "./dailyBias.js";
 import { createAppDatabase } from "./db.js";
+import { DrawingValidationError, createDrawingsStore } from "./drawings.js";
 import { createPinsStore } from "./pins.js";
 import { PinValidationError } from "./pins.js";
 import {
@@ -113,6 +114,7 @@ export function createApp(options: ServerOptions = {}) {
 
   const db = createAppDatabase(options.dbPath);
   const pinsStore = createPinsStore(db);
+  const drawingsStore = createDrawingsStore(db);
   const ownerAuth = createOwnerAuth({
     ownerPassword: options.ownerPassword,
     authSecret: options.authSecret,
@@ -952,6 +954,78 @@ export function createApp(options: ServerOptions = {}) {
         .filter((s) => s.length > 0);
     }
     const deletedCount = pinsStore.deletePins(rawSymbol, ids);
+    res.json({ deletedCount });
+  });
+
+  app.get("/api/drawings", (req, res) => {
+    const rawSymbol =
+      typeof req.query["symbol"] === "string"
+        ? req.query["symbol"].trim().toUpperCase()
+        : "";
+    if (!SYMBOL_RE.test(rawSymbol)) {
+      res.status(400).json({ error: "Invalid symbol" });
+      return;
+    }
+    res.json({ drawings: drawingsStore.listDrawings(rawSymbol) });
+  });
+
+  app.post("/api/drawings", ownerAuth.requireOwnerAuth, (req, res) => {
+    try {
+      const drawing = drawingsStore.upsertDrawing(req.body, now());
+      res.status(201).json({ drawing });
+    } catch (err) {
+      if (err instanceof DrawingValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: "Failed to save drawing" });
+    }
+  });
+
+  app.put("/api/drawings/:id", ownerAuth.requireOwnerAuth, (req, res) => {
+    const rawId = req.params["id"];
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id) {
+      res.status(400).json({ error: "Missing drawing id" });
+      return;
+    }
+    try {
+      const drawing = drawingsStore.updateDrawing(id, req.body, now());
+      res.json({ drawing });
+    } catch (err) {
+      if (err instanceof DrawingValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: "Failed to update drawing" });
+    }
+  });
+
+  app.delete("/api/drawings/:id", ownerAuth.requireOwnerAuth, (req, res) => {
+    const rawId = req.params["id"];
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id) {
+      res.status(400).json({ error: "Missing drawing id" });
+      return;
+    }
+    const deleted = drawingsStore.deleteDrawing(id);
+    if (!deleted) {
+      res.status(404).json({ error: "Drawing not found" });
+      return;
+    }
+    res.json({ deleted: true });
+  });
+
+  app.delete("/api/drawings", ownerAuth.requireOwnerAuth, (req, res) => {
+    const rawSymbol =
+      typeof req.query["symbol"] === "string"
+        ? req.query["symbol"].trim().toUpperCase()
+        : "";
+    if (!SYMBOL_RE.test(rawSymbol)) {
+      res.status(400).json({ error: "Invalid symbol" });
+      return;
+    }
+    const deletedCount = drawingsStore.deleteDrawingsBySymbol(rawSymbol);
     res.json({ deletedCount });
   });
 

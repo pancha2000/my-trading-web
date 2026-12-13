@@ -19,8 +19,10 @@ import {
 import {
   TIMEFRAME_SECONDS,
   applyHtfAlignmentToTradeSetups,
+  computePositionMetrics,
   evaluatePinnedItems,
   getActivePremiumDiscount,
+  isDrawingVisibleOnTimeframe,
   resolveHtfTimeframes,
   selectBreakers,
   selectEstimatedLiquidations,
@@ -36,6 +38,7 @@ import {
   selectTradeSetups,
   type BreakerBlock,
   type Candle,
+  type DrawingPoint,
   type EngineConfig,
   type FvgZone,
   type HtfBreakerItem,
@@ -44,11 +47,20 @@ import {
   type HtfLiquidityItem,
   type HtfOrderBlockItem,
   type HtfOverlayOptions,
+  type ManualDrawing,
   type OrderBlock,
+  type SrZone,
   type Timeframe,
+  type Trendline,
   type VolumeProfileResult,
 } from "@trading-app/engine";
 import { BreakersPrimitive } from "../chart/breakersPrimitive.js";
+import {
+  hitTestChartPoint,
+  type ChartHitResult,
+  type DrawingHandleKey,
+} from "../chart/hitTest.js";
+import { ManualDrawingsPrimitive } from "../chart/manualDrawingsPrimitive.js";
 import { FvgPrimitive } from "../chart/fvgPrimitive.js";
 import { IfvgPrimitive } from "../chart/ifvgPrimitive.js";
 import { InducementPrimitive } from "../chart/inducementPrimitive.js";
@@ -74,7 +86,7 @@ import { TrendlinesPrimitive } from "../chart/trendlinesPrimitive.js";
 import { VolumeProfilePrimitive } from "../chart/volumeProfilePrimitive.js";
 import { AnalysisWorkerClient } from "../lib/analysisClient.js";
 import type { HtfSeriesPayload } from "../workers/analysis.worker.js";
-import { fetchKlines } from "../lib/api.js";
+import { fetchKlines, type DrawingUpsertInput } from "../lib/api.js";
 import {
   MAX_CANDLES,
   applyLiveKline,
@@ -95,6 +107,37 @@ const UP_COLOR = "#26a69a";
 const DOWN_COLOR = "#ef5350";
 const VOL_UP_COLOR = "rgba(38, 166, 154, 0.5)";
 const VOL_DOWN_COLOR = "rgba(239, 83, 80, 0.5)";
+const DRAWING_SWATCHES = [
+  "#2962ff",
+  "#26a69a",
+  "#ef5350",
+  "#f7a600",
+  "#ab47bc",
+  "#ffffff",
+] as const;
+
+type SelectedOverlayHit =
+  | Extract<ChartHitResult, { readonly kind: "pin" }>
+  | Extract<ChartHitResult, { readonly kind: "auto" }>;
+
+function toDrawingUpsertInput(d: ManualDrawing): DrawingUpsertInput {
+  return {
+    id: d.id,
+    symbol: d.symbol,
+    sourceTf: d.sourceTf,
+    kind: d.kind,
+    color: d.color,
+    label: d.label,
+    locked: d.locked,
+    visibility: d.visibility,
+    payload: d.payload,
+  };
+}
+
+function makeDrawingId(kind: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `draw:${kind}:${String(Date.now())}:${rand}`;
+}
 
 function toChartTime(sec: number): UTCTimestamp {
   return sec as UTCTimestamp;
@@ -142,6 +185,19 @@ export function ChartCanvas() {
   const toggleInspectLayer = useChartStore((s) => s.toggleInspectLayer);
   const exitInspectMode = useChartStore((s) => s.exitInspectMode);
   const pinItem = useChartStore((s) => s.pinItem);
+  const unpinItem = useChartStore((s) => s.unpinItem);
+  const evaluatedPinnedItems = useChartStore((s) => s.evaluatedPinnedItems);
+  const activeTool = useChartStore((s) => s.activeTool);
+  const setActiveTool = useChartStore((s) => s.setActiveTool);
+  const manualDrawings = useChartStore((s) => s.manualDrawings);
+  const selectedDrawingId = useChartStore((s) => s.selectedDrawingId);
+  const setSelectedDrawingId = useChartStore((s) => s.setSelectedDrawingId);
+  const drawingError = useChartStore((s) => s.drawingError);
+  const clearDrawingError = useChartStore((s) => s.clearDrawingError);
+  const loadDrawings = useChartStore((s) => s.loadDrawings);
+  const createDrawing = useChartStore((s) => s.createDrawing);
+  const updateDrawing = useChartStore((s) => s.updateDrawing);
+  const removeDrawing = useChartStore((s) => s.removeDrawing);
 
   const isInspectActive =
     chartMode === "inspect" &&
@@ -213,7 +269,31 @@ export function ChartCanvas() {
   const orderFlowPrimitiveRef = useRef<OrderFlowPrimitive | null>(null);
   const trendlinesPrimitiveRef = useRef<TrendlinesPrimitive | null>(null);
   const pinnedItemsPrimitiveRef = useRef<PinnedItemsPrimitive | null>(null);
+  const manualDrawingsPrimitiveRef = useRef<ManualDrawingsPrimitive | null>(
+    null
+  );
   const workerClientRef = useRef<AnalysisWorkerClient | null>(null);
+  const draftDrawingRef = useRef<ManualDrawing | null>(null);
+  const dragStateRef = useRef<{
+    readonly handle: DrawingHandleKey;
+    latestDrawing: ManualDrawing;
+  } | null>(null);
+  const pointerDownPosRef = useRef<{ readonly x: number; readonly y: number } | null>(
+    null
+  );
+  const visibleAutoRef = useRef<{
+    srZones: readonly SrZone[];
+    trendlines: readonly Trendline[];
+    obs: readonly OrderBlock[];
+    fvgs: readonly FvgZone[];
+    vp: VolumeProfileResult | null;
+  }>({
+    srZones: [],
+    trendlines: [],
+    obs: [],
+    fvgs: [],
+    vp: null,
+  });
 
   const candlesRef = useRef<Candle[]>([]);
   const candleByTimeRef = useRef<Map<number, Candle>>(new Map());
@@ -250,6 +330,10 @@ export function ChartCanvas() {
   const [isAwayFromLatest, setIsAwayFromLatest] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [readout, setReadout] = useState<OhlcvReadout | null>(null);
+  const [selectedHit, setSelectedHit] = useState<SelectedOverlayHit | null>(
+    null
+  );
+  const [labelDraft, setLabelDraft] = useState("");
 
   const activeContextRef = useRef({ symbol, timeframe });
   activeContextRef.current = { symbol, timeframe };
@@ -497,6 +581,7 @@ export function ChartCanvas() {
     const orderFlowPrimitive = new OrderFlowPrimitive();
     const trendlinesPrimitive = new TrendlinesPrimitive();
     const pinnedItemsPrimitive = new PinnedItemsPrimitive();
+    const manualDrawingsPrimitive = new ManualDrawingsPrimitive();
     candleSeries.attachPrimitive(volumeProfilePrimitive);
     candleSeries.attachPrimitive(sessionsPrimitive);
     candleSeries.attachPrimitive(pdPrimitive);
@@ -512,6 +597,7 @@ export function ChartCanvas() {
     candleSeries.attachPrimitive(trendlinesPrimitive);
     candleSeries.attachPrimitive(pinnedItemsPrimitive);
     candleSeries.attachPrimitive(tradeSetupPrimitive);
+    candleSeries.attachPrimitive(manualDrawingsPrimitive);
     const markersPlugin = createSeriesMarkers(candleSeries, []);
 
     chartRef.current = chart;
@@ -532,6 +618,7 @@ export function ChartCanvas() {
     orderFlowPrimitiveRef.current = orderFlowPrimitive;
     trendlinesPrimitiveRef.current = trendlinesPrimitive;
     pinnedItemsPrimitiveRef.current = pinnedItemsPrimitive;
+    manualDrawingsPrimitiveRef.current = manualDrawingsPrimitive;
     markersPluginRef.current = markersPlugin;
 
     const resizeObserver = new ResizeObserver((entries) => {
@@ -729,10 +816,12 @@ export function ChartCanvas() {
       candleSeries.detachPrimitive(trendlinesPrimitive);
       candleSeries.detachPrimitive(pinnedItemsPrimitive);
       candleSeries.detachPrimitive(tradeSetupPrimitive);
+      candleSeries.detachPrimitive(manualDrawingsPrimitive);
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
       volumeSeriesRef.current = null;
+      manualDrawingsPrimitiveRef.current = null;
       srPrimitiveRef.current = null;
       fvgPrimitiveRef.current = null;
       ifvgPrimitiveRef.current = null;
@@ -1379,6 +1468,17 @@ export function ChartCanvas() {
       resistanceColor: layers.trendlines.resistanceColor,
     });
 
+    visibleAutoRef.current = {
+      srZones: zones,
+      trendlines: visibleTrendlines,
+      obs,
+      fvgs,
+      vp:
+        layers.volumeProfile.enabled && analysisResult
+          ? analysisResult.volumeProfile
+          : null,
+    };
+
     const closedCandles = getClosedCandles();
     const evaluatedPins = evaluatePinnedItems(
       pinnedItems,
@@ -1402,7 +1502,451 @@ export function ChartCanvas() {
 
   useEffect(() => {
     void loadPins(symbol);
-  }, [symbol, loadPins]);
+    void loadDrawings(symbol);
+    draftDrawingRef.current = null;
+    dragStateRef.current = null;
+    setSelectedHit(null);
+  }, [symbol, loadPins, loadDrawings]);
+
+  const syncManualDrawingsPrimitive = useCallback(() => {
+    const visible = manualDrawings
+      .filter((d) => isDrawingVisibleOnTimeframe(d, timeframe))
+      .map((d) =>
+        dragStateRef.current && dragStateRef.current.latestDrawing.id === d.id
+          ? dragStateRef.current.latestDrawing
+          : d
+      );
+    const totalBars = candlesRef.current.length;
+    const lastBar = candlesRef.current[totalBars - 1];
+    manualDrawingsPrimitiveRef.current?.setState({
+      drawings: visible,
+      draft: draftDrawingRef.current,
+      selectedId: selectedDrawingId,
+      timeframe,
+      lastCandleTime: lastBar?.time ?? 0,
+      lastLogicalIndex: totalBars > 0 ? totalBars - 1 : null,
+    });
+  }, [manualDrawings, selectedDrawingId, timeframe]);
+
+  useEffect(() => {
+    syncManualDrawingsPrimitive();
+  }, [syncManualDrawingsPrimitive, analysisResult]);
+
+  const selectedDrawing = useMemo(
+    () =>
+      selectedDrawingId
+        ? (manualDrawings.find(
+            (d) =>
+              d.id === selectedDrawingId &&
+              isDrawingVisibleOnTimeframe(d, timeframe)
+          ) ?? null)
+        : null,
+    [manualDrawings, selectedDrawingId, timeframe]
+  );
+
+  useEffect(() => {
+    setLabelDraft(selectedDrawing?.label ?? "");
+  }, [selectedDrawing?.id, selectedDrawing?.label]);
+
+  const screenToChartPoint = useCallback(
+    (x: number, y: number): DrawingPoint | null => {
+      const chart = chartRef.current;
+      const series = candleSeriesRef.current;
+      if (!chart || !series) return null;
+      const priceRaw = series.coordinateToPrice(y);
+      if (priceRaw === null) return null;
+      const price = Number(priceRaw);
+      if (!Number.isFinite(price) || price <= 0) return null;
+
+      const timeScale = chart.timeScale();
+      const exactTime = timeScale.coordinateToTime(x);
+      if (typeof exactTime === "number" && Number.isFinite(exactTime)) {
+        return { time: exactTime, price };
+      }
+      const logical = timeScale.coordinateToLogical(x);
+      const total = candlesRef.current.length;
+      const lastBar = candlesRef.current[total - 1];
+      if (logical !== null && lastBar) {
+        const barSec = TIMEFRAME_SECONDS[timeframe];
+        const time =
+          lastBar.time + Math.round(Number(logical) - (total - 1)) * barSec;
+        return { time, price };
+      }
+      return null;
+    },
+    [timeframe]
+  );
+
+  const applyHandleDragPoint = useCallback(
+    (
+      drawing: ManualDrawing,
+      handle: DrawingHandleKey,
+      pt: DrawingPoint
+    ): ManualDrawing => {
+      const barSec = TIMEFRAME_SECONDS[timeframe];
+      const p = drawing.payload;
+      if (p.kind === "hline") {
+        return {
+          ...drawing,
+          payload: { kind: "hline", price: pt.price },
+        };
+      }
+      if (p.kind === "trendline") {
+        return {
+          ...drawing,
+          payload:
+            handle === "p1"
+              ? { ...p, p1: pt }
+              : { ...p, p2: pt },
+        };
+      }
+      if (p.kind === "box") {
+        return {
+          ...drawing,
+          payload: handle === "p1" ? { ...p, p1: pt } : { ...p, p2: pt },
+        };
+      }
+
+      if (handle === "sl") {
+        const stopLoss =
+          p.kind === "long_position"
+            ? Math.min(pt.price, p.entry * 0.9995)
+            : Math.max(pt.price, p.entry * 1.0005);
+        return { ...drawing, payload: { ...p, stopLoss } };
+      }
+      if (handle === "tp") {
+        const takeProfit =
+          p.kind === "long_position"
+            ? Math.max(pt.price, p.entry * 1.0005)
+            : Math.min(pt.price, p.entry * 0.9995);
+        return { ...drawing, payload: { ...p, takeProfit } };
+      }
+      if (handle === "p2") {
+        return {
+          ...drawing,
+          payload: {
+            ...p,
+            endTime: Math.max(p.startTime + barSec * 2, pt.time),
+          },
+        };
+      }
+      // handle === "entry"
+      const clampedEntry =
+        p.kind === "long_position"
+          ? Math.min(p.takeProfit * 0.9995, Math.max(p.stopLoss * 1.0005, pt.price))
+          : Math.max(p.takeProfit * 1.0005, Math.min(p.stopLoss * 0.9995, pt.price));
+      return {
+        ...drawing,
+        payload: {
+          ...p,
+          startTime: Math.min(pt.time, p.endTime - barSec * 2),
+          entry: clampedEntry,
+        },
+      };
+    },
+    [timeframe]
+  );
+
+  // Escape & Delete/Backspace keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName ?? "";
+      const isEditingInput =
+        tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+
+      if (e.key === "Escape") {
+        if (draftDrawingRef.current) {
+          draftDrawingRef.current = null;
+          syncManualDrawingsPrimitive();
+        }
+        if (activeTool !== "pointer") {
+          setActiveTool("pointer");
+        } else {
+          setSelectedDrawingId(null);
+          setSelectedHit(null);
+        }
+        return;
+      }
+
+      if (
+        (e.key === "Delete" || e.key === "Backspace") &&
+        !isEditingInput &&
+        selectedDrawing &&
+        !selectedDrawing.locked
+      ) {
+        e.preventDefault();
+        void removeDrawing(selectedDrawing.id);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [
+    activeTool,
+    selectedDrawing,
+    setActiveTool,
+    setSelectedDrawingId,
+    removeDrawing,
+    syncManualDrawingsPrimitive,
+  ]);
+
+  // Global pointermove / pointerup during active handle drag
+  useEffect(() => {
+    const onWindowPointerMove = (e: PointerEvent) => {
+      const drag = dragStateRef.current;
+      const el = containerRef.current;
+      if (!drag || !el) return;
+      const rect = el.getBoundingClientRect();
+      const pt = screenToChartPoint(e.clientX - rect.left, e.clientY - rect.top);
+      if (!pt) return;
+      drag.latestDrawing = applyHandleDragPoint(
+        drag.latestDrawing,
+        drag.handle,
+        pt
+      );
+      syncManualDrawingsPrimitive();
+    };
+
+    const onWindowPointerUp = () => {
+      const drag = dragStateRef.current;
+      if (!drag) return;
+      dragStateRef.current = null;
+      chartRef.current?.applyOptions({ handleScroll: true, handleScale: true });
+      const finalDrawing = drag.latestDrawing;
+      void updateDrawing(finalDrawing.id, toDrawingUpsertInput(finalDrawing));
+    };
+
+    window.addEventListener("pointermove", onWindowPointerMove);
+    window.addEventListener("pointerup", onWindowPointerUp);
+    return () => {
+      window.removeEventListener("pointermove", onWindowPointerMove);
+      window.removeEventListener("pointerup", onWindowPointerUp);
+    };
+  }, [
+    screenToChartPoint,
+    applyHandleDragPoint,
+    syncManualDrawingsPrimitive,
+    updateDrawing,
+  ]);
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+
+    if (activeTool !== "pointer") {
+      const pt = screenToChartPoint(x, y);
+      if (!pt) return;
+
+      if (activeTool === "hline") {
+        const id = makeDrawingId("hline");
+        const input: DrawingUpsertInput = {
+          id,
+          symbol,
+          sourceTf: timeframe,
+          kind: "hline",
+          color: "#2962ff",
+          label: "",
+          locked: false,
+          visibility: "all",
+          payload: { kind: "hline", price: pt.price },
+        };
+        void createDrawing(input).then((saved) => {
+          if (saved) setSelectedDrawingId(saved.id);
+        });
+        setActiveTool("pointer");
+        setSelectedHit(null);
+        return;
+      }
+
+      if (
+        activeTool === "long_position" ||
+        activeTool === "short_position"
+      ) {
+        const atrArr = analysisResult?.atr ?? [];
+        const latestAtr = atrArr[atrArr.length - 1];
+        const fallbackDist = pt.price * 0.01;
+        const slDist =
+          latestAtr !== undefined && latestAtr > 0
+            ? Math.max(latestAtr * 1.5, pt.price * 0.002)
+            : fallbackDist;
+        const isLong = activeTool === "long_position";
+        const stopLoss = isLong ? pt.price - slDist : pt.price + slDist;
+        const takeProfit = isLong
+          ? pt.price + slDist * 2
+          : pt.price - slDist * 2;
+        const barSec = TIMEFRAME_SECONDS[timeframe];
+        const id = makeDrawingId(activeTool);
+        const input: DrawingUpsertInput = {
+          id,
+          symbol,
+          sourceTf: timeframe,
+          kind: activeTool,
+          color: isLong ? "#26a69a" : "#ef5350",
+          label: "",
+          locked: false,
+          visibility: "downward",
+          payload: {
+            kind: activeTool,
+            startTime: pt.time,
+            endTime: pt.time + barSec * 20,
+            entry: pt.price,
+            stopLoss,
+            takeProfit,
+          },
+        };
+        void createDrawing(input).then((saved) => {
+          if (saved) setSelectedDrawingId(saved.id);
+        });
+        setActiveTool("pointer");
+        setSelectedHit(null);
+        return;
+      }
+
+      // 2-click tool: trendline or box
+      if (!draftDrawingRef.current) {
+        const id = makeDrawingId(activeTool);
+        draftDrawingRef.current = {
+          id,
+          symbol,
+          sourceTf: timeframe,
+          kind: activeTool,
+          color: "#2962ff",
+          label: "",
+          locked: false,
+          visibility: "all",
+          payload:
+            activeTool === "trendline"
+              ? { kind: "trendline", p1: pt, p2: pt, extendRight: false }
+              : { kind: "box", p1: pt, p2: pt },
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        setSelectedDrawingId(null);
+        setSelectedHit(null);
+        syncManualDrawingsPrimitive();
+      } else {
+        const draft = draftDrawingRef.current;
+        const p = draft.payload;
+        if (p.kind === "trendline" || p.kind === "box") {
+          const finalPayload =
+            p.kind === "trendline"
+              ? { ...p, p2: pt }
+              : { ...p, p2: pt };
+          const finished: DrawingUpsertInput = {
+            ...toDrawingUpsertInput(draft),
+            payload: finalPayload,
+          };
+          draftDrawingRef.current = null;
+          syncManualDrawingsPrimitive();
+          void createDrawing(finished).then((saved) => {
+            if (saved) setSelectedDrawingId(saved.id);
+          });
+          setActiveTool("pointer");
+        }
+      }
+      return;
+    }
+
+    // Pointer mode: check handle hit first
+    const mapper = manualDrawingsPrimitiveRef.current?.createMapper();
+    if (mapper && selectedDrawingId) {
+      const hit = hitTestChartPoint({
+        x,
+        y,
+        symbol,
+        timeframe,
+        mapper,
+        drawings: manualDrawings,
+        selectedDrawingId,
+        pinnedItems: showPinned ? evaluatedPinnedItems : [],
+        autoSrZones: visibleAutoRef.current.srZones,
+        autoTrendlines: visibleAutoRef.current.trendlines,
+        autoObs: visibleAutoRef.current.obs,
+        autoFvgs: visibleAutoRef.current.fvgs,
+        autoVp: visibleAutoRef.current.vp,
+      });
+      if (hit?.kind === "handle") {
+        e.preventDefault();
+        chartRef.current?.applyOptions({
+          handleScroll: false,
+          handleScale: false,
+        });
+        dragStateRef.current = {
+          handle: hit.handle,
+          latestDrawing: hit.drawing,
+        };
+        return;
+      }
+    }
+
+    pointerDownPosRef.current = { x, y };
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const draft = draftDrawingRef.current;
+    if (!draft) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const pt = screenToChartPoint(e.clientX - rect.left, e.clientY - rect.top);
+    if (!pt) return;
+    const p = draft.payload;
+    if (p.kind === "trendline" || p.kind === "box") {
+      draftDrawingRef.current = {
+        ...draft,
+        payload: { ...p, p2: pt },
+      };
+      syncManualDrawingsPrimitive();
+    }
+  };
+
+  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activeTool !== "pointer" || dragStateRef.current) return;
+    const downPos = pointerDownPosRef.current;
+    pointerDownPosRef.current = null;
+    if (!downPos) return;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    if (Math.hypot(x - downPos.x, y - downPos.y) > 5) return;
+
+    const mapper = manualDrawingsPrimitiveRef.current?.createMapper();
+    if (!mapper) return;
+
+    const hit = hitTestChartPoint({
+      x,
+      y,
+      symbol,
+      timeframe,
+      mapper,
+      drawings: manualDrawings,
+      selectedDrawingId,
+      pinnedItems: showPinned ? evaluatedPinnedItems : [],
+      autoSrZones: activeInspect ? [] : visibleAutoRef.current.srZones,
+      autoTrendlines: activeInspect ? [] : visibleAutoRef.current.trendlines,
+      autoObs: activeInspect ? [] : visibleAutoRef.current.obs,
+      autoFvgs: activeInspect ? [] : visibleAutoRef.current.fvgs,
+      autoVp: activeInspect ? null : visibleAutoRef.current.vp,
+    });
+
+    if (!hit) {
+      setSelectedDrawingId(null);
+      setSelectedHit(null);
+      return;
+    }
+
+    if (hit.kind === "handle" || hit.kind === "drawing") {
+      setSelectedDrawingId(hit.drawing.id);
+      setSelectedHit(null);
+      return;
+    }
+
+    setSelectedDrawingId(null);
+    setSelectedHit(hit);
+  };
 
   useEffect(() => {
     generationRef.current += 1;
@@ -1722,7 +2266,347 @@ export function ChartCanvas() {
         )}
       </div>
 
-      <div ref={containerRef} className="tv-chart-canvas" />
+      <div
+        ref={containerRef}
+        className="tv-chart-canvas"
+        style={{ cursor: activeTool !== "pointer" ? "crosshair" : "default" }}
+        onPointerDown={handleCanvasPointerDown}
+        onPointerMove={handleCanvasPointerMove}
+        onPointerUp={handleCanvasPointerUp}
+      />
+
+      {drawingError && (
+        <div
+          style={{
+            position: "absolute",
+            top: 86,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 26,
+            background: "rgba(239, 83, 80, 0.92)",
+            color: "#ffffff",
+            padding: "4px 10px",
+            borderRadius: "4px",
+            fontSize: "11px",
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+          }}
+        >
+          <span>{drawingError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              clearDrawingError();
+            }}
+            style={{
+              background: "transparent",
+              border: "none",
+              color: "#ffffff",
+              cursor: "pointer",
+              fontWeight: 700,
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {(selectedDrawing || selectedHit) && (
+        <div
+          style={{
+            position: "absolute",
+            top: 44,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 25,
+            background: "rgba(19, 23, 34, 0.96)",
+            border: "1px solid #363a45",
+            borderRadius: "6px",
+            padding: "6px 10px",
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: "8px",
+            fontSize: "11px",
+            color: "#d1d4dc",
+            boxShadow: "0 6px 20px rgba(0,0,0,0.45)",
+            maxWidth: "90%",
+          }}
+          role="region"
+          aria-label="Chart Selection Toolbar"
+        >
+          {selectedDrawing && (() => {
+            const posMetrics =
+              selectedDrawing.payload.kind === "long_position" ||
+              selectedDrawing.payload.kind === "short_position"
+                ? computePositionMetrics(
+                    selectedDrawing.payload.kind,
+                    selectedDrawing.payload.entry,
+                    selectedDrawing.payload.stopLoss,
+                    selectedDrawing.payload.takeProfit
+                  )
+                : null;
+            const tfLabel =
+              selectedDrawing.sourceTf === "1d" ? "1D" : selectedDrawing.sourceTf;
+            return (
+              <>
+                {posMetrics && posMetrics.valid && (
+                  <span style={{ fontWeight: 700, color: "#ffffff" }}>
+                    {selectedDrawing.kind === "long_position" ? "LONG" : "SHORT"}{" "}
+                    · {posMetrics.rr.toFixed(2)}R ({posMetrics.riskPct.toFixed(2)}
+                    % / {posMetrics.rewardPct.toFixed(2)}%)
+                  </span>
+                )}
+
+                <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                  {DRAWING_SWATCHES.map((swatch) => (
+                    <button
+                      key={swatch}
+                      type="button"
+                      title={`Color ${swatch}`}
+                      aria-label={`Color ${swatch}`}
+                      onClick={() => {
+                        void updateDrawing(selectedDrawing.id, {
+                          ...toDrawingUpsertInput(selectedDrawing),
+                          color: swatch,
+                        });
+                      }}
+                      style={{
+                        width: "14px",
+                        height: "14px",
+                        borderRadius: "50%",
+                        background: swatch,
+                        border:
+                          selectedDrawing.color.toLowerCase() === swatch
+                            ? "2px solid #ffffff"
+                            : "1px solid #4b5563",
+                        cursor: "pointer",
+                        padding: 0,
+                      }}
+                    />
+                  ))}
+                </div>
+
+                <input
+                  type="text"
+                  value={labelDraft}
+                  placeholder="Label…"
+                  aria-label="Drawing label"
+                  onChange={(e) => {
+                    setLabelDraft(e.target.value);
+                  }}
+                  onBlur={() => {
+                    const clean = labelDraft.trim();
+                    if (clean !== selectedDrawing.label) {
+                      void updateDrawing(selectedDrawing.id, {
+                        ...toDrawingUpsertInput(selectedDrawing),
+                        label: clean,
+                      });
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  style={{
+                    width: "105px",
+                    background: "#131722",
+                    color: "#d1d4dc",
+                    border: "1px solid #363a45",
+                    borderRadius: "3px",
+                    padding: "2px 6px",
+                    fontSize: "11px",
+                  }}
+                />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void updateDrawing(selectedDrawing.id, {
+                      ...toDrawingUpsertInput(selectedDrawing),
+                      visibility:
+                        selectedDrawing.visibility === "all"
+                          ? "downward"
+                          : "all",
+                    });
+                  }}
+                  style={{
+                    background: "#2a2e39",
+                    color: "#d1d4dc",
+                    border: "1px solid #363a45",
+                    borderRadius: "3px",
+                    padding: "2px 6px",
+                    fontSize: "11px",
+                    cursor: "pointer",
+                  }}
+                  title="Toggle timeframe visibility (All TFs vs Source TF and lower)"
+                >
+                  {selectedDrawing.visibility === "all"
+                    ? "All TFs"
+                    : `≤${tfLabel}`}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void updateDrawing(selectedDrawing.id, {
+                      ...toDrawingUpsertInput(selectedDrawing),
+                      locked: !selectedDrawing.locked,
+                    });
+                  }}
+                  style={{
+                    background: selectedDrawing.locked
+                      ? "rgba(247, 166, 0, 0.2)"
+                      : "#2a2e39",
+                    color: selectedDrawing.locked ? "#f7a600" : "#d1d4dc",
+                    border: "1px solid #363a45",
+                    borderRadius: "3px",
+                    padding: "2px 6px",
+                    fontSize: "11px",
+                    cursor: "pointer",
+                  }}
+                >
+                  {selectedDrawing.locked ? "Unlock" : "Lock"}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={selectedDrawing.locked}
+                  onClick={() => {
+                    void removeDrawing(selectedDrawing.id);
+                  }}
+                  style={{
+                    background: "#2a2e39",
+                    color: selectedDrawing.locked ? "#6b7280" : "#ef5350",
+                    border: "1px solid #363a45",
+                    borderRadius: "3px",
+                    padding: "2px 6px",
+                    fontSize: "11px",
+                    cursor: selectedDrawing.locked ? "not-allowed" : "pointer",
+                  }}
+                >
+                  Delete
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedDrawingId(null);
+                  }}
+                  style={{
+                    background: "transparent",
+                    color: "#9598a1",
+                    border: "none",
+                    cursor: "pointer",
+                    fontSize: "12px",
+                  }}
+                >
+                  ✕
+                </button>
+              </>
+            );
+          })()}
+
+          {!selectedDrawing && selectedHit && (() => {
+            if (selectedHit.kind === "pin") {
+              return (
+                <>
+                  <span style={{ fontWeight: 700, color: "#f7a600" }}>
+                    📌 {selectedHit.pin.label}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void unpinItem(selectedHit.pin.id).then(() => {
+                        setSelectedHit(null);
+                      });
+                    }}
+                    style={{
+                      background: "rgba(239, 83, 80, 0.16)",
+                      color: "#ef5350",
+                      border: "1px solid #ef5350",
+                      borderRadius: "3px",
+                      padding: "2px 8px",
+                      fontSize: "11px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Unpin
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedHit(null);
+                    }}
+                    style={{
+                      background: "transparent",
+                      color: "#9598a1",
+                      border: "none",
+                      cursor: "pointer",
+                      fontSize: "12px",
+                    }}
+                  >
+                    ✕
+                  </button>
+                </>
+              );
+            }
+
+            const alreadyPinned = pinnedItems.some(
+              (p) => p.id === selectedHit.pinInput.id
+            );
+            return (
+              <>
+                <span style={{ fontWeight: 700, color: "#ffffff" }}>
+                  {selectedHit.label}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (alreadyPinned) {
+                      void unpinItem(selectedHit.pinInput.id);
+                    } else {
+                      void pinItem(selectedHit.pinInput);
+                    }
+                  }}
+                  style={{
+                    background: alreadyPinned
+                      ? "rgba(239, 83, 80, 0.16)"
+                      : "rgba(247, 166, 0, 0.18)",
+                    color: alreadyPinned ? "#ef5350" : "#f7a600",
+                    border: `1px solid ${alreadyPinned ? "#ef5350" : "#f7a600"}`,
+                    borderRadius: "3px",
+                    padding: "2px 8px",
+                    fontSize: "11px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  {alreadyPinned ? "Unpin" : "Pin 📌"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedHit(null);
+                  }}
+                  style={{
+                    background: "transparent",
+                    color: "#9598a1",
+                    border: "none",
+                    cursor: "pointer",
+                    fontSize: "12px",
+                  }}
+                >
+                  ✕
+                </button>
+              </>
+            );
+          })()}
+        </div>
+      )}
 
       {activeInspect && (() => {
         const currentInspect = activeInspect;
