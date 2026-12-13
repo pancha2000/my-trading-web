@@ -270,5 +270,70 @@ describe("SQLite manual drawings REST API + owner auth", () => {
     );
     expect(clearAll.status).toBe(200);
     expect((clearAll.json() as { deletedCount: number }).deletedCount).toBe(1);
+
+    // Create hray and fib drawings and validate payload checks
+    const badHray = await invokeApp(
+      app,
+      "POST",
+      "/api/drawings",
+      { cookie: cookiePair },
+      {
+        id: "draw:hray:bad",
+        symbol: "BTCUSDT",
+        sourceTf: "1h",
+        kind: "hray",
+        color: "#2962ff",
+        label: "Bad Ray",
+        locked: false,
+        visibility: "all",
+        payload: { kind: "hray", p1: { time: 1_700_000_000, price: -10 } },
+      }
+    );
+    expect(badHray.status).toBe(400);
+
+    const createHray = await invokeApp(
+      app,
+      "POST",
+      "/api/drawings",
+      { cookie: cookiePair },
+      {
+        id: "draw:hray:1",
+        symbol: "BTCUSDT",
+        sourceTf: "4h",
+        kind: "hray",
+        color: "#26a69a",
+        label: "Ray Support",
+        locked: false,
+        visibility: "downward",
+        payload: { kind: "hray", p1: { time: 1_700_000_000, price: 61500 } },
+      }
+    );
+    expect(createHray.status).toBe(201);
+
+    const createFib = await invokeApp(
+      app,
+      "POST",
+      "/api/drawings",
+      { cookie: cookiePair },
+      {
+        id: "draw:fib:1",
+        symbol: "BTCUSDT",
+        sourceTf: "1d",
+        kind: "fib",
+        color: "#f7a600",
+        label: "OTE Fib",
+        locked: false,
+        visibility: "all",
+        payload: {
+          kind: "fib",
+          p1: { time: 1_699_000_000, price: 55000 },
+          p2: { time: 1_700_000_000, price: 68000 },
+        },
+      }
+    );
+    expect(createFib.status).toBe(201);
+
+    const listAfter = await invokeApp(app, "GET", "/api/drawings?symbol=BTCUSDT");
+    expect((listAfter.json() as { drawings: unknown[] }).drawings).toHaveLength(2);
   });
 });

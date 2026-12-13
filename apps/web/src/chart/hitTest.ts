@@ -86,7 +86,14 @@ export function getDrawingHandles(
     return [{ key: "price", x: mapper.mediaWidth * 0.5, y }];
   }
 
-  if (p.kind === "trendline" || p.kind === "box") {
+  if (p.kind === "hray") {
+    const x1 = mapper.timeToX(p.p1.time);
+    const y1 = mapper.priceToY(p.p1.price);
+    if (x1 === null || y1 === null) return [];
+    return [{ key: "p1", x: x1, y: y1 }];
+  }
+
+  if (p.kind === "trendline" || p.kind === "box" || p.kind === "fib") {
     const x1 = mapper.timeToX(p.p1.time);
     const y1 = mapper.priceToY(p.p1.price);
     const x2 = mapper.timeToX(p.p2.time);
@@ -124,6 +131,30 @@ function hitTestDrawingBody(
   if (p.kind === "hline") {
     const yLine = mapper.priceToY(p.price);
     return yLine !== null && Math.abs(y - yLine) <= HIT_THRESHOLD_PX;
+  }
+
+  if (p.kind === "hray") {
+    const x1 = mapper.timeToX(p.p1.time);
+    const y1 = mapper.priceToY(p.p1.price);
+    if (x1 === null || y1 === null) return false;
+    return (
+      x >= x1 - 4 &&
+      x <= mapper.mediaWidth &&
+      Math.abs(y - y1) <= HIT_THRESHOLD_PX
+    );
+  }
+
+  if (p.kind === "fib") {
+    const x1 = mapper.timeToX(p.p1.time);
+    const y1 = mapper.priceToY(p.p1.price);
+    const x2 = mapper.timeToX(p.p2.time);
+    const y2 = mapper.priceToY(p.p2.price);
+    if (x1 === null || y1 === null || x2 === null || y2 === null) return false;
+    const minX = Math.min(x1, x2) - 4;
+    const maxX = Math.max(x1, x2) + 4;
+    const minY = Math.min(y1, y2) - 4;
+    const maxY = Math.max(y1, y2) + 4;
+    return x >= minX && x <= maxX && y >= minY && y <= maxY;
   }
 
   if (p.kind === "trendline") {

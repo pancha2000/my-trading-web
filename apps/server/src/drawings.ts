@@ -14,8 +14,10 @@ const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const MAX_DRAWINGS_PER_SYMBOL = 150;
 const VALID_KINDS = new Set<ManualDrawingKind>([
   "hline",
+  "hray",
   "trendline",
   "box",
+  "fib",
   "long_position",
   "short_position",
 ]);
@@ -64,6 +66,17 @@ function validatePayload(
       throw new DrawingValidationError("Invalid hline price");
     }
     return { kind: "hline", price };
+  }
+
+  if (expectedKind === "hray") {
+    const p1 = parsePoint(p["p1"], "p1");
+    return { kind: "hray", p1 };
+  }
+
+  if (expectedKind === "fib") {
+    const p1 = parsePoint(p["p1"], "p1");
+    const p2 = parsePoint(p["p2"], "p2");
+    return { kind: "fib", p1, p2 };
   }
 
   if (expectedKind === "trendline") {

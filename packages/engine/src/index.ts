@@ -173,12 +173,18 @@ export {
   type FormatAiSnapshotInput,
 } from "./aiSnapshot.js";
 export {
+  FIB_OTE_LEVELS,
+  computeFibLevels,
+  computeMeasureMetrics,
   computePositionMetrics,
   isDrawingVisibleOnTimeframe,
+  translateDrawingPayload,
   type DrawingPoint,
+  type FibLevelItem,
   type ManualDrawing,
   type ManualDrawingKind,
   type ManualDrawingPayload,
   type ManualDrawingVisibility,
+  type MeasureMetrics,
   type PositionMetrics,
 } from "./drawings.js";

@@ -1383,13 +1383,15 @@ interface ChartState extends PersistedSettings {
   pinItem: (input: PinUpsertInput) => Promise<boolean>;
   unpinItem: (id: string) => Promise<void>;
   clearPins: (symbol?: string, ids?: readonly string[]) => Promise<void>;
-  activeTool: "pointer" | ManualDrawingKind;
+  activeTool: "pointer" | ManualDrawingKind | "measure";
   manualDrawings: readonly ManualDrawing[];
   selectedDrawingId: string | null;
   drawingError: string | null;
-  setActiveTool: (tool: "pointer" | ManualDrawingKind) => void;
+  magnetEnabled: boolean;
+  setActiveTool: (tool: "pointer" | ManualDrawingKind | "measure") => void;
   setSelectedDrawingId: (id: string | null) => void;
   clearDrawingError: () => void;
+  toggleMagnet: () => void;
   loadDrawings: (symbol?: string) => Promise<void>;
   createDrawing: (input: DrawingUpsertInput) => Promise<ManualDrawing | null>;
   updateDrawing: (
@@ -1432,6 +1434,7 @@ export const useChartStore = create<ChartState>((set, get) => ({
   manualDrawings: [],
   selectedDrawingId: null,
   drawingError: null,
+  magnetEnabled: false,
 
   setActiveTool: (activeTool) => {
     set({ activeTool });
@@ -1443,6 +1446,10 @@ export const useChartStore = create<ChartState>((set, get) => ({
 
   clearDrawingError: () => {
     set({ drawingError: null });
+  },
+
+  toggleMagnet: () => {
+    set({ magnetEnabled: !get().magnetEnabled });
   },
 
   enterInspectMode: (symbolArg, timeframeArg, entry) => {

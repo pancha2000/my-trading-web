@@ -2,7 +2,7 @@ import type { ManualDrawingKind } from "@trading-app/engine";
 import { useChartStore } from "../store/useChartStore.js";
 
 interface ToolDef {
-  readonly id: "pointer" | ManualDrawingKind;
+  readonly id: "pointer" | ManualDrawingKind | "measure";
   readonly glyph: string;
   readonly label: string;
   readonly title: string;
@@ -11,8 +11,10 @@ interface ToolDef {
 const TOOLS: readonly ToolDef[] = [
   { id: "pointer", glyph: "↖", label: "Pointer", title: "Pointer / Select & Edit (Esc)" },
   { id: "hline", glyph: "―", label: "H-Line", title: "Horizontal Line (1 click)" },
+  { id: "hray", glyph: "↦", label: "H-Ray", title: "Horizontal Ray extending right (1 click)" },
   { id: "trendline", glyph: "╱", label: "Trendline", title: "Trendline (2 clicks)" },
   { id: "box", glyph: "▭", label: "Box", title: "Zone Box (2 clicks)" },
+  { id: "fib", glyph: "≡", label: "Fib / OTE", title: "Fib Retracement + OTE 0.618–0.786 (2 clicks)" },
   {
     id: "long_position",
     glyph: "▲",
@@ -25,11 +27,19 @@ const TOOLS: readonly ToolDef[] = [
     label: "Short Pos",
     title: "Short Position R:R Tool (1 click)",
   },
+  {
+    id: "measure",
+    glyph: "📏",
+    label: "Measure",
+    title: "Temporary Measure Ruler (2 clicks)",
+  },
 ];
 
 export function LeftRail() {
   const activeTool = useChartStore((s) => s.activeTool);
   const setActiveTool = useChartStore((s) => s.setActiveTool);
+  const magnetEnabled = useChartStore((s) => s.magnetEnabled);
+  const toggleMagnet = useChartStore((s) => s.toggleMagnet);
   const manualDrawings = useChartStore((s) => s.manualDrawings);
   const clearSymbolDrawings = useChartStore((s) => s.clearSymbolDrawings);
   const symbol = useChartStore((s) => s.symbol);
@@ -50,7 +60,7 @@ export function LeftRail() {
             }}
             style={{
               width: "34px",
-              height: "32px",
+              height: "30px",
               borderRadius: "4px",
               border: `1px solid ${isActive ? "#2962ff" : "transparent"}`,
               background: isActive ? "rgba(41, 98, 255, 0.22)" : "transparent",
@@ -62,7 +72,7 @@ export function LeftRail() {
                     : isActive
                       ? "#ffffff"
                       : "#9598a1",
-              fontSize: "14px",
+              fontSize: "13px",
               fontWeight: 700,
               cursor: "pointer",
               display: "flex",
@@ -86,6 +96,31 @@ export function LeftRail() {
 
       <button
         type="button"
+        aria-label="Wick Magnet"
+        aria-pressed={magnetEnabled}
+        title="Snap to Candle Wick / OHLC (Shortcut: M)"
+        onClick={() => {
+          toggleMagnet();
+        }}
+        style={{
+          width: "34px",
+          height: "30px",
+          borderRadius: "4px",
+          border: `1px solid ${magnetEnabled ? "#f7a600" : "transparent"}`,
+          background: magnetEnabled ? "rgba(247, 166, 0, 0.2)" : "transparent",
+          color: magnetEnabled ? "#f7a600" : "#9598a1",
+          fontSize: "13px",
+          cursor: "pointer",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        🧲
+      </button>
+
+      <button
+        type="button"
         aria-label="Clear Drawings"
         title={`Clear all manual drawings on ${symbol}`}
         disabled={manualDrawings.length === 0}
@@ -101,7 +136,7 @@ export function LeftRail() {
         }}
         style={{
           width: "34px",
-          height: "32px",
+          height: "30px",
           borderRadius: "4px",
           border: "1px solid transparent",
           background: "transparent",

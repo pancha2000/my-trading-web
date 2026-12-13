@@ -9,7 +9,10 @@ import type {
 } from "lightweight-charts";
 import {
   TIMEFRAME_SECONDS,
+  computeFibLevels,
+  computeMeasureMetrics,
   computePositionMetrics,
+  type DrawingPoint,
   type ManualDrawing,
   type Timeframe,
 } from "@trading-app/engine";
@@ -20,6 +23,12 @@ import {
 } from "./hitTest.js";
 
 type CanvasTarget = Parameters<IPrimitivePaneRenderer["draw"]>[0];
+
+export interface MeasureOverlay {
+  readonly p1: DrawingPoint;
+  readonly p2: DrawingPoint;
+  readonly barStepSec: number;
+}
 
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace("#", "");
@@ -40,9 +49,32 @@ function fmtPriceLabel(price: number): string {
   return price.toFixed(4);
 }
 
+function formatDurationCompact(sec: number): string {
+  if (sec <= 0) return "0m";
+  const mins = Math.round(sec / 60);
+  if (mins < 60) return `${String(mins)}m`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hours < 24) {
+    return remMins > 0 ? `${String(hours)}h ${String(remMins)}m` : `${String(hours)}h`;
+  }
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${String(days)}d ${String(remHours)}h` : `${String(days)}d`;
+}
+
 interface HlineGeo {
   readonly kind: "hline";
   readonly y: number;
+  readonly color: string;
+  readonly label: string;
+  readonly handles: readonly DrawingHandlePoint[];
+}
+
+interface HrayGeo {
+  readonly kind: "hray";
+  readonly x1: number;
+  readonly y1: number;
   readonly color: string;
   readonly label: string;
   readonly handles: readonly DrawingHandlePoint[];
@@ -72,6 +104,29 @@ interface BoxGeo {
   readonly handles: readonly DrawingHandlePoint[];
 }
 
+interface FibGeoLine {
+  readonly y: number;
+  readonly color: string;
+  readonly text: string;
+  readonly isOte: boolean;
+}
+
+interface FibGeo {
+  readonly kind: "fib";
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  readonly left: number;
+  readonly right: number;
+  readonly oteTop: number | null;
+  readonly oteBottom: number | null;
+  readonly levels: readonly FibGeoLine[];
+  readonly color: string;
+  readonly label: string;
+  readonly handles: readonly DrawingHandlePoint[];
+}
+
 interface PositionGeo {
   readonly kind: "position";
   readonly posKind: "long_position" | "short_position";
@@ -85,17 +140,38 @@ interface PositionGeo {
   readonly handles: readonly DrawingHandlePoint[];
 }
 
-type RenderedDrawingGeo = HlineGeo | TrendlineGeo | BoxGeo | PositionGeo;
+interface MeasureGeo {
+  readonly kind: "measure";
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  readonly isPositive: boolean;
+  readonly badge: string;
+}
+
+type RenderedDrawingGeo =
+  | HlineGeo
+  | HrayGeo
+  | TrendlineGeo
+  | BoxGeo
+  | FibGeo
+  | PositionGeo;
 
 class ManualDrawingsRenderer implements IPrimitivePaneRenderer {
   private readonly items: readonly RenderedDrawingGeo[];
+  private readonly measureGeo: MeasureGeo | null;
 
-  constructor(items: readonly RenderedDrawingGeo[]) {
+  constructor(
+    items: readonly RenderedDrawingGeo[],
+    measureGeo: MeasureGeo | null
+  ) {
     this.items = items;
+    this.measureGeo = measureGeo;
   }
 
   draw(target: CanvasTarget): void {
-    if (this.items.length === 0) return;
+    if (this.items.length === 0 && !this.measureGeo) return;
 
     target.useMediaCoordinateSpace(({ context, mediaSize }) => {
       context.save();
@@ -116,6 +192,23 @@ class ManualDrawingsRenderer implements IPrimitivePaneRenderer {
           context.textBaseline = "bottom";
           context.fillStyle = item.color;
           context.fillText(item.label, mediaSize.width - 8, item.y - 3);
+        } else if (item.kind === "hray") {
+          context.strokeStyle = item.color;
+          context.lineWidth = 1.5;
+          context.setLineDash([]);
+          context.beginPath();
+          context.moveTo(item.x1, item.y1);
+          context.lineTo(mediaSize.width, item.y1);
+          context.stroke();
+
+          context.fillStyle = item.color;
+          context.beginPath();
+          context.arc(item.x1, item.y1, 3, 0, Math.PI * 2);
+          context.fill();
+
+          context.textAlign = "right";
+          context.textBaseline = "bottom";
+          context.fillText(item.label, mediaSize.width - 8, item.y1 - 3);
         } else if (item.kind === "trendline") {
           context.strokeStyle = item.color;
           context.lineWidth = 1.75;
@@ -158,8 +251,44 @@ class ManualDrawingsRenderer implements IPrimitivePaneRenderer {
             context.textBaseline = "top";
             context.fillText(item.label, item.left + 6, item.top + 4);
           }
+        } else if (item.kind === "fib") {
+          if (item.oteTop !== null && item.oteBottom !== null) {
+            const top = Math.min(item.oteTop, item.oteBottom);
+            const height = Math.max(1, Math.abs(item.oteBottom - item.oteTop));
+            context.fillStyle = "rgba(247, 166, 0, 0.14)";
+            context.fillRect(item.left, top, item.right - item.left, height);
+          }
+
+          context.strokeStyle = hexToRgba(item.color, 0.65);
+          context.lineWidth = 1;
+          context.setLineDash([4, 3]);
+          context.beginPath();
+          context.moveTo(item.x1, item.y1);
+          context.lineTo(item.x2, item.y2);
+          context.stroke();
+          context.setLineDash([]);
+
+          for (const lv of item.levels) {
+            context.strokeStyle = lv.color;
+            context.lineWidth = lv.isOte ? 1.5 : 1;
+            context.beginPath();
+            context.moveTo(item.left, lv.y);
+            context.lineTo(item.right, lv.y);
+            context.stroke();
+
+            context.fillStyle = lv.color;
+            context.textAlign = "left";
+            context.textBaseline = "bottom";
+            context.fillText(lv.text, item.left + 4, lv.y - 2);
+          }
+
+          if (item.label) {
+            context.fillStyle = item.color;
+            context.textAlign = "right";
+            context.textBaseline = "top";
+            context.fillText(item.label, item.right - 4, Math.min(item.y1, item.y2) + 3);
+          }
         } else {
-          // TradingView-style Long / Short Position Tool
           const profitTop = Math.min(item.yEntry, item.yTp);
           const profitHeight = Math.max(1, Math.abs(item.yTp - item.yEntry));
           context.fillStyle = "rgba(38, 166, 154, 0.2)";
@@ -176,7 +305,6 @@ class ManualDrawingsRenderer implements IPrimitivePaneRenderer {
           context.lineWidth = 1;
           context.strokeRect(item.left, lossTop, item.width, lossHeight);
 
-          // Entry divider line
           context.strokeStyle = item.color;
           context.lineWidth = 1.5;
           context.beginPath();
@@ -184,7 +312,6 @@ class ManualDrawingsRenderer implements IPrimitivePaneRenderer {
           context.lineTo(item.left + item.width, item.yEntry);
           context.stroke();
 
-          // R:R badge pill
           const textWidth = context.measureText(item.badge).width;
           const pillW = textWidth + 10;
           const pillH = 16;
@@ -204,7 +331,6 @@ class ManualDrawingsRenderer implements IPrimitivePaneRenderer {
           context.fillText(item.badge, pillX + 5, pillY + pillH * 0.5);
         }
 
-        // Draw circular control handles when selected
         for (const h of item.handles) {
           context.fillStyle = "#ffffff";
           context.strokeStyle = item.color;
@@ -214,6 +340,46 @@ class ManualDrawingsRenderer implements IPrimitivePaneRenderer {
           context.fill();
           context.stroke();
         }
+      }
+
+      if (this.measureGeo) {
+        const m = this.measureGeo;
+        const left = Math.min(m.x1, m.x2);
+        const top = Math.min(m.y1, m.y2);
+        const width = Math.max(1, Math.abs(m.x2 - m.x1));
+        const height = Math.max(1, Math.abs(m.y2 - m.y1));
+        const strokeColor = m.isPositive ? "#2962ff" : "#ef5350";
+        const fillColor = m.isPositive
+          ? "rgba(41, 98, 255, 0.16)"
+          : "rgba(239, 83, 80, 0.16)";
+
+        context.fillStyle = fillColor;
+        context.fillRect(left, top, width, height);
+        context.strokeStyle = strokeColor;
+        context.lineWidth = 1;
+        context.setLineDash([]);
+        context.strokeRect(left, top, width, height);
+
+        context.setLineDash([4, 3]);
+        context.beginPath();
+        context.moveTo(m.x1, m.y1);
+        context.lineTo(m.x2, m.y2);
+        context.stroke();
+        context.setLineDash([]);
+
+        const midX = (m.x1 + m.x2) * 0.5;
+        const midY = (m.y1 + m.y2) * 0.5;
+        const textWidth = context.measureText(m.badge).width;
+        const pillW = textWidth + 14;
+        const pillH = 20;
+        const pillX = Math.max(4, Math.min(mediaSize.width - pillW - 4, midX - pillW * 0.5));
+        const pillY = Math.max(4, Math.min(mediaSize.height - pillH - 4, midY - pillH * 0.5));
+        context.fillStyle = strokeColor;
+        context.fillRect(pillX, pillY, pillW, pillH);
+        context.fillStyle = "#ffffff";
+        context.textAlign = "center";
+        context.textBaseline = "middle";
+        context.fillText(m.badge, pillX + pillW * 0.5, pillY + pillH * 0.5);
       }
 
       context.restore();
@@ -233,7 +399,10 @@ class ManualDrawingsPaneView implements IPrimitivePaneView {
   }
 
   renderer(): IPrimitivePaneRenderer {
-    return new ManualDrawingsRenderer(this.primitive.computeGeometry());
+    return new ManualDrawingsRenderer(
+      this.primitive.computeGeometry(),
+      this.primitive.computeMeasureGeometry()
+    );
   }
 }
 
@@ -243,6 +412,7 @@ export class ManualDrawingsPrimitive implements ISeriesPrimitive {
   private drawings: readonly ManualDrawing[] = [];
   private draft: ManualDrawing | null = null;
   private selectedId: string | null = null;
+  private measureOverlay: MeasureOverlay | null = null;
   private timeframe: Timeframe = "1h";
   private lastCandleTime = 0;
   private lastLogicalIndex: number | null = null;
@@ -267,6 +437,7 @@ export class ManualDrawingsPrimitive implements ISeriesPrimitive {
     readonly drawings: readonly ManualDrawing[];
     readonly draft: ManualDrawing | null;
     readonly selectedId: string | null;
+    readonly measureOverlay?: MeasureOverlay | null;
     readonly timeframe: Timeframe;
     readonly lastCandleTime: number;
     readonly lastLogicalIndex: number | null;
@@ -274,6 +445,7 @@ export class ManualDrawingsPrimitive implements ISeriesPrimitive {
     this.drawings = input.drawings;
     this.draft = input.draft;
     this.selectedId = input.selectedId;
+    this.measureOverlay = input.measureOverlay ?? null;
     this.timeframe = input.timeframe;
     this.lastCandleTime = input.lastCandleTime;
     this.lastLogicalIndex = input.lastLogicalIndex;
@@ -297,10 +469,9 @@ export class ManualDrawingsPrimitive implements ISeriesPrimitive {
         barSec > 0
       ) {
         const logicalOffset = (timeSec - this.lastCandleTime) / barSec;
-        const coord = timeScale.logicalToCoordinate(
+        return timeScale.logicalToCoordinate(
           (this.lastLogicalIndex + logicalOffset) as Logical
         );
-        return coord;
       }
       return null;
     };
@@ -309,6 +480,32 @@ export class ManualDrawingsPrimitive implements ISeriesPrimitive {
       series.priceToCoordinate(price);
 
     return { timeToX, priceToY, mediaWidth };
+  }
+
+  computeMeasureGeometry(): MeasureGeo | null {
+    if (!this.measureOverlay) return null;
+    const mapper = this.createMapper();
+    if (!mapper) return null;
+    const { p1, p2, barStepSec } = this.measureOverlay;
+    const x1 = mapper.timeToX(p1.time);
+    const y1 = mapper.priceToY(p1.price);
+    const x2 = mapper.timeToX(p2.time);
+    const y2 = mapper.priceToY(p2.price);
+    if (x1 === null || y1 === null || x2 === null || y2 === null) return null;
+
+    const metrics = computeMeasureMetrics(p1, p2, barStepSec);
+    const sign = metrics.priceDiff >= 0 ? "+" : "";
+    const badge = `${sign}${metrics.priceDiffPct.toFixed(2)}% (${sign}${fmtPriceLabel(metrics.priceDiff)}) · ${String(metrics.barCount)} bars · ${formatDurationCompact(metrics.durationSec)}`;
+
+    return {
+      kind: "measure",
+      x1,
+      y1,
+      x2,
+      y2,
+      isPositive: metrics.priceDiff >= 0,
+      badge,
+    };
   }
 
   computeGeometry(): RenderedDrawingGeo[] {
@@ -335,6 +532,21 @@ export class ManualDrawingsPrimitive implements ISeriesPrimitive {
         out.push({
           kind: "hline",
           y,
+          color: d.color,
+          label,
+          handles,
+        });
+      } else if (p.kind === "hray") {
+        const x1 = mapper.timeToX(p.p1.time);
+        const y1 = mapper.priceToY(p.p1.price);
+        if (x1 === null || y1 === null) continue;
+        const label = d.label
+          ? `${d.label} (${fmtPriceLabel(p.p1.price)})`
+          : fmtPriceLabel(p.p1.price);
+        out.push({
+          kind: "hray",
+          x1,
+          y1,
           color: d.color,
           label,
           handles,
@@ -380,6 +592,52 @@ export class ManualDrawingsPrimitive implements ISeriesPrimitive {
           top,
           width,
           height,
+          color: d.color,
+          label: d.label,
+          handles,
+        });
+      } else if (p.kind === "fib") {
+        const x1 = mapper.timeToX(p.p1.time);
+        const y1 = mapper.priceToY(p.p1.price);
+        const x2 = mapper.timeToX(p.p2.time);
+        const y2 = mapper.priceToY(p.p2.price);
+        if (x1 === null || y1 === null || x2 === null || y2 === null) continue;
+        const left = Math.min(x1, x2);
+        const right = Math.max(left + 48, Math.max(x1, x2));
+        const fibLevels = computeFibLevels(p.p1.price, p.p2.price);
+        const levelLines: FibGeoLine[] = [];
+        let oteTop: number | null = null;
+        let oteBottom: number | null = null;
+
+        for (const lv of fibLevels) {
+          const yLv = mapper.priceToY(lv.price);
+          if (yLv === null) continue;
+          if (lv.ratio === 0.618) oteTop = yLv;
+          if (lv.ratio === 0.786) oteBottom = yLv;
+          const color = lv.isOte
+            ? "#f7a600"
+            : lv.ratio === 0.5
+              ? "#26c6da"
+              : d.color;
+          levelLines.push({
+            y: yLv,
+            color,
+            text: `${lv.label} (${fmtPriceLabel(lv.price)})`,
+            isOte: lv.isOte,
+          });
+        }
+
+        out.push({
+          kind: "fib",
+          x1,
+          y1,
+          x2,
+          y2,
+          left,
+          right,
+          oteTop,
+          oteBottom,
+          levels: levelLines,
           color: d.color,
           label: d.label,
           handles,

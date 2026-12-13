@@ -199,4 +199,131 @@ describe("chart pointer hitTest", () => {
       expect(tlAutoHit.pinInput.payload.shape).toBe("trendline");
     }
   });
+
+  it("detects hray and fib body hits and handle hits", () => {
+    const hray: ManualDrawing = {
+      id: "draw:hray:1",
+      symbol: "BTCUSDT",
+      sourceTf: "1h",
+      kind: "hray",
+      color: "#2962ff",
+      label: "Support Ray",
+      locked: false,
+      visibility: "all",
+      payload: { kind: "hray", p1: { time: 2000, price: 250 } }, // x1=100, y1=250
+      createdAt: 1000,
+      updatedAt: 1000,
+    };
+
+    const fib: ManualDrawing = {
+      id: "draw:fib:1",
+      symbol: "BTCUSDT",
+      sourceTf: "4h",
+      kind: "fib",
+      color: "#f7a600",
+      label: "Fib OTE",
+      locked: false,
+      visibility: "all",
+      payload: {
+        kind: "fib",
+        p1: { time: 1500, price: 100 }, // x=50, y=400
+        p2: { time: 3500, price: 200 }, // x=250, y=300
+      },
+      createdAt: 1000,
+      updatedAt: 1000,
+    };
+
+    // Before hray p1 (x=50 < 100): no hit
+    expect(
+      hitTestChartPoint({
+        x: 50,
+        y: 250,
+        symbol: "BTCUSDT",
+        timeframe: "1h",
+        mapper,
+        drawings: [hray],
+        selectedDrawingId: null,
+        pinnedItems: [],
+        autoSrZones: [],
+        autoTrendlines: [],
+        autoObs: [],
+        autoFvgs: [],
+        autoVp: null,
+      })
+    ).toBeNull();
+
+    // Along hray extending right (x=450, y=253): body hit
+    const hrayHit = hitTestChartPoint({
+      x: 450,
+      y: 253,
+      symbol: "BTCUSDT",
+      timeframe: "1h",
+      mapper,
+      drawings: [hray],
+      selectedDrawingId: null,
+      pinnedItems: [],
+      autoSrZones: [],
+      autoTrendlines: [],
+      autoObs: [],
+      autoFvgs: [],
+      autoVp: null,
+    });
+    expect(hrayHit?.kind).toBe("drawing");
+
+    // Selected hray p1 handle hit (x=102, y=252)
+    const hrayHandle = hitTestChartPoint({
+      x: 102,
+      y: 252,
+      symbol: "BTCUSDT",
+      timeframe: "1h",
+      mapper,
+      drawings: [hray],
+      selectedDrawingId: "draw:hray:1",
+      pinnedItems: [],
+      autoSrZones: [],
+      autoTrendlines: [],
+      autoObs: [],
+      autoFvgs: [],
+      autoVp: null,
+    });
+    expect(hrayHandle?.kind).toBe("handle");
+    if (hrayHandle?.kind === "handle") expect(hrayHandle.handle).toBe("p1");
+
+    // Fib handle hit at p2 (x=252, y=298)
+    const fibHandle = hitTestChartPoint({
+      x: 252,
+      y: 298,
+      symbol: "BTCUSDT",
+      timeframe: "1h",
+      mapper,
+      drawings: [fib],
+      selectedDrawingId: "draw:fib:1",
+      pinnedItems: [],
+      autoSrZones: [],
+      autoTrendlines: [],
+      autoObs: [],
+      autoFvgs: [],
+      autoVp: null,
+    });
+    expect(fibHandle?.kind).toBe("handle");
+    if (fibHandle?.kind === "handle") expect(fibHandle.handle).toBe("p2");
+
+    // Fib body hit (inside box x=150, y=350)
+    const fibBody = hitTestChartPoint({
+      x: 150,
+      y: 350,
+      symbol: "BTCUSDT",
+      timeframe: "1h",
+      mapper,
+      drawings: [fib],
+      selectedDrawingId: null,
+      pinnedItems: [],
+      autoSrZones: [],
+      autoTrendlines: [],
+      autoObs: [],
+      autoFvgs: [],
+      autoVp: null,
+    });
+    expect(fibBody?.kind).toBe("drawing");
+  });
 });

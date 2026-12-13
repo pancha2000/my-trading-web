@@ -36,6 +36,7 @@ import {
   selectTopSrZones,
   selectTopTrendlines,
   selectTradeSetups,
+  translateDrawingPayload,
   type BreakerBlock,
   type Candle,
   type DrawingPoint,
@@ -139,6 +140,85 @@ function makeDrawingId(kind: string): string {
   return `draw:${kind}:${String(Date.now())}:${rand}`;
 }
 
+export function snapPointToCandleWick(
+  point: DrawingPoint,
+  candles: readonly Candle[],
+  priceToY: (price: number) => number | null,
+  enabled: boolean,
+  barStepSec = 0
+): DrawingPoint {
+  if (!enabled || candles.length === 0) return point;
+
+  // Binary search closest candle by timestamp
+  let lo = 0;
+  let hi = candles.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    const cMid = candles[mid];
+    if (!cMid) break;
+    if (cMid.time < point.time) lo = mid + 1;
+    else hi = mid;
+  }
+
+  let best = candles[lo];
+  if (lo > 0) {
+    const prev = candles[lo - 1];
+    if (
+      prev &&
+      best &&
+      Math.abs(prev.time - point.time) < Math.abs(best.time - point.time)
+    ) {
+      best = prev;
+    }
+  }
+  if (!best) return point;
+  if (barStepSec > 0 && Math.abs(best.time - point.time) > barStepSec * 2) {
+    return point;
+  }
+
+  const yCursor = priceToY(point.price);
+  const wicks = [best.high, best.low];
+  const allOhlc = [best.high, best.low, best.open, best.close];
+
+  let bestPrice = point.price;
+  let bestDist = Infinity;
+
+  if (yCursor !== null) {
+    for (const wp of wicks) {
+      const yWick = priceToY(wp);
+      if (yWick !== null) {
+        const d = Math.abs(yCursor - yWick);
+        if (d <= 14 && d < bestDist) {
+          bestDist = d;
+          bestPrice = wp;
+        }
+      }
+    }
+    if (!Number.isFinite(bestDist)) {
+      for (const op of allOhlc) {
+        const yO = priceToY(op);
+        if (yO !== null) {
+          const d = Math.abs(yCursor - yO);
+          if (d < bestDist) {
+            bestDist = d;
+            bestPrice = op;
+          }
+        }
+      }
+    }
+  } else {
+    for (const op of allOhlc) {
+      const d = Math.abs(point.price - op);
+      if (d < bestDist) {
+        bestDist = d;
+        bestPrice = op;
+      }
+    }
+  }
+
+  return { time: best.time, price: bestPrice };
+}
+
 function toChartTime(sec: number): UTCTimestamp {
   return sec as UTCTimestamp;
 }
@@ -198,6 +278,8 @@ export function ChartCanvas() {
   const createDrawing = useChartStore((s) => s.createDrawing);
   const updateDrawing = useChartStore((s) => s.updateDrawing);
   const removeDrawing = useChartStore((s) => s.removeDrawing);
+  const magnetEnabled = useChartStore((s) => s.magnetEnabled);
+  const toggleMagnet = useChartStore((s) => s.toggleMagnet);
 
   const isInspectActive =
     chartMode === "inspect" &&
@@ -274,10 +356,29 @@ export function ChartCanvas() {
   );
   const workerClientRef = useRef<AnalysisWorkerClient | null>(null);
   const draftDrawingRef = useRef<ManualDrawing | null>(null);
-  const dragStateRef = useRef<{
-    readonly handle: DrawingHandleKey;
-    latestDrawing: ManualDrawing;
+  const measureRef = useRef<{
+    p1: DrawingPoint;
+    p2: DrawingPoint;
+    locked: boolean;
   } | null>(null);
+  const dragStateRef = useRef<
+    | {
+        readonly kind: "handle";
+        readonly handle: DrawingHandleKey;
+        latestDrawing: ManualDrawing;
+      }
+    | {
+        readonly kind: "move";
+        readonly originDrawing: ManualDrawing;
+        readonly startTimeSec: number;
+        readonly startPrice: number;
+        readonly startX: number;
+        readonly startY: number;
+        moved: boolean;
+        latestDrawing: ManualDrawing;
+      }
+    | null
+  >(null);
   const pointerDownPosRef = useRef<{ readonly x: number; readonly y: number } | null>(
     null
   );
@@ -1504,6 +1605,7 @@ export function ChartCanvas() {
     void loadPins(symbol);
     void loadDrawings(symbol);
     draftDrawingRef.current = null;
+    measureRef.current = null;
     dragStateRef.current = null;
     setSelectedHit(null);
   }, [symbol, loadPins, loadDrawings]);
@@ -1518,10 +1620,18 @@ export function ChartCanvas() {
       );
     const totalBars = candlesRef.current.length;
     const lastBar = candlesRef.current[totalBars - 1];
+    const barStepSec = TIMEFRAME_SECONDS[timeframe];
     manualDrawingsPrimitiveRef.current?.setState({
       drawings: visible,
       draft: draftDrawingRef.current,
       selectedId: selectedDrawingId,
+      measureOverlay: measureRef.current
+        ? {
+            p1: measureRef.current.p1,
+            p2: measureRef.current.p2,
+            barStepSec,
+          }
+        : null,
       timeframe,
       lastCandleTime: lastBar?.time ?? 0,
       lastLogicalIndex: totalBars > 0 ? totalBars - 1 : null,
@@ -1577,13 +1687,26 @@ export function ChartCanvas() {
     [timeframe]
   );
 
+  const snapChartPoint = useCallback(
+    (pt: DrawingPoint): DrawingPoint =>
+      snapPointToCandleWick(
+        pt,
+        candlesRef.current,
+        (pr) => candleSeriesRef.current?.priceToCoordinate(pr) ?? null,
+        magnetEnabled,
+        TIMEFRAME_SECONDS[timeframe]
+      ),
+    [magnetEnabled, timeframe]
+  );
+
   const applyHandleDragPoint = useCallback(
     (
       drawing: ManualDrawing,
       handle: DrawingHandleKey,
-      pt: DrawingPoint
+      rawPt: DrawingPoint
     ): ManualDrawing => {
       const barSec = TIMEFRAME_SECONDS[timeframe];
+      const pt = snapChartPoint(rawPt);
       const p = drawing.payload;
       if (p.kind === "hline") {
         return {
@@ -1591,16 +1714,13 @@ export function ChartCanvas() {
           payload: { kind: "hline", price: pt.price },
         };
       }
-      if (p.kind === "trendline") {
+      if (p.kind === "hray") {
         return {
           ...drawing,
-          payload:
-            handle === "p1"
-              ? { ...p, p1: pt }
-              : { ...p, p2: pt },
+          payload: { kind: "hray", p1: pt },
         };
       }
-      if (p.kind === "box") {
+      if (p.kind === "trendline" || p.kind === "box" || p.kind === "fib") {
         return {
           ...drawing,
           payload: handle === "p1" ? { ...p, p1: pt } : { ...p, p2: pt },
@@ -1644,10 +1764,10 @@ export function ChartCanvas() {
         },
       };
     },
-    [timeframe]
+    [timeframe, snapChartPoint]
   );
 
-  // Escape & Delete/Backspace keyboard shortcuts
+  // Escape, Delete/Backspace, and M (Magnet) keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -1656,8 +1776,9 @@ export function ChartCanvas() {
         tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 
       if (e.key === "Escape") {
-        if (draftDrawingRef.current) {
+        if (draftDrawingRef.current || measureRef.current) {
           draftDrawingRef.current = null;
+          measureRef.current = null;
           syncManualDrawingsPrimitive();
         }
         if (activeTool !== "pointer") {
@@ -1666,6 +1787,18 @@ export function ChartCanvas() {
           setSelectedDrawingId(null);
           setSelectedHit(null);
         }
+        return;
+      }
+
+      if (
+        !isEditingInput &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (e.key === "m" || e.key === "M")
+      ) {
+        e.preventDefault();
+        toggleMagnet();
         return;
       }
 
@@ -1689,24 +1822,47 @@ export function ChartCanvas() {
     setActiveTool,
     setSelectedDrawingId,
     removeDrawing,
+    toggleMagnet,
     syncManualDrawingsPrimitive,
   ]);
 
-  // Global pointermove / pointerup during active handle drag
+  // Global pointermove / pointerup during active handle or whole-body drag
   useEffect(() => {
     const onWindowPointerMove = (e: PointerEvent) => {
       const drag = dragStateRef.current;
       const el = containerRef.current;
       if (!drag || !el) return;
       const rect = el.getBoundingClientRect();
-      const pt = screenToChartPoint(e.clientX - rect.left, e.clientY - rect.top);
-      if (!pt) return;
-      drag.latestDrawing = applyHandleDragPoint(
-        drag.latestDrawing,
-        drag.handle,
-        pt
-      );
-      syncManualDrawingsPrimitive();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const rawPt = screenToChartPoint(x, y);
+      if (!rawPt) return;
+
+      if (drag.kind === "handle") {
+        drag.latestDrawing = applyHandleDragPoint(
+          drag.latestDrawing,
+          drag.handle,
+          rawPt
+        );
+        syncManualDrawingsPrimitive();
+      } else {
+        if (!drag.moved && Math.hypot(x - drag.startX, y - drag.startY) > 3) {
+          drag.moved = true;
+        }
+        if (drag.moved) {
+          const deltaTimeSec = rawPt.time - drag.startTimeSec;
+          const deltaPrice = rawPt.price - drag.startPrice;
+          drag.latestDrawing = {
+            ...drag.originDrawing,
+            payload: translateDrawingPayload(
+              drag.originDrawing.payload,
+              deltaTimeSec,
+              deltaPrice
+            ),
+          };
+          syncManualDrawingsPrimitive();
+        }
+      }
     };
 
     const onWindowPointerUp = () => {
@@ -1714,8 +1870,10 @@ export function ChartCanvas() {
       if (!drag) return;
       dragStateRef.current = null;
       chartRef.current?.applyOptions({ handleScroll: true, handleScale: true });
-      const finalDrawing = drag.latestDrawing;
-      void updateDrawing(finalDrawing.id, toDrawingUpsertInput(finalDrawing));
+      if (drag.kind === "handle" || drag.moved) {
+        const finalDrawing = drag.latestDrawing;
+        void updateDrawing(finalDrawing.id, toDrawingUpsertInput(finalDrawing));
+      }
     };
 
     window.addEventListener("pointermove", onWindowPointerMove);
@@ -1738,8 +1896,22 @@ export function ChartCanvas() {
     const y = e.clientY - rect.top;
 
     if (activeTool !== "pointer") {
-      const pt = screenToChartPoint(x, y);
-      if (!pt) return;
+      const rawPt = screenToChartPoint(x, y);
+      if (!rawPt) return;
+      const pt = snapChartPoint(rawPt);
+
+      if (activeTool === "measure") {
+        const cur = measureRef.current;
+        if (!cur || cur.locked) {
+          measureRef.current = { p1: pt, p2: pt, locked: false };
+          syncManualDrawingsPrimitive();
+        } else {
+          measureRef.current = { p1: cur.p1, p2: pt, locked: true };
+          syncManualDrawingsPrimitive();
+          setActiveTool("pointer");
+        }
+        return;
+      }
 
       if (activeTool === "hline") {
         const id = makeDrawingId("hline");
@@ -1753,6 +1925,27 @@ export function ChartCanvas() {
           locked: false,
           visibility: "all",
           payload: { kind: "hline", price: pt.price },
+        };
+        void createDrawing(input).then((saved) => {
+          if (saved) setSelectedDrawingId(saved.id);
+        });
+        setActiveTool("pointer");
+        setSelectedHit(null);
+        return;
+      }
+
+      if (activeTool === "hray") {
+        const id = makeDrawingId("hray");
+        const input: DrawingUpsertInput = {
+          id,
+          symbol,
+          sourceTf: timeframe,
+          kind: "hray",
+          color: "#2962ff",
+          label: "",
+          locked: false,
+          visibility: "all",
+          payload: { kind: "hray", p1: pt },
         };
         void createDrawing(input).then((saved) => {
           if (saved) setSelectedDrawingId(saved.id);
@@ -1806,7 +1999,7 @@ export function ChartCanvas() {
         return;
       }
 
-      // 2-click tool: trendline or box
+      // 2-click tools: trendline, box, fib
       if (!draftDrawingRef.current) {
         const id = makeDrawingId(activeTool);
         draftDrawingRef.current = {
@@ -1814,14 +2007,16 @@ export function ChartCanvas() {
           symbol,
           sourceTf: timeframe,
           kind: activeTool,
-          color: "#2962ff",
+          color: activeTool === "fib" ? "#f7a600" : "#2962ff",
           label: "",
           locked: false,
           visibility: "all",
           payload:
             activeTool === "trendline"
               ? { kind: "trendline", p1: pt, p2: pt, extendRight: false }
-              : { kind: "box", p1: pt, p2: pt },
+              : activeTool === "fib"
+                ? { kind: "fib", p1: pt, p2: pt }
+                : { kind: "box", p1: pt, p2: pt },
           createdAt: Date.now(),
           updatedAt: Date.now(),
         };
@@ -1831,11 +2026,8 @@ export function ChartCanvas() {
       } else {
         const draft = draftDrawingRef.current;
         const p = draft.payload;
-        if (p.kind === "trendline" || p.kind === "box") {
-          const finalPayload =
-            p.kind === "trendline"
-              ? { ...p, p2: pt }
-              : { ...p, p2: pt };
+        if (p.kind === "trendline" || p.kind === "box" || p.kind === "fib") {
+          const finalPayload = { ...p, p2: pt };
           const finished: DrawingUpsertInput = {
             ...toDrawingUpsertInput(draft),
             payload: finalPayload,
@@ -1851,9 +2043,15 @@ export function ChartCanvas() {
       return;
     }
 
-    // Pointer mode: check handle hit first
+    // Clear pinned measure ruler on next pointer click
+    if (measureRef.current?.locked) {
+      measureRef.current = null;
+      syncManualDrawingsPrimitive();
+    }
+
+    // Pointer mode: check handle hit first, then drawing body (whole-body move)
     const mapper = manualDrawingsPrimitiveRef.current?.createMapper();
-    if (mapper && selectedDrawingId) {
+    if (mapper) {
       const hit = hitTestChartPoint({
         x,
         y,
@@ -1863,11 +2061,11 @@ export function ChartCanvas() {
         drawings: manualDrawings,
         selectedDrawingId,
         pinnedItems: showPinned ? evaluatedPinnedItems : [],
-        autoSrZones: visibleAutoRef.current.srZones,
-        autoTrendlines: visibleAutoRef.current.trendlines,
-        autoObs: visibleAutoRef.current.obs,
-        autoFvgs: visibleAutoRef.current.fvgs,
-        autoVp: visibleAutoRef.current.vp,
+        autoSrZones: activeInspect ? [] : visibleAutoRef.current.srZones,
+        autoTrendlines: activeInspect ? [] : visibleAutoRef.current.trendlines,
+        autoObs: activeInspect ? [] : visibleAutoRef.current.obs,
+        autoFvgs: activeInspect ? [] : visibleAutoRef.current.fvgs,
+        autoVp: activeInspect ? null : visibleAutoRef.current.vp,
       });
       if (hit?.kind === "handle") {
         e.preventDefault();
@@ -1876,9 +2074,35 @@ export function ChartCanvas() {
           handleScale: false,
         });
         dragStateRef.current = {
+          kind: "handle",
           handle: hit.handle,
           latestDrawing: hit.drawing,
         };
+        return;
+      }
+      if (hit?.kind === "drawing") {
+        setSelectedDrawingId(hit.drawing.id);
+        setSelectedHit(null);
+        if (!hit.drawing.locked) {
+          const startPt = screenToChartPoint(x, y);
+          if (startPt) {
+            e.preventDefault();
+            chartRef.current?.applyOptions({
+              handleScroll: false,
+              handleScale: false,
+            });
+            dragStateRef.current = {
+              kind: "move",
+              originDrawing: hit.drawing,
+              startTimeSec: startPt.time,
+              startPrice: startPt.price,
+              startX: x,
+              startY: y,
+              moved: false,
+              latestDrawing: hit.drawing,
+            };
+          }
+        }
         return;
       }
     }
@@ -1887,13 +2111,29 @@ export function ChartCanvas() {
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+
+    if (measureRef.current && !measureRef.current.locked) {
+      const rawPt = screenToChartPoint(x, y);
+      if (rawPt) {
+        measureRef.current = {
+          ...measureRef.current,
+          p2: snapChartPoint(rawPt),
+        };
+        syncManualDrawingsPrimitive();
+      }
+      return;
+    }
+
     const draft = draftDrawingRef.current;
     if (!draft) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const pt = screenToChartPoint(e.clientX - rect.left, e.clientY - rect.top);
-    if (!pt) return;
+    const rawPt = screenToChartPoint(x, y);
+    if (!rawPt) return;
+    const pt = snapChartPoint(rawPt);
     const p = draft.payload;
-    if (p.kind === "trendline" || p.kind === "box") {
+    if (p.kind === "trendline" || p.kind === "box" || p.kind === "fib") {
       draftDrawingRef.current = {
         ...draft,
         payload: { ...p, p2: pt },
