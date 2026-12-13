@@ -9,6 +9,7 @@ function formatTimeframeLabel(tf: Timeframe): string {
 export interface TopBarProps {
   readonly onOpenScanner?: () => void;
   readonly onOpenTrades?: () => void;
+  readonly onOpenGuide?: () => void;
   readonly onOpenReplay?: () => void;
   readonly onOpenBacktest?: () => void;
 }
@@ -16,6 +17,7 @@ export interface TopBarProps {
 export function TopBar({
   onOpenScanner,
   onOpenTrades,
+  onOpenGuide,
   onOpenReplay,
   onOpenBacktest,
 }: TopBarProps) {
@@ -223,6 +225,19 @@ export function TopBar({
             title="Open Paper / Trade Monitor & Journal"
           >
             Trades
+          </a>
+        )}
+        {onOpenGuide && (
+          <a
+            href="/guide"
+            className="tv-scale-btn tv-replay-link"
+            onClick={(e) => {
+              e.preventDefault();
+              onOpenGuide();
+            }}
+            title="Open Bot API & Strategy Documentation Guide"
+          >
+            Guide
           </a>
         )}
         {onOpenBacktest && (

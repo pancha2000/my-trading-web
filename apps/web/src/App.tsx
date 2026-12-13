@@ -10,6 +10,7 @@ import { ReplayView } from "./components/ReplayView.js";
 import { BacktestView } from "./components/BacktestView.js";
 import { ScannerView } from "./components/ScannerView.js";
 import { TradesView } from "./components/TradesView.js";
+import { GuideView } from "./components/GuideView.js";
 
 const SYMBOLS_REFRESH_MS = 60 * 60 * 1000;
 const TIME_SYNC_MS = 60 * 1000;
@@ -139,6 +140,22 @@ export function App() {
         onBackToChart={() => {
           navigate("/");
         }}
+        onOpenGuide={() => {
+          navigate("/guide");
+        }}
+      />
+    );
+  }
+
+  if (pathname === "/guide") {
+    return (
+      <GuideView
+        onBackToChart={() => {
+          navigate("/");
+        }}
+        onOpenTrades={() => {
+          navigate("/trades");
+        }}
       />
     );
   }
@@ -151,6 +168,9 @@ export function App() {
         }}
         onOpenTrades={() => {
           navigate("/trades");
+        }}
+        onOpenGuide={() => {
+          navigate("/guide");
         }}
         onOpenReplay={() => {
           navigate("/dev/replay");

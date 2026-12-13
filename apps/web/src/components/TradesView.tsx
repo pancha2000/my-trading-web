@@ -14,6 +14,7 @@ import type { JournalStats, TrackedTrade } from "@trading-app/engine";
 
 interface TradesViewProps {
   readonly onBackToChart: () => void;
+  readonly onOpenGuide?: () => void;
 }
 
 type TradesTab = "open" | "history";
@@ -46,7 +47,7 @@ function statusPillStyle(status: TrackedTrade["status"]): {
   return { bg: "rgba(247, 166, 0, 0.16)", fg: "#f7a600" };
 }
 
-export function TradesView({ onBackToChart }: TradesViewProps) {
+export function TradesView({ onBackToChart, onOpenGuide }: TradesViewProps) {
   const authStatus = useChartStore((s) => s.authStatus);
   const setSymbol = useChartStore((s) => s.setSymbol);
   const setTimeframe = useChartStore((s) => s.setTimeframe);
@@ -825,7 +826,25 @@ export function TradesView({ onBackToChart }: TradesViewProps) {
                   Bot API Keys (`/api/bot/*`)
                 </h2>
                 <div style={{ fontSize: "11px", color: "#9598a1", marginTop: "2px" }}>
-                  Authenticate external WhatsApp/Telegram bots via `x-bot-key` or `Authorization: Bearer`.
+                  Authenticate external WhatsApp/Telegram bots via `x-bot-key` or `Authorization: Bearer`.{" "}
+                  <a
+                    href="/guide"
+                    onClick={(e) => {
+                      if (onOpenGuide) {
+                        e.preventDefault();
+                        setKeysModalOpen(false);
+                        onOpenGuide();
+                      }
+                    }}
+                    style={{
+                      color: "#70a2ff",
+                      textDecoration: "underline",
+                      fontWeight: 600,
+                      marginLeft: "4px",
+                    }}
+                  >
+                    Open Full Bot API Guide →
+                  </a>
                 </div>
               </div>
               <button
