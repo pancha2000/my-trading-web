@@ -12,8 +12,11 @@ import {
   TIMEFRAME_SECONDS,
   computeJournalStats,
   evaluateWalkForwardComparisonMatrix,
+  formatTradeSignalMessage,
+  formatTradeUpdateMessage,
   isTimeframe,
   runBacktestSuite,
+  watchPlanToInspectEntry,
   type BacktestParams,
   type BacktestSuiteOptions,
   type Candle,
@@ -33,7 +36,9 @@ import {
   parsePremiumIndex,
 } from "./binance.js";
 import { TtlCache } from "./cache.js";
-import { createOwnerAuth } from "./auth.js";
+import { createBotAuth, createOwnerAuth } from "./auth.js";
+import { createBotEventService } from "./botEvents.js";
+import { BotKeyValidationError, createBotKeysStore } from "./botKeys.js";
 import {
   getOrComputeDailyBtcBias,
   startDailyBtcBiasScheduler,
@@ -45,7 +50,9 @@ import { createPinsStore } from "./pins.js";
 import { PinValidationError } from "./pins.js";
 import {
   createScreenerService,
+  evaluateAPlusAutoSignals,
   startScannerPrewarmScheduler,
+  type APlusSignalCandidate,
 } from "./screener.js";
 import {
   TradeValidationError,
@@ -55,7 +62,10 @@ import {
 } from "./trades.js";
 import type { DerivativesSnapshot, SymbolInfo } from "./types.js";
 
-export type FetchLike = (url: string) => Promise<{
+export type FetchLike = (
+  url: string,
+  init?: RequestInit
+) => Promise<{
   ok: boolean;
   status: number;
   json(): Promise<unknown>;
@@ -70,6 +80,10 @@ export interface ServerOptions {
   readonly ownerPassword?: string;
   readonly authSecret?: string;
   readonly enableScheduler?: boolean;
+  readonly botApiKey?: string;
+  readonly webhookUrl?: string;
+  readonly webhookSecret?: string;
+  readonly maxDailySignals?: number;
 }
 
 interface SymbolsPayload {
@@ -123,9 +137,23 @@ export function createApp(options: ServerOptions = {}) {
   const pinsStore = createPinsStore(db);
   const drawingsStore = createDrawingsStore(db);
   const tradesStore = createTradesStore(db);
+  const botKeysStore = createBotKeysStore(db);
   const ownerAuth = createOwnerAuth({
     ownerPassword: options.ownerPassword,
     authSecret: options.authSecret,
+    now,
+  });
+  const botAuth = createBotAuth({
+    botApiKey: options.botApiKey,
+    botKeysStore,
+    ownerAuth,
+    now,
+  });
+  const botEvents = createBotEventService(db, {
+    webhookUrl: options.webhookUrl,
+    webhookSecret: options.webhookSecret,
+    maxDailySignals: options.maxDailySignals,
+    fetcher,
     now,
   });
 
@@ -154,7 +182,7 @@ export function createApp(options: ServerOptions = {}) {
     );
     res.setHeader(
       "Access-Control-Allow-Headers",
-      "Content-Type, Authorization"
+      "Content-Type, Authorization, X-Bot-Key"
     );
     res.setHeader("Access-Control-Allow-Credentials", "true");
     if (req.method === "OPTIONS") {
@@ -1061,11 +1089,155 @@ export function createApp(options: ServerOptions = {}) {
   const tradeMonitorService = createTradeMonitorService(tradesStore, {
     fetchSeries,
     now,
+    onTradeUpdated: (prev, next, currentPrice) => {
+      if (prev.status === "pending" && next.status === "active") {
+        const msg = `🟢 *${next.symbol} ${next.direction.toUpperCase()} ENTRY 1 FILLED* @ ${String(next.effectiveEntry)} (Live @ ${String(currentPrice)})`;
+        botEvents.publishEvent({
+          dedupeKey: `trade:${next.id}:filled`,
+          eventType: "trade_update",
+          symbol: next.symbol,
+          severity: "info",
+          textMessage: msg,
+          payload: {
+            tradeId: next.id,
+            status: next.status,
+            effectiveEntry: next.effectiveEntry,
+            currentPrice,
+          },
+        });
+      }
+      if (!prev.zone2Filled && next.zone2Filled) {
+        const msg = `📥 *${next.symbol} ${next.direction.toUpperCase()} ZONE 2 (DCA) FILLED* -> Avg Entry ${String(next.effectiveEntry)}`;
+        botEvents.publishEvent({
+          dedupeKey: `trade:${next.id}:zone2`,
+          eventType: "trade_update",
+          symbol: next.symbol,
+          severity: "info",
+          textMessage: msg,
+          payload: {
+            tradeId: next.id,
+            effectiveEntry: next.effectiveEntry,
+            filledRiskUnits: next.filledRiskUnits,
+            currentPrice,
+          },
+        });
+      }
+      const newAlerts = next.alerts.slice(prev.alerts.length);
+      for (const alert of newAlerts) {
+        const msg = formatTradeUpdateMessage(next, alert, currentPrice);
+        botEvents.publishEvent({
+          dedupeKey: `trade:${next.id}:${alert.code}:${String(alert.at)}`,
+          eventType: "trade_update",
+          symbol: next.symbol,
+          severity: alert.severity,
+          textMessage: msg,
+          payload: {
+            tradeId: next.id,
+            alert,
+            status: next.status,
+            currentStopLoss: next.currentStopLoss,
+            realizedR: next.realizedR,
+            currentPrice,
+          },
+        });
+      }
+    },
   });
 
   if (options.enableScheduler) {
     startDailyBtcBiasScheduler(db, fetchSeries, now);
-    startScannerPrewarmScheduler(screenerService, now);
+    startScannerPrewarmScheduler(screenerService, now, async (scanRes) => {
+      const bias = scanRes.dailyBtcBias;
+      botEvents.publishEvent({
+        dedupeKey: `bias:${bias.dayKey}`,
+        eventType: "daily_bias",
+        symbol: "BTCUSDT",
+        severity: "info",
+        textMessage: [
+          `🧭 *DAILY BTC BIAS (${bias.dayKey} UTC): ${bias.bias}*`,
+          `BTC: $${String(bias.btcPrice)} | 1D: ${bias.d1Trend} | 4h: ${bias.h4Trend}`,
+          bias.reasons.join(" · "),
+        ]
+          .filter((l) => l.length > 0)
+          .join("\n"),
+        payload: bias,
+      });
+
+      if (
+        botEvents.countDailySignals(bias.dayKey) >= botEvents.maxDailySignals ||
+        bias.bias === "RANGING" ||
+        scanRes.btcIntradayWarning.active
+      ) {
+        return;
+      }
+
+      const candidates: APlusSignalCandidate[] = [];
+      const topCoins = scanRes.coins
+        .filter(
+          (c) =>
+            c.hasLiveSetup ||
+            (c.watchPlanCount > 0 && (c.nearestWatchDistancePct ?? 99) <= 1.0)
+        )
+        .slice(0, 5);
+
+      for (const c of topCoins) {
+        try {
+          const detail = await screenerService.getCoinDetail(c.symbol);
+          for (const entry of detail.liveEntries) {
+            candidates.push({ symbol: c.symbol, entry });
+          }
+          for (const wp of detail.watchPlans) {
+            if (wp.distancePct <= 1.0) {
+              candidates.push({
+                symbol: c.symbol,
+                entry: watchPlanToInspectEntry(wp),
+                distancePct: wp.distancePct,
+              });
+            }
+          }
+        } catch {
+          // Skip transient coin fetch failures
+        }
+      }
+
+      const winner = evaluateAPlusAutoSignals({
+        candidates,
+        dailyBtcBias: bias,
+        btcIntradayWarningActive: scanRes.btcIntradayWarning.active,
+        dailySignalCount: botEvents.countDailySignals(bias.dayKey),
+        maxDailySignals: botEvents.maxDailySignals,
+      });
+
+      if (winner) {
+        const formatted = formatTradeSignalMessage({
+          symbol: winner.symbol,
+          direction: winner.entry.setup.direction,
+          entry1: winner.entry.setup.entry,
+          entryMode: winner.entry.setup.status === "active" ? "market" : "limit",
+          zone2Entry: winner.entry.setup.zone2Entry ?? null,
+          stopLoss: winner.entry.setup.stopLoss,
+          tp1: winner.entry.setup.tp1,
+          tp2: winner.entry.setup.tp2,
+          riskMultiplier: winner.entry.riskMultiplier,
+          tradeId: winner.entry.setup.id,
+          timeframe: winner.entry.sourceTf,
+          score: winner.entry.setup.score,
+          warnings: winner.entry.warnings,
+        });
+        botEvents.publishEvent({
+          dedupeKey: `signal:${winner.symbol}:${winner.entry.setup.direction}:${bias.dayKey}:${winner.entry.sourceTf}`,
+          eventType: "signal",
+          symbol: winner.symbol,
+          severity: "info",
+          textMessage: formatted.text,
+          payload: {
+            symbol: winner.symbol,
+            entry: winner.entry,
+            formatted,
+          },
+        });
+      }
+    });
     startTradeMonitorScheduler(tradeMonitorService, now);
   }
 
@@ -1212,6 +1384,336 @@ export function createApp(options: ServerOptions = {}) {
             ? err.message
             : "Failed to load scanner coin detail",
       });
+    }
+  });
+
+  function normalizeBotSymbol(raw: unknown): string {
+    if (typeof raw !== "string") return "";
+    const clean = raw.trim().toUpperCase();
+    if (!clean) return "";
+    if (
+      !clean.endsWith("USDT") &&
+      !clean.endsWith("BUSD") &&
+      !clean.includes("_")
+    ) {
+      return `${clean}USDT`;
+    }
+    return clean;
+  }
+
+  app.get("/api/bot-keys", ownerAuth.requireOwnerAuth, (_req, res) => {
+    res.json({ keys: botKeysStore.listKeys() });
+  });
+
+  app.post("/api/bot-keys", ownerAuth.requireOwnerAuth, (req, res) => {
+    const body = (typeof req.body === "object" && req.body !== null
+      ? req.body
+      : {}) as Record<string, unknown>;
+    try {
+      const created = botKeysStore.createKey(body["name"], now());
+      res.status(201).json(created);
+    } catch (err) {
+      if (err instanceof BotKeyValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: "Failed to create bot API key" });
+    }
+  });
+
+  app.delete("/api/bot-keys/:id", ownerAuth.requireOwnerAuth, (req, res) => {
+    const rawId = req.params["id"];
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id) {
+      res.status(400).json({ error: "Missing key id" });
+      return;
+    }
+    const revoked = botKeysStore.revokeKey(id, now());
+    if (!revoked) {
+      res.status(404).json({ error: "Bot API key not found or already revoked" });
+      return;
+    }
+    res.json({ revoked: true });
+  });
+
+  app.get("/api/bot/events", botAuth.requireBotAuth, (req, res) => {
+    const rawAfter = Number(req.query["afterId"]);
+    const rawLimit = Number(req.query["limit"]);
+    const afterId =
+      Number.isFinite(rawAfter) && rawAfter >= 0 ? Math.floor(rawAfter) : 0;
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 50;
+    res.json(botEvents.listEvents({ afterId, limit }));
+  });
+
+  app.get("/api/bot/bias", botAuth.requireBotAuth, async (_req, res) => {
+    try {
+      const result = await getOrComputeDailyBtcBias(db, fetchSeries, {
+        nowMs: now(),
+      });
+      const b = result.today;
+      const text = [
+        `🧭 *DAILY BTC BIAS (${b.dayKey} UTC): ${b.bias}*`,
+        `BTC: $${String(b.btcPrice)} | 1D: ${b.d1Trend} | 4h: ${b.h4Trend}`,
+        b.reasons.join(" · "),
+      ]
+        .filter((line) => line.length > 0)
+        .join("\n");
+      res.json({ bias: b, history: result.history, text });
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error ? err.message : "Failed to compute BTC bias",
+      });
+    }
+  });
+
+  app.get("/api/bot/scan", botAuth.requireBotAuth, async (req, res) => {
+    const rawLimit = Number(req.query["limit"]);
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.min(25, Math.floor(rawLimit))
+        : 10;
+    try {
+      const scan = await screenerService.scanMarket({
+        limit,
+        cryptoOnly: true,
+      });
+      const lines = [
+        `🔎 *Screener (${String(scan.coins.length)} coins)* · BTC Bias: ${scan.dailyBtcBias.bias}`,
+      ];
+      if (scan.btcIntradayWarning.active && scan.btcIntradayWarning.message) {
+        lines.push(`⚠️ ${scan.btcIntradayWarning.message}`);
+      }
+      for (const c of scan.coins.slice(0, 8)) {
+        const badge = c.hasLiveSetup
+          ? `LIVE ${c.bestSetupDirection?.toUpperCase() ?? ""}`
+          : c.watchPlanCount > 0
+            ? `WATCH (${c.nearestWatchDirection?.toUpperCase() ?? ""} ${c.nearestWatchDistancePct !== null ? `${c.nearestWatchDistancePct.toFixed(1)}%` : ""})`
+            : `Score ${String(c.screenerScore)}`;
+        lines.push(
+          `• ${c.symbol} $${String(c.lastPrice)} (${c.priceChangePercent >= 0 ? "+" : ""}${c.priceChangePercent.toFixed(1)}%) — ${badge}`
+        );
+      }
+      res.json({
+        coins: scan.coins,
+        dailyBtcBias: scan.dailyBtcBias,
+        btcIntradayWarning: scan.btcIntradayWarning,
+        text: lines.join("\n"),
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : "Failed to run bot scan",
+      });
+    }
+  });
+
+  app.get("/api/bot/signal/:symbol", botAuth.requireBotAuth, async (req, res) => {
+    const sym = normalizeBotSymbol(req.params["symbol"]);
+    if (!SYMBOL_RE.test(sym)) {
+      res.status(400).json({ error: "Invalid symbol" });
+      return;
+    }
+    try {
+      const detail = await screenerService.getCoinDetail(sym);
+      const topLive = detail.liveEntries[0];
+      const topWatch = detail.watchPlans[0];
+      const card = topLive
+        ? formatTradeSignalMessage({
+            symbol: sym,
+            direction: topLive.setup.direction,
+            entry1: topLive.setup.entry,
+            entryMode: topLive.setup.status === "active" ? "market" : "limit",
+            zone2Entry: topLive.setup.zone2Entry ?? null,
+            stopLoss: topLive.setup.stopLoss,
+            tp1: topLive.setup.tp1,
+            tp2: topLive.setup.tp2,
+            riskMultiplier: topLive.riskMultiplier,
+            tradeId: topLive.setup.id,
+            timeframe: topLive.sourceTf,
+            score: topLive.setup.score,
+            warnings: topLive.warnings,
+          })
+        : topWatch
+          ? formatTradeSignalMessage({
+              symbol: sym,
+              direction: topWatch.direction,
+              entry1: topWatch.entry1,
+              entryMode: "limit",
+              zone2Entry: topWatch.zone2Entry,
+              stopLoss: topWatch.stopLoss,
+              tp1: topWatch.tp1,
+              tp2: topWatch.tp2,
+              riskMultiplier: topWatch.riskMultiplier,
+              tradeId: topWatch.id,
+              timeframe: topWatch.sourceTf,
+              score: topWatch.score,
+              warnings: topWatch.warnings,
+            })
+          : null;
+
+      res.json({
+        symbol: sym,
+        lastPrice: detail.lastPrice,
+        signal: card,
+        text: card?.text ?? detail.scenarioMap.summaryLines.join("\n"),
+        hasLiveEntry: detail.liveEntries.length > 0,
+        liveEntries: detail.liveEntries,
+        watchPlans: detail.watchPlans,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error ? err.message : "Failed to evaluate symbol signal",
+      });
+    }
+  });
+
+  app.get("/api/bot/trades", botAuth.requireBotAuth, (_req, res) => {
+    const trades = tradesStore.listTrades();
+    const stats = computeJournalStats(trades);
+    const openTrades = trades.filter(
+      (t) => t.status === "pending" || t.status === "active"
+    );
+    const lines = [
+      `📒 *Tracked Trades (${String(openTrades.length)} open / ${String(trades.length)} total)*`,
+      `Win Rate: ${stats.winRate.toFixed(1)}% | Total R: ${String(stats.totalR)}R`,
+      ...openTrades
+        .slice(0, 8)
+        .map(
+          (t) =>
+            `• [${t.id.slice(0, 8)}] ${t.symbol} ${t.direction.toUpperCase()} (${t.status}) Entry ${String(t.effectiveEntry)} | SL ${String(t.currentStopLoss)} | TP1 ${String(t.tp1)}`
+        ),
+    ];
+    res.json({ trades, stats, text: lines.join("\n") });
+  });
+
+  app.post("/api/bot/track", botAuth.requireBotAuth, async (req, res) => {
+    const body = (typeof req.body === "object" && req.body !== null
+      ? req.body
+      : {}) as Record<string, unknown>;
+    const sym = normalizeBotSymbol(body["symbol"]);
+    if (!SYMBOL_RE.test(sym)) {
+      res.status(400).json({ error: "Invalid symbol" });
+      return;
+    }
+
+    try {
+      let tradeInput: Record<string, unknown>;
+      if (typeof body["entry1"] === "number") {
+        tradeInput = { ...body, symbol: sym };
+      } else {
+        const detail = await screenerService.getCoinDetail(sym);
+        const live = detail.liveEntries[0];
+        const watch = detail.watchPlans[0];
+        if (live) {
+          tradeInput = {
+            symbol: sym,
+            timeframe: live.sourceTf,
+            source: "scanner_live",
+            mode: body["mode"] === "live" ? "live" : "paper",
+            direction: live.setup.direction,
+            entry1: live.setup.entry,
+            zone2Entry: live.setup.zone2Entry ?? null,
+            initialStopLoss: live.setup.stopLoss,
+            tp1: live.setup.tp1,
+            tp2: live.setup.tp2,
+            riskMultiplier: live.riskMultiplier,
+            notes: typeof body["notes"] === "string" ? body["notes"] : `Bot track (${live.category})`,
+          };
+        } else if (watch) {
+          tradeInput = {
+            symbol: sym,
+            timeframe: watch.sourceTf,
+            source: "scanner_watch",
+            mode: body["mode"] === "live" ? "live" : "paper",
+            direction: watch.direction,
+            entry1: watch.entry1,
+            zone2Entry: watch.zone2Entry,
+            initialStopLoss: watch.stopLoss,
+            tp1: watch.tp1,
+            tp2: watch.tp2,
+            riskMultiplier: watch.riskMultiplier,
+            notes: typeof body["notes"] === "string" ? body["notes"] : `Bot track (${watch.zoneLabel})`,
+          };
+        } else {
+          res.status(400).json({
+            error: `No active live setup or watch plan available for ${sym}`,
+          });
+          return;
+        }
+      }
+
+      const trade = tradesStore.createTrade(tradeInput, now());
+      const formatted = formatTradeSignalMessage({
+        symbol: trade.symbol,
+        direction: trade.direction,
+        entry1: trade.entry1,
+        entryMode: trade.status === "active" ? "market" : "limit",
+        zone2Entry: trade.zone2Entry,
+        stopLoss: trade.initialStopLoss,
+        tp1: trade.tp1,
+        tp2: trade.tp2,
+        riskMultiplier: trade.riskMultiplier,
+        tradeId: trade.id,
+        timeframe: trade.timeframe,
+      });
+      res.status(201).json({ trade, text: formatted.text });
+    } catch (err) {
+      if (err instanceof TradeValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(502).json({
+        error: err instanceof Error ? err.message : "Failed to track trade",
+      });
+    }
+  });
+
+  app.post("/api/bot/trades/:id/action", botAuth.requireBotAuth, (req, res) => {
+    const rawId =
+      typeof req.params["id"] === "string" ? req.params["id"].trim() : "";
+    if (!rawId) {
+      res.status(400).json({ error: "Missing trade id" });
+      return;
+    }
+
+    const allTrades = tradesStore.listTrades();
+    let target = allTrades.find((t) => t.id === rawId);
+    if (!target && rawId.length >= 6) {
+      const prefixMatches = allTrades.filter((t) => t.id.startsWith(rawId));
+      if (prefixMatches.length > 1) {
+        res.status(409).json({
+          error: `Ambiguous trade id prefix "${rawId}" (${String(prefixMatches.length)} matches)`,
+        });
+        return;
+      }
+      target = prefixMatches[0];
+    }
+
+    if (!target) {
+      res.status(404).json({ error: "Tracked trade not found" });
+      return;
+    }
+
+    const body = (typeof req.body === "object" && req.body !== null
+      ? req.body
+      : {}) as Record<string, unknown>;
+    try {
+      const trade = tradesStore.applyManualAction(
+        target.id,
+        body["action"],
+        body["closePrice"],
+        now()
+      );
+      const text = `✅ Trade ${trade.id.slice(0, 8)} (${trade.symbol}) -> ${trade.status.toUpperCase()} | SL: ${String(trade.currentStopLoss)} | Realized: ${String(trade.realizedR)}R`;
+      res.json({ trade, text });
+    } catch (err) {
+      if (err instanceof TradeValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: "Failed to apply trade action" });
     }
   });
 

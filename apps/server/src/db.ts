@@ -86,6 +86,30 @@ export function createAppDatabase(explicitPath?: string): DatabaseSyncType {
 
     CREATE INDEX IF NOT EXISTS idx_drawings_symbol
       ON manual_drawings (symbol);
+
+    CREATE TABLE IF NOT EXISTS bot_api_keys (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      key_prefix TEXT NOT NULL,
+      key_hash TEXT UNIQUE NOT NULL,
+      created_at INTEGER NOT NULL,
+      last_used_at INTEGER,
+      revoked_at INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS bot_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      dedupe_key TEXT UNIQUE NOT NULL,
+      event_type TEXT NOT NULL,
+      symbol TEXT NOT NULL,
+      severity TEXT NOT NULL,
+      text_message TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_bot_events_created
+      ON bot_events (created_at DESC);
   `);
 
   return db;

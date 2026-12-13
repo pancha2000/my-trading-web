@@ -1,0 +1,142 @@
+import { describe, expect, it } from "vitest";
+import {
+  computeSafeLeverage,
+  formatTradeSignalMessage,
+  formatTradeUpdateMessage,
+} from "../src/signalFormatter.js";
+import type { TrackedTrade } from "../src/tradeMonitor.js";
+
+describe("Phase 10 signalFormatter", () => {
+  it("computes safe leverage bounded [2, maxLeverage] from SL percentage", () => {
+    // 0.5% SL -> floor(65 / 0.5) = 130 -> clamped to 30
+    expect(computeSafeLeverage(100, 99.5)).toBe(30);
+    // 5% SL -> floor(65 / 5) = 13
+    expect(computeSafeLeverage(100, 95)).toBe(13);
+    // 40% SL -> floor(65 / 40) = 1 -> clamped to 2
+    expect(computeSafeLeverage(100, 60)).toBe(2);
+    // Tiny SL < 0.25% uses 0.25% floor -> max 30 (or custom maxLeverage 20)
+    expect(computeSafeLeverage(100, 99.9, 20)).toBe(20);
+  });
+
+  it("formats long and short signal cards with 4 leveraged ROI targets and half-risk wallet sizing", () => {
+    const longCard = formatTradeSignalMessage({
+      symbol: "BTCUSDT",
+      direction: "long",
+      entry1: 60000,
+      entryMode: "limit",
+      zone2Entry: 58500,
+      stopLoss: 57000, // 5% SL -> 13x leverage
+      tp1: 66000,
+      tp2: 72000,
+      riskMultiplier: 0.5, // Half risk -> 1.5% wallet size
+      tradeId: "trade:abc12345",
+      timeframe: "4h",
+      score: 88,
+      warnings: ["BTC Intraday Caution active"],
+    });
+
+    expect(longCard.leverage).toBe(13);
+    expect(longCard.walletPct).toBeCloseTo(1.5, 2);
+    expect(longCard.targets).toHaveLength(4);
+    expect(longCard.targets[0]?.roiPct).toBe(50);
+    // +50% ROI at 13x = +3.84615% -> 60000 * (1 + 0.5/13) = 62307.69
+    expect(longCard.targets[0]?.price).toBeCloseTo(60000 * (1 + 0.5 / 13), 1);
+    expect(longCard.targets[3]?.roiPct).toBe(200);
+    expect(longCard.text).toContain("BTCUSDT");
+    expect(longCard.text).toContain("LONG 📈");
+    expect(longCard.text).toContain("Leverage 13x (Cross)");
+    expect(longCard.text).toContain("58500");
+    expect(longCard.text).toContain("Use 1.5% Wallet Size");
+    expect(longCard.text).toContain("Manage Your Risk");
+
+    const shortCard = formatTradeSignalMessage({
+      symbol: "SOLUSDT",
+      direction: "short",
+      entry1: 200,
+      entryMode: "market",
+      zone2Entry: null,
+      stopLoss: 210, // 5% SL -> 13x leverage
+      tp1: 180,
+      tp2: null,
+      riskMultiplier: 1,
+    });
+    expect(shortCard.targets[0]?.price).toBeCloseTo(200 * (1 - 0.5 / 13), 2);
+    expect(shortCard.text).toContain("SHORT 📉");
+    expect(shortCard.text).toContain("Use 3% Wallet Size");
+  });
+
+  it("formats actionable live trade update notifications", () => {
+    const baseTrade: TrackedTrade = {
+      id: "trade:BTCUSDT:1700000000",
+      symbol: "BTCUSDT",
+      timeframe: "4h",
+      source: "scanner_live",
+      mode: "paper",
+      direction: "long",
+      status: "active",
+      entry1: 60000,
+      zone2Entry: 58500,
+      zone2Filled: false,
+      zone2Skipped: false,
+      filledRiskUnits: 0.5,
+      effectiveEntry: 60000,
+      initialStopLoss: 57000,
+      currentStopLoss: 60000,
+      tp1: 66000,
+      tp2: 72000,
+      tp1Hit: true,
+      tp2Hit: false,
+      remainingPct: 50,
+      realizedR: 1.0,
+      unrealizedR: 0.9,
+      riskMultiplier: 1,
+      alerts: [],
+      notes: "",
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_900_000,
+      filledAt: 1_700_000_300_000,
+      closedAt: null,
+      closeReason: null,
+      lastEvaluatedBarTime: 1_700_000_900,
+    };
+
+    const tp1Msg = formatTradeUpdateMessage(baseTrade, {
+      code: "TP1_HIT",
+      severity: "info",
+      message: "TP1 hit",
+      at: 1_700_000_900_000,
+    });
+    expect(tp1Msg).toContain("BTCUSDT");
+    expect(tp1Msg).toContain("TP1 HIT");
+
+    const skipMsg = formatTradeUpdateMessage(baseTrade, {
+      code: "SKIP_ZONE_2",
+      severity: "warn",
+      message: "Shock",
+      at: 1_700_000_900_000,
+    });
+    expect(skipMsg).toContain("Cancel 2nd Entry");
+
+    const weakMsg = formatTradeUpdateMessage(baseTrade, {
+      code: "WEAKENING",
+      severity: "warn",
+      message: "Opp abs",
+      at: 1_700_000_900_000,
+    });
+    expect(weakMsg).toContain("early");
+
+    const slClosed: TrackedTrade = {
+      ...baseTrade,
+      status: "closed",
+      realizedR: -1.0,
+      closeReason: "SL Hit",
+    };
+    const slMsg = formatTradeUpdateMessage(slClosed, {
+      code: "SL_HIT",
+      severity: "danger",
+      message: "SL Hit",
+      at: 1_700_001_800_000,
+    });
+    expect(slMsg).toContain("-1.00R");
+  });
+});

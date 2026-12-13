@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
+import type { createBotKeysStore } from "./botKeys.js";
 
 export const OWNER_COOKIE_NAME = "trading_owner_session";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -179,4 +180,79 @@ export function createOwnerAuth(options: OwnerAuthOptions = {}): OwnerAuthManage
     clearSessionCookie,
     requireOwnerAuth,
   };
+}
+
+export interface CreateBotAuthOptions {
+  readonly botApiKey?: string;
+  readonly botKeysStore: ReturnType<typeof createBotKeysStore>;
+  readonly ownerAuth: OwnerAuthManager;
+  readonly now?: () => number;
+}
+
+export interface BotAuthManager {
+  readonly requireBotAuth: RequestHandler;
+}
+
+function extractBotCandidateKey(req: Request): string | null {
+  const headerKey = req.headers["x-bot-key"];
+  if (typeof headerKey === "string" && headerKey.trim().length > 0) {
+    return headerKey.trim();
+  }
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer.length > 0) return bearer;
+  }
+  return null;
+}
+
+export function createBotAuth(options: CreateBotAuthOptions): BotAuthManager {
+  const now = options.now ?? (() => Date.now());
+  const envKey = (options.botApiKey ?? process.env["BOT_API_KEY"] ?? "").trim();
+  const envKeyHash =
+    envKey.length > 0 ? crypto.createHash("sha256").update(envKey).digest() : null;
+
+  const matchesEnvKey = (candidate: string): boolean => {
+    if (envKeyHash === null || candidate.length === 0) return false;
+    const candHash = crypto.createHash("sha256").update(candidate).digest();
+    return crypto.timingSafeEqual(candHash, envKeyHash);
+  };
+
+  const requireBotAuth: RequestHandler = (
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ) => {
+    const candidate = extractBotCandidateKey(req);
+    if (candidate !== null) {
+      if (matchesEnvKey(candidate)) {
+        next();
+        return;
+      }
+      if (options.botKeysStore.verifyPlainKey(candidate, now())) {
+        next();
+        return;
+      }
+      res.status(401).json({ error: "Invalid or revoked bot API key" });
+      return;
+    }
+
+    if (options.ownerAuth.authRequired) {
+      if (options.ownerAuth.getStatus(req).authenticated) {
+        next();
+        return;
+      }
+      res.status(401).json({ error: "Bot API key or owner authentication required" });
+      return;
+    }
+
+    if (envKeyHash !== null || options.botKeysStore.hasActiveKeys()) {
+      res.status(401).json({ error: "Bot API key required" });
+      return;
+    }
+
+    next();
+  };
+
+  return { requireBotAuth };
 }

@@ -429,6 +429,11 @@ export function createTradeMonitorService(
   deps: {
     readonly fetchSeries: FetchSeriesFn;
     readonly now: () => number;
+    readonly onTradeUpdated?: (
+      prev: TrackedTrade,
+      next: TrackedTrade,
+      currentPrice: number
+    ) => void;
   }
 ) {
   let running = false;
@@ -479,7 +484,14 @@ export function createTradeMonitorService(
               currentPrice,
               nowMs,
             });
-            store.saveTrade(updated);
+            const saved = store.saveTrade(updated);
+            if (
+              saved.status !== trade.status ||
+              saved.zone2Filled !== trade.zone2Filled ||
+              saved.alerts.length > trade.alerts.length
+            ) {
+              deps.onTradeUpdated?.(trade, saved, currentPrice);
+            }
           }
         } catch {
           // Leave trades intact if transient exchange error occurs

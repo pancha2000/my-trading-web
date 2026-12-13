@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  createBotKey,
   deleteTrackedTrade,
   evaluateTrackedTrades,
+  fetchBotKeys,
   fetchTrades,
+  revokeBotKey,
   runTradeAction,
+  type BotApiKeyMetadata,
 } from "../lib/api.js";
 import { useChartStore } from "../store/useChartStore.js";
 import type { JournalStats, TrackedTrade } from "@trading-app/engine";
@@ -54,6 +58,82 @@ export function TradesView({ onBackToChart }: TradesViewProps) {
   const [evaluating, setEvaluating] = useState(false);
   const [tab, setTab] = useState<TradesTab>("open");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [keysModalOpen, setKeysModalOpen] = useState(false);
+  const [botKeys, setBotKeys] = useState<readonly BotApiKeyMetadata[]>([]);
+  const [keysLoading, setKeysLoading] = useState(false);
+  const [keysError, setKeysError] = useState<string | null>(null);
+  const [newKeyName, setNewKeyName] = useState("");
+  const [creatingKey, setCreatingKey] = useState(false);
+  const [createdPlainKey, setCreatedPlainKey] = useState<string | null>(null);
+  const [copiedHint, setCopiedHint] = useState<string | null>(null);
+
+  const loadBotKeys = useCallback(async () => {
+    setKeysLoading(true);
+    setKeysError(null);
+    try {
+      const list = await fetchBotKeys();
+      setBotKeys(list);
+    } catch (err: unknown) {
+      setKeysError(
+        err instanceof Error ? err.message : "Failed to load bot API keys"
+      );
+    } finally {
+      setKeysLoading(false);
+    }
+  }, []);
+
+  const handleOpenKeysModal = () => {
+    setKeysModalOpen(true);
+    setCreatedPlainKey(null);
+    setCopiedHint(null);
+    if (authStatus.authenticated) {
+      void loadBotKeys();
+    }
+  };
+
+  const handleCreateKey = async () => {
+    const trimmed = newKeyName.trim();
+    if (!trimmed) {
+      setKeysError("Enter a label for the new API key");
+      return;
+    }
+    setCreatingKey(true);
+    setKeysError(null);
+    setCopiedHint(null);
+    try {
+      const res = await createBotKey(trimmed);
+      setCreatedPlainKey(res.plainKey);
+      setNewKeyName("");
+      await loadBotKeys();
+    } catch (err: unknown) {
+      setKeysError(
+        err instanceof Error ? err.message : "Failed to generate API key"
+      );
+    } finally {
+      setCreatingKey(false);
+    }
+  };
+
+  const handleRevokeKey = async (id: string) => {
+    setKeysError(null);
+    try {
+      await revokeBotKey(id);
+      await loadBotKeys();
+    } catch (err: unknown) {
+      setKeysError(
+        err instanceof Error ? err.message : "Failed to revoke API key"
+      );
+    }
+  };
+
+  const handleCopyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedHint(label);
+    } catch {
+      setKeysError("Clipboard unavailable — copy the value manually");
+    }
+  };
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     setErrorMsg(null);
@@ -205,6 +285,23 @@ export function TradesView({ onBackToChart }: TradesViewProps) {
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <button
+            type="button"
+            onClick={handleOpenKeysModal}
+            title="Manage self-service Bot API keys for WhatsApp / Telegram / polling scripts"
+            style={{
+              background: "#2a2e39",
+              color: "#d1d4dc",
+              border: "1px solid #363a45",
+              borderRadius: "4px",
+              padding: "5px 12px",
+              fontSize: "12px",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            API Keys
+          </button>
           <button
             type="button"
             disabled={evaluating || !authStatus.authenticated}
@@ -683,6 +780,329 @@ export function TradesView({ onBackToChart }: TradesViewProps) {
           );
         })}
       </div>
+
+      {keysModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Bot API Keys"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 50,
+            background: "rgba(10, 12, 18, 0.78)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+          }}
+        >
+          <div
+            style={{
+              width: "100%",
+              maxWidth: "680px",
+              maxHeight: "88vh",
+              overflowY: "auto",
+              background: "#1e222d",
+              border: "1px solid #363a45",
+              borderRadius: "8px",
+              padding: "16px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "12px",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "12px",
+              }}
+            >
+              <div>
+                <h2 style={{ margin: 0, fontSize: "15px", fontWeight: 700 }}>
+                  Bot API Keys (`/api/bot/*`)
+                </h2>
+                <div style={{ fontSize: "11px", color: "#9598a1", marginTop: "2px" }}>
+                  Authenticate external WhatsApp/Telegram bots via `x-bot-key` or `Authorization: Bearer`.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setKeysModalOpen(false);
+                }}
+                style={{
+                  background: "#2a2e39",
+                  color: "#d1d4dc",
+                  border: "1px solid #363a45",
+                  borderRadius: "4px",
+                  padding: "4px 10px",
+                  fontSize: "12px",
+                  cursor: "pointer",
+                }}
+              >
+                Close
+              </button>
+            </div>
+
+            {!authStatus.authenticated ? (
+              <div
+                style={{
+                  padding: "12px",
+                  background: "#131722",
+                  border: "1px solid #2a2e39",
+                  borderRadius: "6px",
+                  fontSize: "12px",
+                  color: "#f7a600",
+                }}
+              >
+                Sign in as Owner on the Chart top bar to create, view, or revoke bot API keys.
+              </div>
+            ) : (
+              <>
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <input
+                    type="text"
+                    value={newKeyName}
+                    onChange={(e) => {
+                      setNewKeyName(e.target.value);
+                    }}
+                    placeholder="Key label (e.g. WhatsApp VPS Bot)"
+                    style={{
+                      flex: 1,
+                      background: "#131722",
+                      color: "#d1d4dc",
+                      border: "1px solid #363a45",
+                      borderRadius: "4px",
+                      padding: "6px 10px",
+                      fontSize: "12px",
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={creatingKey}
+                    onClick={() => {
+                      void handleCreateKey();
+                    }}
+                    style={{
+                      background: "#2962ff",
+                      color: "#ffffff",
+                      border: "none",
+                      borderRadius: "4px",
+                      padding: "6px 14px",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: creatingKey ? "not-allowed" : "pointer",
+                    }}
+                  >
+                    {creatingKey ? "Generating…" : "Generate Key"}
+                  </button>
+                </div>
+
+                {keysError && (
+                  <div
+                    style={{
+                      padding: "8px 10px",
+                      background: "rgba(239, 83, 80, 0.14)",
+                      border: "1px solid #ef5350",
+                      borderRadius: "4px",
+                      fontSize: "12px",
+                      color: "#ef5350",
+                    }}
+                  >
+                    {keysError}
+                  </div>
+                )}
+
+                {createdPlainKey && (
+                  <div
+                    style={{
+                      padding: "12px",
+                      background: "rgba(38, 166, 154, 0.1)",
+                      border: "1px solid #26a69a",
+                      borderRadius: "6px",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "8px",
+                    }}
+                  >
+                    <div style={{ fontSize: "12px", fontWeight: 700, color: "#26a69a" }}>
+                      Copy this key now — it will never be shown again:
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        background: "#131722",
+                        padding: "6px 8px",
+                        borderRadius: "4px",
+                        border: "1px solid #2a2e39",
+                      }}
+                    >
+                      <code
+                        style={{
+                          flex: 1,
+                          fontSize: "11px",
+                          wordBreak: "break-all",
+                          color: "#ffffff",
+                        }}
+                      >
+                        {createdPlainKey}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void handleCopyText(createdPlainKey, "Copied API key");
+                        }}
+                        style={{
+                          background: "#2962ff",
+                          color: "#ffffff",
+                          border: "none",
+                          borderRadius: "4px",
+                          padding: "4px 8px",
+                          fontSize: "11px",
+                          cursor: "pointer",
+                        }}
+                      >
+                        Copy Key
+                      </button>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        background: "#131722",
+                        padding: "6px 8px",
+                        borderRadius: "4px",
+                        border: "1px solid #2a2e39",
+                      }}
+                    >
+                      <code
+                        style={{
+                          flex: 1,
+                          fontSize: "11px",
+                          wordBreak: "break-all",
+                          color: "#9598a1",
+                        }}
+                      >
+                        {`curl -s -H "x-bot-key: ${createdPlainKey}" "${window.location.origin}/api/bot/events?afterId=0"`}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void handleCopyText(
+                            `curl -s -H "x-bot-key: ${createdPlainKey}" "${window.location.origin}/api/bot/events?afterId=0"`,
+                            "Copied polling command"
+                          );
+                        }}
+                        style={{
+                          background: "#2a2e39",
+                          color: "#d1d4dc",
+                          border: "1px solid #363a45",
+                          borderRadius: "4px",
+                          padding: "4px 8px",
+                          fontSize: "11px",
+                          cursor: "pointer",
+                        }}
+                      >
+                        Copy Poll Curl
+                      </button>
+                    </div>
+                    {copiedHint && (
+                      <div style={{ fontSize: "11px", color: "#26a69a" }}>
+                        {copiedHint}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div
+                  style={{
+                    border: "1px solid #2a2e39",
+                    borderRadius: "6px",
+                    overflow: "hidden",
+                  }}
+                >
+                  {keysLoading ? (
+                    <div style={{ padding: "12px", fontSize: "12px", color: "#9598a1" }}>
+                      Loading bot keys…
+                    </div>
+                  ) : botKeys.length === 0 ? (
+                    <div style={{ padding: "12px", fontSize: "12px", color: "#9598a1" }}>
+                      No bot API keys created yet.
+                    </div>
+                  ) : (
+                    botKeys.map((k) => (
+                      <div
+                        key={k.id}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: "12px",
+                          padding: "8px 12px",
+                          borderBottom: "1px solid #2a2e39",
+                          background: "#131722",
+                        }}
+                      >
+                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                          <div style={{ fontSize: "12px", fontWeight: 600 }}>
+                            {k.name}{" "}
+                            <span style={{ color: "#9598a1", fontWeight: 400 }}>
+                              ({k.keyPrefix})
+                            </span>
+                          </div>
+                          <div style={{ fontSize: "11px", color: "#9598a1" }}>
+                            Created {new Date(k.createdAt).toLocaleString()}
+                            {k.lastUsedAt !== null
+                              ? ` · Last used ${new Date(k.lastUsedAt).toLocaleString()}`
+                              : " · Never used"}
+                          </div>
+                        </div>
+                        {k.revokedAt !== null ? (
+                          <span
+                            style={{
+                              fontSize: "11px",
+                              color: "#ef5350",
+                              border: "1px solid #ef5350",
+                              borderRadius: "4px",
+                              padding: "2px 6px",
+                            }}
+                          >
+                            Revoked
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void handleRevokeKey(k.id);
+                            }}
+                            style={{
+                              background: "rgba(239, 83, 80, 0.16)",
+                              color: "#ef5350",
+                              border: "1px solid #ef5350",
+                              borderRadius: "4px",
+                              padding: "4px 8px",
+                              fontSize: "11px",
+                              cursor: "pointer",
+                            }}
+                          >
+                            Revoke
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

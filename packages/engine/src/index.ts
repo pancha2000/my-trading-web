@@ -200,3 +200,12 @@ export {
   type TrackedTradeSource,
   type TrackedTradeStatus,
 } from "./tradeMonitor.js";
+export {
+  computeSafeLeverage,
+  formatTradeSignalMessage,
+  formatTradeUpdateMessage,
+  type FormatTradeSignalInput,
+  type FormattedSignalCard,
+  type SignalFormatOptions,
+  type SignalRoiTarget,
+} from "./signalFormatter.js";

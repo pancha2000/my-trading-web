@@ -727,11 +727,58 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
 }
 
 /**
+ * Evaluates A+ candidates for automated 0-4/day bot signal publishing.
+ */
+export interface APlusSignalCandidate {
+  readonly symbol: string;
+  readonly entry: MtfLiveEntry;
+  readonly distancePct?: number;
+}
+
+export function evaluateAPlusAutoSignals(input: {
+  readonly candidates: readonly APlusSignalCandidate[];
+  readonly dailyBtcBias: DailyBtcBiasResult;
+  readonly btcIntradayWarningActive: boolean;
+  readonly dailySignalCount: number;
+  readonly maxDailySignals: number;
+}): APlusSignalCandidate | null {
+  if (input.dailySignalCount >= input.maxDailySignals) return null;
+  if (input.dailyBtcBias.bias === "RANGING") return null;
+  if (input.btcIntradayWarningActive) return null;
+
+  const eligible = input.candidates.filter((c) => {
+    const { entry } = c;
+    if (entry.riskTier !== "full" || entry.riskMultiplier !== 1) return false;
+    if (entry.setup.score < 75) return false;
+    if (entry.setup.rewardRisk < 2.2) return false;
+    if (entry.category === "Watch Plan") {
+      return (c.distancePct ?? 99) <= 1.0;
+    }
+    return (
+      entry.chaseStatus === "fresh" ||
+      entry.chaseStatus === "active_near_entry"
+    );
+  });
+
+  if (eligible.length === 0) return null;
+
+  eligible.sort((a, b) => {
+    if (b.entry.setup.score !== a.entry.setup.score) {
+      return b.entry.setup.score - a.entry.setup.score;
+    }
+    return b.entry.setup.rewardRisk - a.entry.setup.rewardRisk;
+  });
+
+  return eligible[0] ?? null;
+}
+
+/**
  * Starts a non-blocking 15m candle-close pre-warm loop for the sequential market scanner.
  */
 export function startScannerPrewarmScheduler(
   screener: ReturnType<typeof createScreenerService>,
-  now: () => number = () => Date.now()
+  now: () => number = () => Date.now(),
+  onScanComplete?: (res: ScreenerResponse) => Promise<void> | void
 ): () => void {
   const STEP_15M_MS = 15 * 60_000;
   let lastWarmedBucket = -1;
@@ -753,6 +800,7 @@ export function startScannerPrewarmScheduler(
         cryptoOnly: true,
         forceRefresh: true,
       })
+      .then((res) => onScanComplete?.(res))
       .catch(() => {
         // Non-fatal: retries on next interval or client request
       })

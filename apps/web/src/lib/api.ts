@@ -641,3 +641,64 @@ export async function deleteTrackedTrade(id: string): Promise<void> {
     );
   }
 }
+
+export interface BotApiKeyMetadata {
+  readonly id: string;
+  readonly name: string;
+  readonly keyPrefix: string;
+  readonly createdAt: number;
+  readonly lastUsedAt: number | null;
+  readonly revokedAt: number | null;
+}
+
+export interface CreateBotKeyResponse {
+  readonly key: BotApiKeyMetadata;
+  readonly plainKey: string;
+}
+
+export async function fetchBotKeys(): Promise<readonly BotApiKeyMetadata[]> {
+  const resp = await fetch("/api/bot-keys", {
+    credentials: "include",
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    keys?: readonly BotApiKeyMetadata[];
+    error?: string;
+  };
+  if (!resp.ok || !data.keys) {
+    throw new Error(
+      data.error ?? `Failed to fetch bot API keys (${String(resp.status)})`
+    );
+  }
+  return data.keys;
+}
+
+export async function createBotKey(name: string): Promise<CreateBotKeyResponse> {
+  const resp = await fetch("/api/bot-keys", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ name }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as Partial<CreateBotKeyResponse> & {
+    error?: string;
+  };
+  if (!resp.ok || !data.key || !data.plainKey) {
+    throw new Error(
+      data.error ?? `Failed to create bot API key (${String(resp.status)})`
+    );
+  }
+  return { key: data.key, plainKey: data.plainKey };
+}
+
+export async function revokeBotKey(id: string): Promise<void> {
+  const resp = await fetch(`/api/bot-keys/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!resp.ok) {
+    const data = (await resp.json().catch(() => ({}))) as { error?: string };
+    throw new Error(
+      data.error ?? `Failed to revoke bot API key (${String(resp.status)})`
+    );
+  }
+}
