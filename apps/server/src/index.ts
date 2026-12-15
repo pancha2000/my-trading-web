@@ -22,7 +22,6 @@ import {
   isStrategyProfileName,
   isTimeframe,
   migrateLegacyTradeHtfMode,
-  watchPlanToInspectEntry,
   type BacktestParams,
   type BacktestSuiteOptions,
   type BacktestSuiteResult,
@@ -62,10 +61,12 @@ import { createPinsStore } from "./pins.js";
 import { PinValidationError } from "./pins.js";
 import {
   createScreenerService,
-  evaluateAPlusAutoSignals,
+  runAutoScanAlertCycle,
   startScannerPrewarmScheduler,
-  type APlusSignalCandidate,
+  type AlertCycleLog,
+  type ScanCycleLog,
 } from "./screener.js";
+import { createWatchlistStore } from "./watchlist.js";
 import {
   TradeValidationError,
   createTradeMonitorService,
@@ -111,6 +112,9 @@ export interface ServerOptions {
   readonly backtestRateLimit?: number;
   readonly scannerRefreshRateLimit?: number;
   readonly testBacktestBurnMs?: number;
+  readonly scannerWatchlist?: string;
+  readonly onScanLog?: (log: ScanCycleLog) => void;
+  readonly onAlertLog?: (log: AlertCycleLog) => void;
 }
 
 interface SymbolsPayload {
@@ -218,6 +222,7 @@ export function createApp(options: ServerOptions = {}) {
     fetcher,
     now,
   });
+  const watchlistStore = createWatchlistStore(db, options.scannerWatchlist);
 
   const app = express();
   app.set("trust proxy", 1);
@@ -1547,6 +1552,8 @@ export function createApp(options: ServerOptions = {}) {
       return res.today;
     },
     getDerivatives: getDerivativesSnapshot,
+    getWatchlistSymbols: () => watchlistStore.getSymbols(),
+    onScanLog: options.onScanLog,
     now,
     runCpuTask: <T>(task: CpuWorkerTask) => cpuPool.runTask<T>(task),
   });
@@ -1612,96 +1619,14 @@ export function createApp(options: ServerOptions = {}) {
   if (options.enableScheduler) {
     startDailyBtcBiasScheduler(db, fetchSeries, now);
     startScannerPrewarmScheduler(screenerService, now, async (scanRes) => {
-      const bias = scanRes.dailyBtcBias;
-      botEvents.publishEvent({
-        dedupeKey: `bias:${bias.dayKey}`,
-        eventType: "daily_bias",
-        symbol: "BTCUSDT",
-        severity: "info",
-        textMessage: [
-          `🧭 *DAILY BTC BIAS (${bias.dayKey} UTC): ${bias.bias}*`,
-          `BTC: $${String(bias.btcPrice)} | 1D: ${bias.d1Trend} | 4h: ${bias.h4Trend}`,
-          bias.reasons.join(" · "),
-        ]
-          .filter((l) => l.length > 0)
-          .join("\n"),
-        payload: bias,
-      });
-
-      if (
-        botEvents.countDailySignals(bias.dayKey) >= botEvents.maxDailySignals ||
-        bias.bias === "RANGING" ||
-        scanRes.btcIntradayWarning.active
-      ) {
-        return;
-      }
-
-      const candidates: APlusSignalCandidate[] = [];
-      const topCoins = scanRes.coins
-        .filter(
-          (c) =>
-            c.hasLiveSetup ||
-            (c.watchPlanCount > 0 && (c.nearestWatchDistancePct ?? 99) <= 1.0)
-        )
-        .slice(0, 5);
-
-      for (const c of topCoins) {
-        try {
-          const detail = await screenerService.getCoinDetail(c.symbol);
-          for (const entry of detail.liveEntries) {
-            candidates.push({ symbol: c.symbol, entry });
-          }
-          for (const wp of detail.watchPlans) {
-            if (wp.distancePct <= 1.0) {
-              candidates.push({
-                symbol: c.symbol,
-                entry: watchPlanToInspectEntry(wp),
-                distancePct: wp.distancePct,
-              });
-            }
-          }
-        } catch {
-          // Skip transient coin fetch failures
-        }
-      }
-
-      const winner = evaluateAPlusAutoSignals({
-        candidates,
-        dailyBtcBias: bias,
-        btcIntradayWarningActive: scanRes.btcIntradayWarning.active,
-        dailySignalCount: botEvents.countDailySignals(bias.dayKey),
+      await runAutoScanAlertCycle({
+        scanRes,
+        getCoinDetail: (sym) => screenerService.getCoinDetail(sym),
+        countDailySignals: (dayKey) => botEvents.countDailySignals(dayKey),
         maxDailySignals: botEvents.maxDailySignals,
+        publishEvent: (ev) => botEvents.publishEvent(ev),
+        onAlertLog: options.onAlertLog,
       });
-
-      if (winner) {
-        const formatted = formatTradeSignalMessage({
-          symbol: winner.symbol,
-          direction: winner.entry.setup.direction,
-          entry1: winner.entry.setup.entry,
-          entryMode: winner.entry.setup.status === "active" ? "market" : "limit",
-          zone2Entry: winner.entry.setup.zone2Entry ?? null,
-          stopLoss: winner.entry.setup.stopLoss,
-          tp1: winner.entry.setup.tp1,
-          tp2: winner.entry.setup.tp2,
-          riskMultiplier: winner.entry.riskMultiplier,
-          tradeId: winner.entry.setup.id,
-          timeframe: winner.entry.sourceTf,
-          score: winner.entry.setup.score,
-          warnings: winner.entry.warnings,
-        });
-        botEvents.publishEvent({
-          dedupeKey: `signal:${winner.symbol}:${winner.entry.setup.direction}:${bias.dayKey}:${winner.entry.sourceTf}`,
-          eventType: "signal",
-          symbol: winner.symbol,
-          severity: "info",
-          textMessage: formatted.text,
-          payload: {
-            symbol: winner.symbol,
-            entry: winner.entry,
-            formatted,
-          },
-        });
-      }
     });
     startTradeMonitorScheduler(tradeMonitorService, now);
   }
@@ -1805,6 +1730,24 @@ export function createApp(options: ServerOptions = {}) {
           err instanceof Error ? err.message : "Failed to refresh BTC bias",
       });
     }
+  });
+
+  app.get("/api/scanner/watchlist", (_req, res) => {
+    res.json({ symbols: watchlistStore.getSymbols() });
+  });
+
+  app.put("/api/scanner/watchlist", ownerAuth.requireOwnerAuth, (req, res) => {
+    const body = (typeof req.body === "object" && req.body !== null
+      ? req.body
+      : {}) as Record<string, unknown>;
+    const raw = body["symbols"];
+    if (typeof raw !== "string" && !Array.isArray(raw)) {
+      res.status(400).json({ error: "Expected symbols array or string" });
+      return;
+    }
+    const symbols = watchlistStore.setSymbols(raw);
+    screenerService.invalidateStage2Cache();
+    res.json({ symbols });
   });
 
   app.get(
@@ -1947,6 +1890,64 @@ export function createApp(options: ServerOptions = {}) {
     const limit =
       Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 50;
     res.json(botEvents.listEvents({ afterId, limit }));
+  });
+
+  app.get("/api/bot/watchlist", botAuth.requireBotAuth, (_req, res) => {
+    const symbols = watchlistStore.getSymbols();
+    const text =
+      symbols.length > 0
+        ? `📌 *Pinned Scanner Watchlist (${String(symbols.length)}):* ${symbols.join(", ")}`
+        : "📌 *Pinned Scanner Watchlist is empty.*";
+    res.json({ symbols, text });
+  });
+
+  app.post("/api/bot/watchlist", botAuth.requireBotAuth, (req, res) => {
+    const body = (typeof req.body === "object" && req.body !== null
+      ? req.body
+      : {}) as Record<string, unknown>;
+    const action =
+      typeof body["action"] === "string"
+        ? body["action"].trim().toLowerCase()
+        : "add";
+    if (action === "set") {
+      const raw = body["symbols"];
+      if (typeof raw !== "string" && !Array.isArray(raw)) {
+        res.status(400).json({ error: "Expected symbols for action=set" });
+        return;
+      }
+      const symbols = watchlistStore.setSymbols(raw);
+      screenerService.invalidateStage2Cache();
+      res.json({
+        symbols,
+        text: `📌 Watchlist updated (${String(symbols.length)}): ${symbols.join(", ") || "empty"}`,
+      });
+      return;
+    }
+    if (action === "remove") {
+      const { symbols, removed } = watchlistStore.removeSymbol(body["symbol"]);
+      if (!removed) {
+        res.status(400).json({ error: "Symbol not in watchlist or invalid" });
+        return;
+      }
+      screenerService.invalidateStage2Cache();
+      res.json({
+        symbols,
+        removed,
+        text: `🗑️ Removed ${removed} from watchlist. Active (${String(symbols.length)}): ${symbols.join(", ") || "empty"}`,
+      });
+      return;
+    }
+    const { symbols, added } = watchlistStore.addSymbol(body["symbol"]);
+    if (!added) {
+      res.status(400).json({ error: "Invalid USDT symbol" });
+      return;
+    }
+    screenerService.invalidateStage2Cache();
+    res.json({
+      symbols,
+      added,
+      text: `📌 Pinned ${added} to watchlist. Active (${String(symbols.length)}): ${symbols.join(", ")}`,
+    });
   });
 
   app.get("/api/bot/bias", botAuth.requireBotAuth, async (_req, res) => {

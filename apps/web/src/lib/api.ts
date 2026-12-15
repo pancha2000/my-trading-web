@@ -333,8 +333,23 @@ export interface BtcIntradayWarning {
   readonly message: string | null;
 }
 
+export type ScannerBucket = "volume" | "mover" | "watchlist";
+
+export interface UniverseBucketCounts {
+  readonly volume: number;
+  readonly mover: number;
+  readonly watchlist: number;
+  readonly volumeQualified: number;
+  readonly moverQualified: number;
+  readonly watchlistMatched: number;
+  readonly deduplicatedTotal: number;
+  readonly cappedTotal: number;
+}
+
 export interface ScreenerCoinRow {
   readonly symbol: string;
+  readonly bucket: ScannerBucket;
+  readonly buckets: readonly ScannerBucket[];
   readonly lastPrice: number;
   readonly priceChangePercent: number;
   readonly quoteVolume: number;
@@ -362,6 +377,8 @@ export interface ScreenerResponse {
   readonly coins: readonly ScreenerCoinRow[];
   readonly universeSize: number;
   readonly scannedCount: number;
+  readonly bucketCounts?: UniverseBucketCounts;
+  readonly watchlist?: readonly string[];
   readonly fetchedAt: number;
 }
 
@@ -446,6 +463,41 @@ export async function fetchScanner(
     throw new Error(`Failed to load scanner (${String(resp.status)})`);
   }
   return (await resp.json()) as ScreenerResponse;
+}
+
+export async function fetchScannerWatchlist(
+  signal?: AbortSignal
+): Promise<readonly string[]> {
+  const resp = await fetch("/api/scanner/watchlist", {
+    credentials: "include",
+    signal,
+  });
+  if (!resp.ok) {
+    throw new Error(`Failed to load watchlist (${String(resp.status)})`);
+  }
+  const body = (await resp.json()) as { readonly symbols?: readonly string[] };
+  return body.symbols ?? [];
+}
+
+export async function updateScannerWatchlist(
+  symbols: readonly string[] | string
+): Promise<readonly string[]> {
+  const resp = await fetch("/api/scanner/watchlist", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ symbols }),
+  });
+  const body = (await resp.json().catch(() => ({}))) as {
+    readonly symbols?: readonly string[];
+    readonly error?: string;
+  };
+  if (!resp.ok) {
+    throw new Error(
+      body.error ?? `Failed to update watchlist (${String(resp.status)})`
+    );
+  }
+  return body.symbols ?? [];
 }
 
 export async function fetchScannerCoinDetail(

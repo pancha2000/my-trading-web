@@ -4,8 +4,11 @@ import {
   fetchDailyBtcBias,
   fetchScanner,
   fetchScannerCoinDetail,
+  fetchScannerWatchlist,
   refreshDailyBtcBias,
+  updateScannerWatchlist,
   type DailyBtcBiasResponse,
+  type ScannerBucket,
   type ScannerCoinDetailResponse,
   type ScreenerCoinRow,
   type ScreenerResponse,
@@ -88,16 +91,45 @@ function chaseBadgeStyle(entry: MtfLiveEntry): {
   };
 }
 
+function bucketBadgeStyle(bucket: ScannerBucket): {
+  background: string;
+  color: string;
+  border: string;
+} {
+  if (bucket === "watchlist") {
+    return {
+      background: "rgba(247, 166, 0, 0.16)",
+      color: "#f7a600",
+      border: "1px solid rgba(247, 166, 0, 0.4)",
+    };
+  }
+  if (bucket === "mover") {
+    return {
+      background: "rgba(171, 71, 188, 0.16)",
+      color: "#ce93d8",
+      border: "1px solid rgba(171, 71, 188, 0.4)",
+    };
+  }
+  return {
+    background: "rgba(41, 98, 255, 0.14)",
+    color: "#82b1ff",
+    border: "1px solid rgba(41, 98, 255, 0.35)",
+  };
+}
+
 export function ScannerView({ onBackToChart }: ScannerViewProps) {
   const setSymbol = useChartStore((s) => s.setSymbol);
   const exitInspectMode = useChartStore((s) => s.exitInspectMode);
   const enterInspectMode = useChartStore((s) => s.enterInspectMode);
   const authStatus = useChartStore((s) => s.authStatus);
 
-  const [minVolume, setMinVolume] = useState(50_000_000);
-  const [limit, setLimit] = useState(18);
+  const [minVolume, setMinVolume] = useState(20_000_000);
+  const [limit, setLimit] = useState(55);
   const [cryptoOnly, setCryptoOnly] = useState(true);
   const [profile, setProfile] = useState<StrategyProfileName>("quality93b");
+  const [watchlist, setWatchlist] = useState<readonly string[]>([]);
+  const [watchlistInput, setWatchlistInput] = useState("");
+  const [watchlistBusy, setWatchlistBusy] = useState(false);
   const [biasData, setBiasData] = useState<DailyBtcBiasResponse | null>(null);
   const [biasLoading, setBiasLoading] = useState(true);
   const [screenerData, setScreenerData] = useState<ScreenerResponse | null>(null);
@@ -120,12 +152,15 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
       if (!biasData || forceRefresh) setBiasLoading(true);
       setScreenerLoading(true);
       try {
-        const [biasRes, scanRes] = await Promise.all([
+        const [biasRes, scanRes, wlRes] = await Promise.all([
           fetchDailyBtcBias(),
           fetchScanner({ profile, minVolume, limit, cryptoOnly, forceRefresh }),
+          fetchScannerWatchlist().catch(() => null),
         ]);
         setBiasData(biasRes);
         setScreenerData(scanRes);
+        if (wlRes) setWatchlist(wlRes);
+        else if (scanRes.watchlist) setWatchlist(scanRes.watchlist);
         if (scanRes.coins.length > 0) {
           const exists = scanRes.coins.some((c) => c.symbol === selectedSymbol);
           if (!exists && scanRes.coins[0]) {
@@ -154,11 +189,14 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
     Promise.all([
       fetchDailyBtcBias(controller.signal),
       fetchScanner({ profile, minVolume, limit, cryptoOnly }, controller.signal),
+      fetchScannerWatchlist(controller.signal).catch(() => null),
     ])
-      .then(([biasRes, scanRes]) => {
+      .then(([biasRes, scanRes, wlRes]) => {
         if (!active) return;
         setBiasData(biasRes);
         setScreenerData(scanRes);
+        if (wlRes) setWatchlist(wlRes);
+        else if (scanRes.watchlist) setWatchlist(scanRes.watchlist);
       })
       .catch((err: unknown) => {
         if (!active || controller.signal.aborted) return;
@@ -455,13 +493,15 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
                 fontSize: "12px",
               }}
             >
+              <option value={10_000_000}>$10M+</option>
+              <option value={20_000_000}>$20M+</option>
               <option value={50_000_000}>$50M+</option>
               <option value={100_000_000}>$100M+</option>
               <option value={250_000_000}>$250M+</option>
             </select>
           </label>
           <label style={{ fontSize: "12px", color: "#9598a1" }}>
-            Coins:{" "}
+            Max Coins:{" "}
             <select
               value={limit}
               onChange={(e) => {
@@ -476,11 +516,71 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
                 fontSize: "12px",
               }}
             >
-              <option value={10}>10</option>
               <option value={18}>18</option>
               <option value={25}>25</option>
+              <option value={40}>40</option>
+              <option value={55}>55</option>
             </select>
           </label>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const raw = watchlistInput.trim().toUpperCase();
+              if (!raw || watchlistBusy) return;
+              const sym = raw.endsWith("USDT") ? raw : `${raw}USDT`;
+              const next = watchlist.includes(sym) ? watchlist : [...watchlist, sym];
+              setWatchlistBusy(true);
+              setErrorMsg(null);
+              void updateScannerWatchlist(next)
+                .then((updated) => {
+                  setWatchlist(updated);
+                  setWatchlistInput("");
+                  return loadBiasAndScreener(false);
+                })
+                .catch((err: unknown) => {
+                  setErrorMsg(
+                    err instanceof Error ? err.message : "Failed to update watchlist"
+                  );
+                })
+                .finally(() => {
+                  setWatchlistBusy(false);
+                });
+            }}
+            style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
+          >
+            <input
+              type="text"
+              value={watchlistInput}
+              onChange={(e) => {
+                setWatchlistInput(e.target.value);
+              }}
+              placeholder="Pin coin (e.g. SUI)"
+              style={{
+                width: "120px",
+                background: "#131722",
+                color: "#f0f3fa",
+                border: "1px solid #363a45",
+                borderRadius: "4px",
+                padding: "3px 6px",
+                fontSize: "12px",
+              }}
+            />
+            <button
+              type="submit"
+              disabled={watchlistBusy || !watchlistInput.trim()}
+              style={{
+                background: "#2a2e39",
+                color: "#f0f3fa",
+                border: "1px solid #363a45",
+                borderRadius: "4px",
+                padding: "3px 8px",
+                fontSize: "12px",
+                cursor: "pointer",
+              }}
+            >
+              + Pin
+            </button>
+          </form>
           <button
             type="button"
             onClick={() => {
@@ -678,20 +778,100 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
               padding: "10px 12px",
               borderBottom: "1px solid #2a2e39",
               display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
+              flexDirection: "column",
+              gap: "6px",
               fontSize: "12px",
             }}
           >
-            <strong>
-              2-Stage Ranked Universe (Profile:{" "}
-              {STRATEGY_PROFILES[screenerData?.profile ?? profile].label})
-            </strong>
-            <span style={{ color: "#9598a1" }}>
-              {screenerData
-                ? `${String(screenerData.scannedCount)} scanned of ${String(screenerData.universeSize)} qualified pairs`
-                : "Loading…"}
-            </span>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: "8px",
+                flexWrap: "wrap",
+              }}
+            >
+              <strong>
+                3-Bucket Smart Universe (Profile:{" "}
+                {STRATEGY_PROFILES[screenerData?.profile ?? profile].label})
+              </strong>
+              <span style={{ color: "#9598a1" }}>
+                {screenerData
+                  ? `${String(screenerData.scannedCount)} scanned / ${String(screenerData.universeSize)} qualified${
+                      screenerData.bucketCounts
+                        ? ` · Vol ${String(screenerData.bucketCounts.volume)} · Mov ${String(screenerData.bucketCounts.mover)} · Watch ${String(screenerData.bucketCounts.watchlist)}`
+                        : ""
+                    }`
+                  : "Loading…"}
+              </span>
+            </div>
+            {watchlist.length > 0 && (
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  gap: "6px",
+                  fontSize: "11px",
+                }}
+              >
+                <span style={{ color: "#9598a1" }}>Pinned:</span>
+                {watchlist.map((sym) => (
+                  <span
+                    key={sym}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "4px",
+                      padding: "1px 6px",
+                      borderRadius: "4px",
+                      background: "rgba(247, 166, 0, 0.14)",
+                      border: "1px solid rgba(247, 166, 0, 0.35)",
+                      color: "#f7a600",
+                    }}
+                  >
+                    <span>{sym}</span>
+                    <button
+                      type="button"
+                      disabled={watchlistBusy}
+                      onClick={() => {
+                        setWatchlistBusy(true);
+                        setErrorMsg(null);
+                        const next = watchlist.filter((s) => s !== sym);
+                        void updateScannerWatchlist(next)
+                          .then((updated) => {
+                            setWatchlist(updated);
+                            return loadBiasAndScreener(false);
+                          })
+                          .catch((err: unknown) => {
+                            setErrorMsg(
+                              err instanceof Error
+                                ? err.message
+                                : "Failed to update watchlist"
+                            );
+                          })
+                          .finally(() => {
+                            setWatchlistBusy(false);
+                          });
+                      }}
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        color: "#f7a600",
+                        cursor: "pointer",
+                        padding: 0,
+                        fontSize: "11px",
+                        lineHeight: 1,
+                      }}
+                      title={`Unpin ${sym}`}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           <div
@@ -754,7 +934,26 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
                       }}
                     >
                       <td style={{ padding: "8px 10px", fontWeight: 700 }}>
-                        {coin.symbol}
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                          <span>{coin.symbol}</span>
+                          <span
+                            title={`Buckets: ${coin.buckets.join(", ")}`}
+                            style={{
+                              fontSize: "10px",
+                              fontWeight: 600,
+                              padding: "1px 4px",
+                              borderRadius: "3px",
+                              textTransform: "uppercase",
+                              ...bucketBadgeStyle(coin.bucket),
+                            }}
+                          >
+                            {coin.bucket === "volume"
+                              ? "VOL"
+                              : coin.bucket === "mover"
+                                ? "MOVER"
+                                : "WATCH"}
+                          </span>
+                        </div>
                       </td>
                       <td style={{ padding: "8px 8px" }}>
                         {fmtPrice(coin.lastPrice)}

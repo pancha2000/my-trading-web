@@ -1,5 +1,7 @@
 import {
   TIMEFRAME_SECONDS,
+  formatTradeSignalMessage,
+  watchPlanToInspectEntry,
   type Candle,
   type DailyBtcBiasResult,
   type MtfLiveEntry,
@@ -22,17 +24,23 @@ import {
   computeCoinDetailPure,
   computeScreenerCoinRowPure,
   type CoinDetailComputed,
+  type ScannerBucket,
   type ScreenerCoinRow,
 } from "./screenerAnalysis.js";
 import type { DerivativesSnapshot } from "./types.js";
+import { parseWatchlistSymbols } from "./watchlist.js";
 
-export type { ScreenerCoinRow };
+export type { ScannerBucket, ScreenerCoinRow };
 
 const SYMBOL_RE = /^[A-Z0-9_]{2,24}$/;
-const CORE_SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"] as const;
 const STAGE1_TTL_MS = 120_000;
 const STAGE2_TTL_MS = 180_000;
 const DETAIL_TTL_MS = 60_000;
+const DEFAULT_TOP_VOLUME_COUNT = 25;
+const DEFAULT_MIN_VOLUME_USD = 20_000_000;
+const DEFAULT_TOP_MOVER_COUNT = 20;
+const DEFAULT_MIN_MOVER_VOLUME_USD = 10_000_000;
+const DEFAULT_MAX_SCAN_SYMBOLS = 55;
 
 const NON_CRYPTO_BASES = new Set<string>([
   "XAU",
@@ -103,6 +111,230 @@ export interface BtcIntradayWarning {
   readonly message: string | null;
 }
 
+export interface UniverseBucketCounts {
+  readonly volume: number;
+  readonly mover: number;
+  readonly watchlist: number;
+  readonly volumeQualified: number;
+  readonly moverQualified: number;
+  readonly watchlistMatched: number;
+  readonly deduplicatedTotal: number;
+  readonly cappedTotal: number;
+}
+
+export interface UniverseSelectionItem {
+  readonly ticker: Ticker24hRow;
+  readonly bucket: ScannerBucket;
+  readonly buckets: readonly ScannerBucket[];
+}
+
+export interface UniverseSelectionResult {
+  readonly selected: readonly UniverseSelectionItem[];
+  readonly eligibleCount: number;
+  readonly bucketCounts: UniverseBucketCounts;
+}
+
+export interface UniverseSelectorOptions {
+  readonly cryptoOnly?: boolean;
+  readonly topVolumeCount?: number;
+  readonly minVolumeUsd?: number;
+  readonly topMoverCount?: number;
+  readonly minMoverVolumeUsd?: number;
+  readonly maxAbsChangePct?: number;
+  readonly watchlistSymbols?: readonly string[];
+  readonly maxTotal?: number;
+}
+
+function readEnvInt(name: string, fallback: number, min: number, max: number): number {
+  const raw = Number(process.env[name]);
+  if (!Number.isFinite(raw)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(raw)));
+}
+
+function readEnvFloat(name: string, fallback: number, min: number): number {
+  const raw = Number(process.env[name]);
+  if (!Number.isFinite(raw)) return fallback;
+  return Math.max(min, raw);
+}
+
+/**
+ * Selects a bounded, deduplicated scan universe from a single 24h ticker snapshot:
+ * - Bucket C (Pinned Watchlist): always included first regardless of volume/mover rank
+ * - Bucket A (Top Volume): top N USDT perps by quoteVolume above minVolumeUsd ($20M default)
+ * - Bucket B (Top Movers): top M USDT perps by volatility/change above minMoverVolumeUsd ($10M default)
+ */
+export function selectScannerUniverse(
+  tickers: readonly Ticker24hRow[],
+  options: UniverseSelectorOptions = {}
+): UniverseSelectionResult {
+  const cryptoOnly = options.cryptoOnly ?? true;
+  const topVolumeCount = Math.max(
+    0,
+    Math.min(
+      50,
+      Math.floor(
+        options.topVolumeCount ??
+          readEnvInt("SCANNER_TOP_VOLUME", DEFAULT_TOP_VOLUME_COUNT, 1, 50)
+      )
+    )
+  );
+  const minVolumeUsd = Math.max(
+    0,
+    options.minVolumeUsd ??
+      readEnvFloat("SCANNER_MIN_VOLUME_USD", DEFAULT_MIN_VOLUME_USD, 0)
+  );
+  const topMoverCount = Math.max(
+    0,
+    Math.min(
+      50,
+      Math.floor(
+        options.topMoverCount ??
+          readEnvInt("SCANNER_TOP_MOVERS", DEFAULT_TOP_MOVER_COUNT, 0, 50)
+      )
+    )
+  );
+  const minMoverVolumeUsd = Math.max(
+    0,
+    options.minMoverVolumeUsd ??
+      readEnvFloat("SCANNER_MIN_MOVER_VOLUME_USD", DEFAULT_MIN_MOVER_VOLUME_USD, 0)
+  );
+  const maxAbsChangePct = Math.max(5, options.maxAbsChangePct ?? 35);
+  const maxTotal = Math.max(
+    1,
+    Math.min(
+      80,
+      Math.floor(
+        options.maxTotal ??
+          readEnvInt("SCANNER_MAX_SYMBOLS", DEFAULT_MAX_SCAN_SYMBOLS, 1, 80)
+      )
+    )
+  );
+
+  const normalizedWatchlist = parseWatchlistSymbols(options.watchlistSymbols ?? []);
+  const watchlistSet = new Set<string>(normalizedWatchlist);
+
+  const validTickers = tickers.filter((t) => {
+    if (!t.symbol.endsWith("USDT") || !SYMBOL_RE.test(t.symbol)) return false;
+    if (cryptoOnly && !isCryptoPerpSymbol(t.symbol)) return false;
+    return t.lastPrice > 0 && Number.isFinite(t.quoteVolume);
+  });
+
+  const tickerMap = new Map<string, Ticker24hRow>();
+  for (const t of validTickers) {
+    tickerMap.set(t.symbol, t);
+  }
+
+  interface MutablePick {
+    readonly ticker: Ticker24hRow;
+    readonly bucket: ScannerBucket;
+    readonly buckets: ScannerBucket[];
+  }
+  const pickedMap = new Map<string, MutablePick>();
+  const addOrTag = (ticker: Ticker24hRow, bucket: ScannerBucket): void => {
+    const existing = pickedMap.get(ticker.symbol);
+    if (existing) {
+      if (!existing.buckets.includes(bucket)) {
+        existing.buckets.push(bucket);
+      }
+      return;
+    }
+    pickedMap.set(ticker.symbol, {
+      ticker,
+      bucket,
+      buckets: [bucket],
+    });
+  };
+
+  // Bucket C: Pinned Watchlist (always included regardless of volume/change rank)
+  let watchlistMatched = 0;
+  for (const sym of normalizedWatchlist) {
+    const t = tickerMap.get(sym);
+    if (!t) continue;
+    watchlistMatched += 1;
+    addOrTag(t, "watchlist");
+  }
+
+  // Bucket A: Top Volume (sorted by 24h quoteVolume descending)
+  const volumeEligible = validTickers.filter(
+    (t) =>
+      t.quoteVolume >= minVolumeUsd &&
+      Math.abs(t.priceChangePercent) <= maxAbsChangePct
+  );
+  volumeEligible.sort((a, b) => b.quoteVolume - a.quoteVolume);
+  const volumePicks = volumeEligible.slice(0, topVolumeCount);
+  for (const t of volumePicks) {
+    addOrTag(t, "volume");
+  }
+
+  // Bucket B: Top Movers / Volatility (intraday range % & |priceChangePercent| above liquidity floor)
+  const moverScore = (t: Ticker24hRow): number => {
+    const rangePct =
+      t.lastPrice > 0 ? ((t.highPrice - t.lowPrice) / t.lastPrice) * 100 : 0;
+    return Math.max(rangePct, Math.abs(t.priceChangePercent));
+  };
+  const moverEligible = validTickers.filter(
+    (t) =>
+      t.quoteVolume >= minMoverVolumeUsd &&
+      Math.abs(t.priceChangePercent) <= maxAbsChangePct &&
+      moverScore(t) >= 1.5
+  );
+  moverEligible.sort((a, b) => {
+    const diff = moverScore(b) - moverScore(a);
+    if (Math.abs(diff) > 1e-6) return diff;
+    return b.quoteVolume - a.quoteVolume;
+  });
+  const moverPicks = moverEligible.slice(0, topMoverCount);
+  for (const t of moverPicks) {
+    addOrTag(t, "mover");
+  }
+
+  const allDeduplicated = [...pickedMap.values()];
+  const capped = allDeduplicated.slice(0, maxTotal);
+
+  let finalVolume = 0;
+  let finalMover = 0;
+  let finalWatchlist = 0;
+  for (const item of capped) {
+    if (item.bucket === "watchlist") finalWatchlist += 1;
+    else if (item.bucket === "volume") finalVolume += 1;
+    else finalMover += 1;
+  }
+
+  const eligibleUnion = new Set<string>();
+  for (const t of volumeEligible) eligibleUnion.add(t.symbol);
+  for (const t of moverEligible) eligibleUnion.add(t.symbol);
+  for (const sym of watchlistSet) {
+    if (tickerMap.has(sym)) eligibleUnion.add(sym);
+  }
+
+  return {
+    selected: capped,
+    eligibleCount: eligibleUnion.size,
+    bucketCounts: {
+      volume: finalVolume,
+      mover: finalMover,
+      watchlist: finalWatchlist,
+      volumeQualified: volumePicks.length,
+      moverQualified: moverPicks.length,
+      watchlistMatched,
+      deduplicatedTotal: allDeduplicated.length,
+      cappedTotal: capped.length,
+    },
+  };
+}
+
+export interface ScanCycleLog {
+  readonly event: "scan_cycle";
+  readonly profile: StrategyProfileName;
+  readonly bucketCounts: UniverseBucketCounts;
+  readonly scannedCount: number;
+  readonly rowsProduced: number;
+  readonly failedCount: number;
+  readonly liveSetupsDetected: number;
+  readonly watchPlansDetected: number;
+  readonly durationMs: number;
+}
+
 export interface ScreenerResponse {
   readonly profile: StrategyProfileName;
   readonly dailyBtcBias: DailyBtcBiasResult;
@@ -110,6 +342,8 @@ export interface ScreenerResponse {
   readonly coins: readonly ScreenerCoinRow[];
   readonly universeSize: number;
   readonly scannedCount: number;
+  readonly bucketCounts: UniverseBucketCounts;
+  readonly watchlist: readonly string[];
   readonly fetchedAt: number;
 }
 
@@ -149,6 +383,9 @@ interface ScreenerServiceDeps {
   readonly fetchSeries: FetchSeriesFn;
   readonly getDailyBtcBias: (forceRefresh?: boolean) => Promise<DailyBtcBiasResult>;
   readonly getDerivatives: (symbol: string) => Promise<DerivativesSnapshot>;
+  readonly getWatchlistSymbols?: () => readonly string[];
+  readonly concurrency?: number;
+  readonly onScanLog?: (log: ScanCycleLog) => void;
   readonly now: () => number;
   readonly runCpuTask?: <T>(task: CpuWorkerTask) => Promise<T>;
 }
@@ -274,18 +511,47 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
   async function scanMarket(options: {
     readonly profile?: StrategyProfileName;
     readonly minVolumeUsd?: number;
+    readonly minMoverVolumeUsd?: number;
+    readonly topVolumeCount?: number;
+    readonly topMoverCount?: number;
     readonly limit?: number;
+    readonly watchlistSymbols?: readonly string[];
     readonly cryptoOnly?: boolean;
     readonly forceRefresh?: boolean;
   } = {}): Promise<ScreenerResponse> {
+    const startMs = deps.now();
     const profile: StrategyProfileName = options.profile ?? "quality93b";
     const minVolumeUsd = Math.max(
       1_000_000,
-      options.minVolumeUsd ?? 50_000_000
+      options.minVolumeUsd ??
+        readEnvFloat("SCANNER_MIN_VOLUME_USD", DEFAULT_MIN_VOLUME_USD, 1_000_000)
     );
-    const limit = Math.max(1, Math.min(25, Math.floor(options.limit ?? 18)));
+    const minMoverVolumeUsd = Math.max(
+      1_000_000,
+      options.minMoverVolumeUsd ??
+        readEnvFloat(
+          "SCANNER_MIN_MOVER_VOLUME_USD",
+          DEFAULT_MIN_MOVER_VOLUME_USD,
+          1_000_000
+        )
+    );
+    const maxTotal = Math.max(
+      1,
+      Math.min(
+        80,
+        Math.floor(
+          options.limit ??
+            readEnvInt("SCANNER_MAX_SYMBOLS", DEFAULT_MAX_SCAN_SYMBOLS, 1, 80)
+        )
+      )
+    );
+    const watchlist = parseWatchlistSymbols(
+      options.watchlistSymbols ??
+        deps.getWatchlistSymbols?.() ??
+        process.env["SCANNER_WATCHLIST"]
+    );
     const cryptoOnly = options.cryptoOnly ?? true;
-    const cacheKey = `${profile}:${String(cryptoOnly)}:${String(minVolumeUsd)}:${String(limit)}`;
+    const cacheKey = `${profile}:${String(cryptoOnly)}:${String(minVolumeUsd)}:${String(minMoverVolumeUsd)}:${String(maxTotal)}:${watchlist.join(",")}`;
 
     if (!options.forceRefresh) {
       const cached = stage2Cache.get(cacheKey);
@@ -306,38 +572,40 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           stage1.btcChange24h
         );
 
-        const filtered = stage1.tickers.filter((t) => {
-          if (!t.symbol.endsWith("USDT") || !SYMBOL_RE.test(t.symbol)) return false;
-          if (cryptoOnly && !isCryptoPerpSymbol(t.symbol)) return false;
-          if (t.lastPrice <= 0 || t.quoteVolume < minVolumeUsd) return false;
-          const rangePct = (t.highPrice - t.lowPrice) / t.lastPrice;
-          if (rangePct < 0.015) return false;
-          if (Math.abs(t.priceChangePercent) > 35) return false;
-          return true;
+        const universe = selectScannerUniverse(stage1.tickers, {
+          cryptoOnly,
+          minVolumeUsd,
+          minMoverVolumeUsd,
+          topVolumeCount: options.topVolumeCount,
+          topMoverCount: options.topMoverCount,
+          watchlistSymbols: watchlist,
+          maxTotal,
         });
 
-        const coreSet = new Set<string>(CORE_SYMBOLS);
-        const candidates = [...filtered].sort((a, b) => {
-          const aCore = coreSet.has(a.symbol) ? 1 : 0;
-          const bCore = coreSet.has(b.symbol) ? 1 : 0;
-          if (aCore !== bCore) return bCore - aCore;
-          const scoreA =
-            a.quoteVolume *
-            (1 + Math.abs(a.priceChangePercent - stage1.btcChange24h) / 10);
-          const scoreB =
-            b.quoteVolume *
-            (1 + Math.abs(b.priceChangePercent - stage1.btcChange24h) / 10);
-          return scoreB - scoreA;
-        });
-
-        const selected = candidates.slice(0, limit);
+        const selected = universe.selected;
         const rows: ScreenerCoinRow[] = [];
+        let failedCount = 0;
 
-        // Strictly sequential (concurrency = 1) with 150ms stagger for 1GB-RAM VPS safety
-        for (let i = 0; i < selected.length; i += 1) {
-          if (i > 0) await sleep(150);
-          const ticker = selected[i];
-          if (!ticker) continue;
+        // Bounded concurrency (default 1 = sequential with 150ms stagger for 1GB-RAM Oracle VPS)
+        const concurrency = Math.max(
+          1,
+          Math.min(
+            3,
+            Math.floor(
+              deps.concurrency ??
+                readEnvInt("SCANNER_CONCURRENCY", 1, 1, 3)
+            )
+          )
+        );
+        let cursor = 0;
+        const workerCount = Math.min(concurrency, Math.max(1, selected.length));
+
+        const processOne = async (idx: number): Promise<void> => {
+          if (idx > 0 && concurrency === 1) await sleep(150);
+          else if (idx >= workerCount) await sleep(100);
+          const pick = selected[idx];
+          if (!pick) return;
+          const ticker = pick.ticker;
           try {
             const nowMs = deps.now();
             const [d1Raw, h4Raw] = await Promise.all([
@@ -352,6 +620,8 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
             const coinInput = {
               profile,
               symbol: ticker.symbol,
+              bucket: pick.bucket,
+              buckets: pick.buckets,
               lastPrice: ticker.lastPrice,
               priceChangePercent: ticker.priceChangePercent,
               quoteVolume: ticker.quoteVolume,
@@ -381,8 +651,19 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
             ) {
               throw err;
             }
+            failedCount += 1;
           }
-        }
+        };
+
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (cursor < selected.length) {
+              const myIdx = cursor;
+              cursor += 1;
+              await processOne(myIdx);
+            }
+          })
+        );
 
         rows.sort((a, b) => {
           if (a.hasLiveSetup !== b.hasLiveSetup) {
@@ -395,17 +676,42 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           if (aNearWatch !== bNearWatch) {
             return aNearWatch ? -1 : 1;
           }
+          if (a.bucket === "watchlist" && b.bucket !== "watchlist") return -1;
+          if (b.bucket === "watchlist" && a.bucket !== "watchlist") return 1;
           return b.screenerScore - a.screenerScore;
         });
+
+        const liveSetupsDetected = rows.filter((r) => r.hasLiveSetup).length;
+        const watchPlansDetected = rows.reduce((sum, r) => sum + r.watchPlanCount, 0);
+        const endMs = deps.now();
+
+        const logEntry: ScanCycleLog = {
+          event: "scan_cycle",
+          profile,
+          bucketCounts: universe.bucketCounts,
+          scannedCount: selected.length,
+          rowsProduced: rows.length,
+          failedCount,
+          liveSetupsDetected,
+          watchPlansDetected,
+          durationMs: Math.max(0, endMs - startMs),
+        };
+        if (deps.onScanLog) {
+          deps.onScanLog(logEntry);
+        } else if (!process.env["VITEST"] && process.env["NODE_ENV"] !== "test") {
+          console.info("[scanner-cycle]", JSON.stringify(logEntry));
+        }
 
         const response: ScreenerResponse = {
           profile,
           dailyBtcBias,
           btcIntradayWarning,
           coins: rows,
-          universeSize: filtered.length,
+          universeSize: universe.eligibleCount,
           scannedCount: selected.length,
-          fetchedAt: deps.now(),
+          bucketCounts: universe.bucketCounts,
+          watchlist,
+          fetchedAt: endMs,
         };
         stage2Cache.set(cacheKey, response, STAGE2_TTL_MS);
         return response;
@@ -517,6 +823,9 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
   return {
     scanMarket,
     getCoinDetail,
+    invalidateStage2Cache: () => {
+      stage2Cache.clear();
+    },
   };
 }
 
@@ -566,6 +875,238 @@ export function evaluateAPlusAutoSignals(input: {
   return eligible[0] ?? null;
 }
 
+export interface AlertCycleLog {
+  readonly event: "alert_cycle";
+  readonly dayKey: string;
+  readonly bias: string;
+  readonly btcIntradayWarning: boolean;
+  readonly bucketCounts: UniverseBucketCounts;
+  readonly scannedCount: number;
+  readonly liveCoinsCount: number;
+  readonly nearWatchCoinsCount: number;
+  readonly evaluatedSymbols: readonly string[];
+  readonly candidateCount: number;
+  readonly dailySignalCount: number;
+  readonly maxDailySignals: number;
+  readonly outcome: "emitted" | "deduped" | "skipped";
+  readonly reason: string;
+  readonly dedupeKey?: string;
+  readonly emittedSymbol?: string;
+  readonly emittedDirection?: string;
+  readonly emittedScore?: number;
+}
+
+export async function runAutoScanAlertCycle(input: {
+  readonly scanRes: ScreenerResponse;
+  readonly getCoinDetail: (symbol: string) => Promise<ScannerCoinDetailResponse>;
+  readonly countDailySignals: (dayKey: string) => number;
+  readonly maxDailySignals: number;
+  readonly publishEvent: (ev: {
+    readonly dedupeKey: string;
+    readonly eventType: "signal" | "daily_bias";
+    readonly symbol: string;
+    readonly severity: "info" | "warn" | "danger";
+    readonly textMessage: string;
+    readonly payload: unknown;
+  }) => unknown;
+  readonly onAlertLog?: (log: AlertCycleLog) => void;
+}): Promise<AlertCycleLog> {
+  const { scanRes } = input;
+  const bias = scanRes.dailyBtcBias;
+
+  input.publishEvent({
+    dedupeKey: `bias:${bias.dayKey}`,
+    eventType: "daily_bias",
+    symbol: "BTCUSDT",
+    severity: "info",
+    textMessage: [
+      `🧭 *DAILY BTC BIAS (${bias.dayKey} UTC): ${bias.bias}*`,
+      `BTC: $${String(bias.btcPrice)} | 1D: ${bias.d1Trend} | 4h: ${bias.h4Trend}`,
+      bias.reasons.join(" · "),
+    ]
+      .filter((l) => l.length > 0)
+      .join("\n"),
+    payload: bias,
+  });
+
+  const liveCoinsCount = scanRes.coins.filter((c) => c.hasLiveSetup).length;
+  const nearWatchCoinsCount = scanRes.coins.filter(
+    (c) => c.watchPlanCount > 0 && (c.nearestWatchDistancePct ?? 99) <= 1.0
+  ).length;
+  const dailySignalCount = input.countDailySignals(bias.dayKey);
+
+  const emitLog = (
+    partial: Pick<
+      AlertCycleLog,
+      | "outcome"
+      | "reason"
+      | "evaluatedSymbols"
+      | "candidateCount"
+      | "dedupeKey"
+      | "emittedSymbol"
+      | "emittedDirection"
+      | "emittedScore"
+    >
+  ): AlertCycleLog => {
+    const entry: AlertCycleLog = {
+      event: "alert_cycle",
+      dayKey: bias.dayKey,
+      bias: bias.bias,
+      btcIntradayWarning: scanRes.btcIntradayWarning.active,
+      bucketCounts: scanRes.bucketCounts,
+      scannedCount: scanRes.scannedCount,
+      liveCoinsCount,
+      nearWatchCoinsCount,
+      evaluatedSymbols: partial.evaluatedSymbols,
+      candidateCount: partial.candidateCount,
+      dailySignalCount,
+      maxDailySignals: input.maxDailySignals,
+      outcome: partial.outcome,
+      reason: partial.reason,
+      ...(partial.dedupeKey ? { dedupeKey: partial.dedupeKey } : {}),
+      ...(partial.emittedSymbol ? { emittedSymbol: partial.emittedSymbol } : {}),
+      ...(partial.emittedDirection
+        ? { emittedDirection: partial.emittedDirection }
+        : {}),
+      ...(partial.emittedScore !== undefined
+        ? { emittedScore: partial.emittedScore }
+        : {}),
+    };
+    if (input.onAlertLog) {
+      input.onAlertLog(entry);
+    } else if (!process.env["VITEST"] && process.env["NODE_ENV"] !== "test") {
+      console.info("[scanner-alert]", JSON.stringify(entry));
+    }
+    return entry;
+  };
+
+  if (dailySignalCount >= input.maxDailySignals) {
+    return emitLog({
+      outcome: "skipped",
+      reason: "daily_limit_reached",
+      evaluatedSymbols: [],
+      candidateCount: 0,
+    });
+  }
+  if (bias.bias === "RANGING") {
+    return emitLog({
+      outcome: "skipped",
+      reason: "btc_bias_ranging",
+      evaluatedSymbols: [],
+      candidateCount: 0,
+    });
+  }
+  if (scanRes.btcIntradayWarning.active) {
+    return emitLog({
+      outcome: "skipped",
+      reason: "btc_intraday_warning",
+      evaluatedSymbols: [],
+      candidateCount: 0,
+    });
+  }
+
+  const topCoins = scanRes.coins
+    .filter(
+      (c) =>
+        c.hasLiveSetup ||
+        (c.watchPlanCount > 0 && (c.nearestWatchDistancePct ?? 99) <= 1.0)
+    )
+    .slice(0, 5);
+
+  if (topCoins.length === 0) {
+    return emitLog({
+      outcome: "skipped",
+      reason: "no_live_or_watch_coins",
+      evaluatedSymbols: [],
+      candidateCount: 0,
+    });
+  }
+
+  const candidates: APlusSignalCandidate[] = [];
+  const evaluatedSymbols: string[] = [];
+
+  for (const c of topCoins) {
+    evaluatedSymbols.push(c.symbol);
+    try {
+      const detail = await input.getCoinDetail(c.symbol);
+      for (const entry of detail.liveEntries) {
+        candidates.push({ symbol: c.symbol, entry });
+      }
+      for (const wp of detail.watchPlans) {
+        if (wp.distancePct <= 1.0) {
+          candidates.push({
+            symbol: c.symbol,
+            entry: watchPlanToInspectEntry(wp),
+            distancePct: wp.distancePct,
+          });
+        }
+      }
+    } catch {
+      // Skip transient coin fetch failures
+    }
+  }
+
+  const winner = evaluateAPlusAutoSignals({
+    candidates,
+    dailyBtcBias: bias,
+    btcIntradayWarningActive: scanRes.btcIntradayWarning.active,
+    dailySignalCount,
+    maxDailySignals: input.maxDailySignals,
+  });
+
+  if (!winner) {
+    return emitLog({
+      outcome: "skipped",
+      reason:
+        candidates.length === 0
+          ? "no_entries_on_coin_detail"
+          : "failed_aplus_quality_gate",
+      evaluatedSymbols,
+      candidateCount: candidates.length,
+    });
+  }
+
+  const formatted = formatTradeSignalMessage({
+    symbol: winner.symbol,
+    direction: winner.entry.setup.direction,
+    entry1: winner.entry.setup.entry,
+    entryMode: winner.entry.setup.status === "active" ? "market" : "limit",
+    zone2Entry: winner.entry.setup.zone2Entry ?? null,
+    stopLoss: winner.entry.setup.stopLoss,
+    tp1: winner.entry.setup.tp1,
+    tp2: winner.entry.setup.tp2,
+    riskMultiplier: winner.entry.riskMultiplier,
+    tradeId: winner.entry.setup.id,
+    timeframe: winner.entry.sourceTf,
+    score: winner.entry.setup.score,
+    warnings: winner.entry.warnings,
+  });
+  const dedupeKey = `signal:${winner.symbol}:${winner.entry.setup.direction}:${bias.dayKey}:${winner.entry.sourceTf}`;
+  const published = input.publishEvent({
+    dedupeKey,
+    eventType: "signal",
+    symbol: winner.symbol,
+    severity: "info",
+    textMessage: formatted.text,
+    payload: {
+      symbol: winner.symbol,
+      entry: winner.entry,
+      formatted,
+    },
+  });
+
+  return emitLog({
+    outcome: published ? "emitted" : "deduped",
+    reason: published ? "published" : "already_sent_today",
+    evaluatedSymbols,
+    candidateCount: candidates.length,
+    dedupeKey,
+    emittedSymbol: winner.symbol,
+    emittedDirection: winner.entry.setup.direction,
+    emittedScore: winner.entry.setup.score,
+  });
+}
+
 /**
  * Starts a non-blocking 15m candle-close pre-warm loop for the sequential market scanner.
  */
@@ -589,8 +1130,6 @@ export function startScannerPrewarmScheduler(
     running = true;
     void screener
       .scanMarket({
-        minVolumeUsd: 50_000_000,
-        limit: 15,
         cryptoOnly: true,
         forceRefresh: true,
       })

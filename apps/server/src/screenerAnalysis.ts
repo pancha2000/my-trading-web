@@ -17,8 +17,12 @@ import {
 } from "@trading-app/engine";
 import type { DerivativesSnapshot } from "./types.js";
 
+export type ScannerBucket = "volume" | "mover" | "watchlist";
+
 export interface ScreenerCoinRow {
   readonly symbol: string;
+  readonly bucket: ScannerBucket;
+  readonly buckets: readonly ScannerBucket[];
   readonly lastPrice: number;
   readonly priceChangePercent: number;
   readonly quoteVolume: number;
@@ -42,6 +46,8 @@ export interface ScreenerCoinRow {
 export interface ScreenerAnalyzeCoinInput {
   readonly profile?: StrategyProfileName;
   readonly symbol: string;
+  readonly bucket?: ScannerBucket;
+  readonly buckets?: readonly ScannerBucket[];
   readonly lastPrice: number;
   readonly priceChangePercent: number;
   readonly quoteVolume: number;
@@ -238,6 +244,8 @@ export function computeScreenerCoinRowPure(
 
   return {
     symbol: input.symbol,
+    bucket: input.bucket ?? "volume",
+    buckets: input.buckets && input.buckets.length > 0 ? input.buckets : ["volume"],
     lastPrice: input.lastPrice,
     priceChangePercent: input.priceChangePercent,
     quoteVolume: input.quoteVolume,
