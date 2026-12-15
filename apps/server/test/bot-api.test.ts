@@ -528,12 +528,12 @@ describe("Phase 10 Self-Service Bot Keys, Strict A+ Signal Gate, bot_events & /a
       })
     ).toBeNull();
 
-    // Blocked by low score (<75), half risk, running_late, low RR
+    // Blocked by low score (<75), half risk below 80, running_late, low RR
     expect(
       evaluateAPlusAutoSignals({
         candidates: [
           { symbol: "AUSDT", entry: makeEntry({ score: 70 }) },
-          { symbol: "BUSDT", entry: makeEntry({ riskTier: "half" }) },
+          { symbol: "BUSDT", entry: makeEntry({ riskTier: "half", score: 78 }) },
           { symbol: "CUSDT", entry: makeEntry({ chaseStatus: "running_late" }) },
           { symbol: "DUSDT", entry: makeEntry({ rr: 1.9 }) },
         ],

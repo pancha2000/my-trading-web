@@ -46,9 +46,27 @@ describe("Phase 10 signalFormatter", () => {
     expect(longCard.text).toContain("LONG 📈");
     expect(longCard.text).toContain("Leverage 13x (Cross)");
     expect(longCard.text).toContain("58500");
+    expect(longCard.text).toContain("⚠️ HALF RISK · Use Half Wallet Size");
     expect(longCard.text).toContain("Use 1.5% Wallet Size");
     expect(longCard.text).toContain("ID: trade:abc12345");
     expect(longCard.text).toContain("Manage Your Risk");
+
+    const explicitHalfTier = formatTradeSignalMessage({
+      symbol: "1000PEPEUSDT",
+      direction: "short",
+      entry1: 0.01,
+      entryMode: "limit",
+      zone2Entry: null,
+      stopLoss: 0.011,
+      tp1: 0.007,
+      tp2: null,
+      riskTier: "half",
+      riskMultiplier: 1,
+      tradeId: "setup:short:pepe:1",
+    });
+    expect(explicitHalfTier.walletPct).toBeCloseTo(1.5, 2);
+    expect(explicitHalfTier.text).toContain("⚠️ HALF RISK · Use Half Wallet Size");
+    expect(explicitHalfTier.text).toContain("Use 1.5% Wallet Size");
 
     const prefixedSignal = formatTradeSignalMessage({
       symbol: "ETHUSDT",
@@ -59,9 +77,11 @@ describe("Phase 10 signalFormatter", () => {
       stopLoss: 2900,
       tp1: 3300,
       tp2: null,
+      riskTier: "full",
       riskMultiplier: 1,
       tradeId: "trade:live:ETHUSDT:1700000000:abcd",
     });
+    expect(prefixedSignal.text).not.toContain("HALF RISK");
     expect(prefixedSignal.text).toContain(
       "ID: trade:live:ETHUSDT:1700000000:abcd"
     );

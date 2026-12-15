@@ -849,15 +849,41 @@ export interface GateRejectionSummary {
   readonly reasons: readonly string[];
 }
 
-function getAPlusRejectionReasons(candidate: APlusSignalCandidate): string[] {
+function isAlignedWithDailyBias(
+  direction: "long" | "short",
+  bias: DailyBtcBiasResult["bias"]
+): boolean {
+  return (
+    (bias === "BUY" && direction === "long") ||
+    (bias === "SELL" && direction === "short")
+  );
+}
+
+function getAPlusRejectionReasons(
+  candidate: APlusSignalCandidate,
+  dailyBtcBias?: DailyBtcBiasResult
+): string[] {
   const { entry } = candidate;
   const reasons: string[] = [];
-  if (entry.riskTier !== "full" || entry.riskMultiplier !== 1) {
-    reasons.push(`riskTier=${entry.riskTier}`);
+
+  if (entry.riskTier === "full") {
+    if (entry.riskMultiplier !== 1) {
+      reasons.push(`riskTier=full(multiplier=${String(entry.riskMultiplier)})`);
+    }
+    if (entry.setup.score < 75) {
+      reasons.push(`score<75(${String(entry.setup.score)})`);
+    }
+  } else {
+    if (!dailyBtcBias || dailyBtcBias.bias === "RANGING") {
+      reasons.push("riskTier=half(biasRanging)");
+    } else if (!isAlignedWithDailyBias(entry.setup.direction, dailyBtcBias.bias)) {
+      reasons.push("riskTier=half(counterTrend)");
+    }
+    if (entry.setup.score < 80) {
+      reasons.push("riskTier=half(score<80)");
+    }
   }
-  if (entry.setup.score < 75) {
-    reasons.push(`score<75(${String(entry.setup.score)})`);
-  }
+
   if (entry.setup.rewardRisk < 2.2) {
     reasons.push(`rr<2.2(${entry.setup.rewardRisk.toFixed(2)})`);
   }
@@ -877,8 +903,14 @@ function getAPlusRejectionReasons(candidate: APlusSignalCandidate): string[] {
 
 export function diagnoseAPlusRejections(
   candidates: readonly APlusSignalCandidate[],
-  limit = 3
+  dailyBtcBiasOrLimit?: DailyBtcBiasResult | number,
+  maybeLimit = 3
 ): GateRejectionSummary[] {
+  const dailyBtcBias =
+    typeof dailyBtcBiasOrLimit === "number" ? undefined : dailyBtcBiasOrLimit;
+  const limit =
+    typeof dailyBtcBiasOrLimit === "number" ? dailyBtcBiasOrLimit : maybeLimit;
+
   const sorted = [...candidates].sort((a, b) => {
     if (b.entry.setup.score !== a.entry.setup.score) {
       return b.entry.setup.score - a.entry.setup.score;
@@ -888,7 +920,7 @@ export function diagnoseAPlusRejections(
 
   const bestPerSymbol = new Map<string, GateRejectionSummary>();
   for (const c of sorted) {
-    const reasons = getAPlusRejectionReasons(c);
+    const reasons = getAPlusRejectionReasons(c, dailyBtcBias);
     if (reasons.length === 0 || bestPerSymbol.has(c.symbol)) continue;
     bestPerSymbol.set(c.symbol, {
       symbol: c.symbol,
@@ -918,10 +950,15 @@ export function rankAPlusAutoSignals(input: {
   if (input.btcIntradayWarningActive) return [];
 
   const eligible = input.candidates.filter(
-    (c) => getAPlusRejectionReasons(c).length === 0
+    (c) => getAPlusRejectionReasons(c, input.dailyBtcBias).length === 0
   );
 
   eligible.sort((a, b) => {
+    const aTierRank = a.entry.riskTier === "full" ? 1 : 0;
+    const bTierRank = b.entry.riskTier === "full" ? 1 : 0;
+    if (bTierRank !== aTierRank) {
+      return bTierRank - aTierRank;
+    }
     if (b.entry.setup.score !== a.entry.setup.score) {
       return b.entry.setup.score - a.entry.setup.score;
     }
@@ -962,6 +999,7 @@ export interface AlertCycleLog {
   readonly emittedSymbol?: string;
   readonly emittedDirection?: string;
   readonly emittedScore?: number;
+  readonly emittedRiskTier?: string;
 }
 
 export async function runAutoScanAlertCycle(input: {
@@ -1016,6 +1054,7 @@ export async function runAutoScanAlertCycle(input: {
       | "emittedSymbol"
       | "emittedDirection"
       | "emittedScore"
+      | "emittedRiskTier"
     >
   ): AlertCycleLog => {
     const entry: AlertCycleLog = {
@@ -1046,6 +1085,9 @@ export async function runAutoScanAlertCycle(input: {
         : {}),
       ...(partial.emittedScore !== undefined
         ? { emittedScore: partial.emittedScore }
+        : {}),
+      ...(partial.emittedRiskTier
+        ? { emittedRiskTier: partial.emittedRiskTier }
         : {}),
     };
     if (input.onAlertLog) {
@@ -1132,7 +1174,7 @@ export async function runAutoScanAlertCycle(input: {
 
   if (ranked.length === 0) {
     const gateRejections =
-      candidates.length > 0 ? diagnoseAPlusRejections(candidates) : undefined;
+      candidates.length > 0 ? diagnoseAPlusRejections(candidates, bias) : undefined;
     return emitLog({
       outcome: "skipped",
       reason:
@@ -1149,6 +1191,8 @@ export async function runAutoScanAlertCycle(input: {
   let lastDedupeKey: string | undefined;
 
   for (const winner of ranked) {
+    const winnerRiskMultiplier: 1 | 0.5 =
+      winner.entry.riskTier === "half" ? 0.5 : winner.entry.riskMultiplier;
     const formatted = formatTradeSignalMessage({
       symbol: winner.symbol,
       direction: winner.entry.setup.direction,
@@ -1158,7 +1202,8 @@ export async function runAutoScanAlertCycle(input: {
       stopLoss: winner.entry.setup.stopLoss,
       tp1: winner.entry.setup.tp1,
       tp2: winner.entry.setup.tp2,
-      riskMultiplier: winner.entry.riskMultiplier,
+      riskTier: winner.entry.riskTier,
+      riskMultiplier: winnerRiskMultiplier,
       tradeId: winner.entry.setup.id,
       timeframe: winner.entry.sourceTf,
       score: winner.entry.setup.score,
@@ -1190,6 +1235,7 @@ export async function runAutoScanAlertCycle(input: {
         emittedSymbol: winner.symbol,
         emittedDirection: winner.entry.setup.direction,
         emittedScore: winner.entry.setup.score,
+        emittedRiskTier: winner.entry.riskTier,
       });
     }
 

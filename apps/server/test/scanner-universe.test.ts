@@ -676,11 +676,162 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     expect(log6.gateRejections).toHaveLength(2);
     const pepeRej = log6.gateRejections?.find((r) => r.symbol === "1000PEPEUSDT");
     expect(pepeRej?.reasons).toEqual([
-      "riskTier=half",
-      "score<75(70)",
+      "riskTier=half(score<80)",
       "rr<2.2(1.85)",
     ]);
     const bnbRej = log6.gateRejections?.find((r) => r.symbol === "BNBUSDT");
     expect(bnbRej?.reasons).toEqual(["chase=running_late"]);
+
+    // 7. Trend-aligned half riskTier (score >= 80, rr >= 2.2) passes and emits half-risk warning
+    const sellBiasScan: ScreenerResponse = {
+      ...baseScan,
+      dailyBtcBias: {
+        ...baseScan.dailyBtcBias,
+        dayKey: "2026-06-11",
+        bias: "SELL",
+        d1Trend: "bearish",
+        h4Trend: "bearish",
+      },
+      coins: [{ ...solCoin, symbol: "1000PEPEUSDT", bestSetupDirection: "short", bestSetupScore: 85 }],
+      scannedCount: 1,
+    };
+    const pepeHalfEntry: MtfLiveEntry = {
+      ...aPlusEntry,
+      id: "4h:setup:short:ob:pepe:1",
+      sourceTf: "4h",
+      setup: {
+        ...aPlusEntry.setup,
+        id: "setup:short:ob:pepe:1",
+        direction: "short",
+        entry: 0.01,
+        effectiveEntry: 0.01,
+        stopLoss: 0.0105,
+        tp1: 0.0085,
+        rewardRisk: 3.01,
+        tp1Rr: 3.01,
+        score: 85,
+        riskTier: "half",
+        riskMultiplier: 0.5,
+      },
+      riskTier: "half",
+      riskMultiplier: 0.5,
+      warnings: [],
+    };
+    const log7 = await runAutoScanAlertCycle({
+      scanRes: sellBiasScan,
+      getCoinDetail: (sym) => Promise.resolve(awaitDetail(sym, pepeHalfEntry)),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+      onAlertLog: (l) => alertLogs.push(l),
+    });
+    expect(log7.outcome).toBe("emitted");
+    expect(log7.emittedSymbol).toBe("1000PEPEUSDT");
+    expect(log7.emittedRiskTier).toBe("half");
+
+    const pepeEv = botEvents
+      .listEvents({ afterId: 0, limit: 20 })
+      .events.find((e) => e.symbol === "1000PEPEUSDT");
+    expect(pepeEv?.textMessage).toContain("⚠️ HALF RISK · Use Half Wallet Size");
+    expect(pepeEv?.textMessage).toContain("Use 1.5% Wallet Size");
+
+    // 8. Counter-trend half setup and low-score (<80) half setup are rejected with explicit reasons
+    const badHalfScan: ScreenerResponse = {
+      ...sellBiasScan,
+      dailyBtcBias: {
+        ...sellBiasScan.dailyBtcBias,
+        dayKey: "2026-06-12",
+      },
+      coins: [
+        { ...solCoin, symbol: "DOGEUSDT" },
+        { ...solCoin, symbol: "SHIBUSDT" },
+      ],
+      scannedCount: 2,
+    };
+    const log8 = await runAutoScanAlertCycle({
+      scanRes: badHalfScan,
+      getCoinDetail: (sym) =>
+        Promise.resolve(
+          awaitDetail(
+            sym,
+            sym === "DOGEUSDT"
+              ? {
+                  ...pepeHalfEntry,
+                  setup: {
+                    ...pepeHalfEntry.setup,
+                    direction: "long", // Counter BTC SELL bias
+                    score: 90,
+                  },
+                }
+              : {
+                  ...pepeHalfEntry,
+                  setup: {
+                    ...pepeHalfEntry.setup,
+                    direction: "short",
+                    score: 79, // Below half-risk 80 bar
+                  },
+                }
+          )
+        ),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+      onAlertLog: (l) => alertLogs.push(l),
+    });
+    expect(log8.outcome).toBe("skipped");
+    expect(log8.reason).toBe("failed_aplus_quality_gate");
+    expect(log8.gateRejections?.find((r) => r.symbol === "DOGEUSDT")?.reasons).toEqual([
+      "riskTier=half(counterTrend)",
+    ]);
+    expect(log8.gateRejections?.find((r) => r.symbol === "SHIBUSDT")?.reasons).toEqual([
+      "riskTier=half(score<80)",
+    ]);
+
+    // 9. full candidate still outranks higher-score half candidate in the same cycle
+    const fullVsHalfScan: ScreenerResponse = {
+      ...sellBiasScan,
+      dailyBtcBias: {
+        ...sellBiasScan.dailyBtcBias,
+        dayKey: "2026-06-13",
+      },
+      coins: [
+        { ...solCoin, symbol: "HALFCOIN", bestSetupScore: 92 },
+        { ...solCoin, symbol: "FULLCOIN", bestSetupScore: 76 },
+      ],
+      scannedCount: 2,
+    };
+    const log9 = await runAutoScanAlertCycle({
+      scanRes: fullVsHalfScan,
+      getCoinDetail: (sym) =>
+        Promise.resolve(
+          awaitDetail(
+            sym,
+            sym === "HALFCOIN"
+              ? {
+                  ...pepeHalfEntry,
+                  setup: { ...pepeHalfEntry.setup, score: 92, rewardRisk: 3.5 },
+                }
+              : {
+                  ...aPlusEntry,
+                  setup: {
+                    ...aPlusEntry.setup,
+                    id: "setup:short:fullcoin:1",
+                    direction: "short",
+                    score: 76,
+                    rewardRisk: 2.3,
+                  },
+                  riskTier: "full",
+                  riskMultiplier: 1,
+                }
+          )
+        ),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+      onAlertLog: (l) => alertLogs.push(l),
+    });
+    expect(log9.outcome).toBe("emitted");
+    expect(log9.emittedSymbol).toBe("FULLCOIN");
+    expect(log9.emittedRiskTier).toBe("full");
   });
 });

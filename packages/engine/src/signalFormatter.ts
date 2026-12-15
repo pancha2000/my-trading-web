@@ -1,5 +1,5 @@
 import type { TrackedTrade, TrackedTradeAlert } from "./tradeMonitor.js";
-import type { TradeDirection } from "./types.js";
+import type { TradeDirection, TradeRiskTier } from "./types.js";
 
 export interface SignalFormatOptions {
   readonly maxLeverage?: number;
@@ -17,6 +17,7 @@ export interface FormatTradeSignalInput {
   readonly tp1: number;
   readonly tp2: number | null;
   readonly riskMultiplier: 1 | 0.5;
+  readonly riskTier?: TradeRiskTier;
   readonly tradeId?: string;
   readonly timeframe?: string;
   readonly score?: number;
@@ -81,6 +82,7 @@ export function formatTradeSignalMessage(
     tp1,
     tp2,
     riskMultiplier,
+    riskTier,
     tradeId,
     timeframe,
     score,
@@ -88,11 +90,13 @@ export function formatTradeSignalMessage(
     options,
   } = input;
 
+  const isHalfRisk = riskTier === "half" || riskMultiplier < 1;
+  const effectiveMultiplier = isHalfRisk ? 0.5 : riskMultiplier;
   const maxLeverage = options?.maxLeverage ?? 30;
   const marginMode = options?.marginMode ?? "Cross";
   const baseWalletPct = options?.baseWalletPct ?? 3;
   const leverage = computeSafeLeverage(entry1, stopLoss, maxLeverage);
-  const walletPct = Number((baseWalletPct * riskMultiplier).toFixed(2));
+  const walletPct = Number((baseWalletPct * effectiveMultiplier).toFixed(2));
 
   const targets: SignalRoiTarget[] = ROI_MILESTONES.map((roiPct) => {
     const moveFrac = roiPct / 100 / leverage;
@@ -129,6 +133,11 @@ export function formatTradeSignalMessage(
   );
   lines.push(`Stop Loss: ${fmtPrice(stopLoss)}`);
   lines.push("");
+  if (isHalfRisk) {
+    lines.push(
+      `⚠️ HALF RISK · Use Half Wallet Size (${String(walletPct)}% vs ${String(baseWalletPct)}% normal)`
+    );
+  }
   lines.push(`Use ${String(walletPct)}% Wallet Size`);
   if (warnings && warnings.length > 0) {
     lines.push(`⚠️ ${warnings.join(" | ")}`);
