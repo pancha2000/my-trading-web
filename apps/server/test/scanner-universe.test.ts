@@ -546,5 +546,141 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     expect(log3.outcome).toBe("skipped");
     expect(log3.reason).toBe("btc_bias_ranging");
     expect(alertLogs).toHaveLength(3);
+
+    // 4. Candidate #1 already deduped -> candidate #2 emitted cleanly with full ID
+    const solCoin = baseScan.coins[0];
+    if (!solCoin) throw new Error("Expected base coin");
+    const avaxCoin = {
+      ...solCoin,
+      symbol: "AVAXUSDT",
+      bestSetupScore: 80,
+    };
+    const avaxEntry: MtfLiveEntry = {
+      ...aPlusEntry,
+      id: "entry:avax:1",
+      setup: {
+        ...aPlusEntry.setup,
+        id: "setup:long:avax:1781090000:xyz",
+        score: 80,
+      },
+    };
+    const twoCoinScan: ScreenerResponse = {
+      ...baseScan,
+      coins: [solCoin, avaxCoin],
+      scannedCount: 2,
+    };
+    const twoCoinDetail = (sym: string) =>
+      sym === "AVAXUSDT"
+        ? Promise.resolve({
+            ...(awaitDetail(sym, avaxEntry)),
+          })
+        : getDetail();
+
+    function awaitDetail(sym: string, entry: MtfLiveEntry) {
+      return {
+        profile: "quality93b" as const,
+        symbol: sym,
+        lastPrice: 30,
+        dailyBtcBias: baseScan.dailyBtcBias,
+        btcIntradayWarning: baseScan.btcIntradayWarning,
+        derivatives: null,
+        mtfTrends: {
+          d1: "bullish" as const,
+          h4: "bullish" as const,
+          h1: "bullish" as const,
+          m15: "bullish" as const,
+        },
+        liveEntries: [entry],
+        watchPlans: [],
+        scenarioMap: {
+          symbol: sym,
+          currentPrice: 30,
+          upsideMagnets: [],
+          downsideMagnets: [],
+          bullishScenario: null,
+          bearishScenario: null,
+          invalidationLevel: null,
+          summaryLines: [],
+        },
+        aiSnapshot: sym,
+        fetchedAt: Date.UTC(2026, 5, 10, 12, 0, 0),
+      };
+    }
+
+    const log4 = await runAutoScanAlertCycle({
+      scanRes: twoCoinScan,
+      getCoinDetail: twoCoinDetail,
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+      onAlertLog: (l) => alertLogs.push(l),
+    });
+    expect(log4.outcome).toBe("emitted");
+    expect(log4.reason).toBe("published_after_dedupe");
+    expect(log4.dedupedCandidates).toBe(1);
+    expect(log4.emittedSymbol).toBe("AVAXUSDT");
+
+    const latestEvents = botEvents.listEvents({ afterId: 0, limit: 10 }).events;
+    const avaxEv = latestEvents.find((e) => e.symbol === "AVAXUSDT");
+    expect(avaxEv?.textMessage).toContain("ID: setup:long:avax:1781090000:xyz");
+
+    // 5. All qualifying candidates already deduped -> outcome "deduped" with count
+    const log5 = await runAutoScanAlertCycle({
+      scanRes: twoCoinScan,
+      getCoinDetail: twoCoinDetail,
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+      onAlertLog: (l) => alertLogs.push(l),
+    });
+    expect(log5.outcome).toBe("deduped");
+    expect(log5.reason).toBe("already_sent_today");
+    expect(log5.dedupedCandidates).toBe(2);
+
+    // 6. Candidates failing A+ gate populate granular gateRejections in log
+    const rejectedScan: ScreenerResponse = {
+      ...baseScan,
+      coins: [
+        { ...solCoin, symbol: "1000PEPEUSDT" },
+        { ...solCoin, symbol: "BNBUSDT" },
+      ],
+      scannedCount: 2,
+    };
+    const log6 = await runAutoScanAlertCycle({
+      scanRes: rejectedScan,
+      getCoinDetail: (sym) =>
+        Promise.resolve(
+          awaitDetail(
+            sym,
+            sym === "1000PEPEUSDT"
+              ? {
+                  ...aPlusEntry,
+                  setup: { ...aPlusEntry.setup, score: 70, rewardRisk: 1.85 },
+                  riskTier: "half",
+                  riskMultiplier: 0.5,
+                }
+              : {
+                  ...aPlusEntry,
+                  chaseStatus: "running_late",
+                }
+          )
+        ),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+      onAlertLog: (l) => alertLogs.push(l),
+    });
+    expect(log6.outcome).toBe("skipped");
+    expect(log6.reason).toBe("failed_aplus_quality_gate");
+    expect(log6.gateRejections).toBeDefined();
+    expect(log6.gateRejections).toHaveLength(2);
+    const pepeRej = log6.gateRejections?.find((r) => r.symbol === "1000PEPEUSDT");
+    expect(pepeRej?.reasons).toEqual([
+      "riskTier=half",
+      "score<75(70)",
+      "rr<2.2(1.85)",
+    ]);
+    const bnbRej = log6.gateRejections?.find((r) => r.symbol === "BNBUSDT");
+    expect(bnbRej?.reasons).toEqual(["chase=running_late"]);
   });
 });

@@ -47,7 +47,24 @@ describe("Phase 10 signalFormatter", () => {
     expect(longCard.text).toContain("Leverage 13x (Cross)");
     expect(longCard.text).toContain("58500");
     expect(longCard.text).toContain("Use 1.5% Wallet Size");
+    expect(longCard.text).toContain("ID: trade:abc12345");
     expect(longCard.text).toContain("Manage Your Risk");
+
+    const prefixedSignal = formatTradeSignalMessage({
+      symbol: "ETHUSDT",
+      direction: "long",
+      entry1: 3000,
+      entryMode: "limit",
+      zone2Entry: null,
+      stopLoss: 2900,
+      tp1: 3300,
+      tp2: null,
+      riskMultiplier: 1,
+      tradeId: "trade:live:ETHUSDT:1700000000:abcd",
+    });
+    expect(prefixedSignal.text).toContain(
+      "ID: trade:live:ETHUSDT:1700000000:abcd"
+    );
 
     const shortCard = formatTradeSignalMessage({
       symbol: "SOLUSDT",
@@ -124,6 +141,36 @@ describe("Phase 10 signalFormatter", () => {
       at: 1_700_000_900_000,
     });
     expect(weakMsg).toContain("early");
+    expect(weakMsg).toContain("ID: trade:BTCUSDT:1700000000");
+
+    const watchCancelTrade: TrackedTrade = {
+      ...baseTrade,
+      id: "trade:watch:1000PEPEUSDT:1700000000",
+      symbol: "1000PEPEUSDT",
+      status: "cancelled",
+      closeReason: "Volatility shock guard",
+    };
+    const cancelMsg = formatTradeUpdateMessage(watchCancelTrade, {
+      code: "CANCEL_SHOCK",
+      severity: "warn",
+      message: "Volatility shock guard",
+      at: 1_700_001_200_000,
+    });
+    expect(cancelMsg).toContain("ID: trade:watch:1000PEPEUSDT:1700000000");
+
+    const setupWeakTrade: TrackedTrade = {
+      ...baseTrade,
+      id: "setup:short:BNBUSDT:1700000500",
+      symbol: "BNBUSDT",
+      direction: "short",
+    };
+    const setupWeakMsg = formatTradeUpdateMessage(setupWeakTrade, {
+      code: "WEAKENING",
+      severity: "warn",
+      message: "Opposing momentum",
+      at: 1_700_001_300_000,
+    });
+    expect(setupWeakMsg).toContain("ID: setup:short:BNBUSDT:1700000500");
 
     const slClosed: TrackedTrade = {
       ...baseTrade,

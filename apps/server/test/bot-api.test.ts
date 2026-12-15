@@ -346,6 +346,7 @@ describe("Phase 10 Self-Service Bot Keys, Strict A+ Signal Gate, bot_events & /a
     };
     expect(trackedJson.trade.id).toBe("abcdef123456-btc-long");
     expect(trackedJson.text).toContain("BTCUSDT");
+    expect(trackedJson.text).toContain("ID: abcdef123456-btc-long");
 
     // Advance clock + evaluate open trades -> publishes fill event to bot_events + webhook
     currentMs = clockMs + 3600_000;
@@ -389,17 +390,24 @@ describe("Phase 10 Self-Service Bot Keys, Strict A+ Signal Gate, bot_events & /a
       { action: "move_be" }
     );
     expect(botAct.status).toBe(200);
-    expect(
-      (botAct.json() as { trade: { currentStopLoss: number }; text: string }).trade
-        .currentStopLoss
-    ).toBe(65000);
+    const botActJson = botAct.json() as {
+      trade: { currentStopLoss: number };
+      text: string;
+    };
+    expect(botActJson.trade.currentStopLoss).toBe(65000);
+    expect(botActJson.text).toContain("Trade abcdef123456-btc-long");
 
     // GET /api/bot/trades
     const botTrades = await invokeApp(app, "GET", "/api/bot/trades", {
       "x-bot-key": keyBody.plainKey,
     });
     expect(botTrades.status).toBe(200);
-    expect((botTrades.json() as { trades: unknown[] }).trades).toHaveLength(1);
+    const botTradesJson = botTrades.json() as {
+      trades: unknown[];
+      text: string;
+    };
+    expect(botTradesJson.trades).toHaveLength(1);
+    expect(botTradesJson.text).toContain("[abcdef123456-btc-long]");
 
     // Revoking key immediately denies access with 401
     const revoke = await invokeApp(

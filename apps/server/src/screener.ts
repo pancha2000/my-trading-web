@@ -838,32 +838,88 @@ export interface APlusSignalCandidate {
   readonly distancePct?: number;
 }
 
-export function evaluateAPlusAutoSignals(input: {
+export interface GateRejectionSummary {
+  readonly symbol: string;
+  readonly timeframe: string;
+  readonly category: string;
+  readonly direction: string;
+  readonly score: number;
+  readonly rr: number;
+  readonly riskTier: string;
+  readonly reasons: readonly string[];
+}
+
+function getAPlusRejectionReasons(candidate: APlusSignalCandidate): string[] {
+  const { entry } = candidate;
+  const reasons: string[] = [];
+  if (entry.riskTier !== "full" || entry.riskMultiplier !== 1) {
+    reasons.push(`riskTier=${entry.riskTier}`);
+  }
+  if (entry.setup.score < 75) {
+    reasons.push(`score<75(${String(entry.setup.score)})`);
+  }
+  if (entry.setup.rewardRisk < 2.2) {
+    reasons.push(`rr<2.2(${entry.setup.rewardRisk.toFixed(2)})`);
+  }
+  if (entry.category === "Watch Plan") {
+    const dist = candidate.distancePct ?? 99;
+    if (dist > 1.0) {
+      reasons.push(`distance>1.0%(${dist.toFixed(2)}%)`);
+    }
+  } else if (
+    entry.chaseStatus !== "fresh" &&
+    entry.chaseStatus !== "active_near_entry"
+  ) {
+    reasons.push(`chase=${entry.chaseStatus}`);
+  }
+  return reasons;
+}
+
+export function diagnoseAPlusRejections(
+  candidates: readonly APlusSignalCandidate[],
+  limit = 3
+): GateRejectionSummary[] {
+  const sorted = [...candidates].sort((a, b) => {
+    if (b.entry.setup.score !== a.entry.setup.score) {
+      return b.entry.setup.score - a.entry.setup.score;
+    }
+    return b.entry.setup.rewardRisk - a.entry.setup.rewardRisk;
+  });
+
+  const bestPerSymbol = new Map<string, GateRejectionSummary>();
+  for (const c of sorted) {
+    const reasons = getAPlusRejectionReasons(c);
+    if (reasons.length === 0 || bestPerSymbol.has(c.symbol)) continue;
+    bestPerSymbol.set(c.symbol, {
+      symbol: c.symbol,
+      timeframe: c.entry.sourceTf,
+      category: c.entry.category,
+      direction: c.entry.setup.direction,
+      score: c.entry.setup.score,
+      rr: Number(c.entry.setup.rewardRisk.toFixed(2)),
+      riskTier: c.entry.riskTier,
+      reasons,
+    });
+    if (bestPerSymbol.size >= limit) break;
+  }
+
+  return [...bestPerSymbol.values()];
+}
+
+export function rankAPlusAutoSignals(input: {
   readonly candidates: readonly APlusSignalCandidate[];
   readonly dailyBtcBias: DailyBtcBiasResult;
   readonly btcIntradayWarningActive: boolean;
   readonly dailySignalCount: number;
   readonly maxDailySignals: number;
-}): APlusSignalCandidate | null {
-  if (input.dailySignalCount >= input.maxDailySignals) return null;
-  if (input.dailyBtcBias.bias === "RANGING") return null;
-  if (input.btcIntradayWarningActive) return null;
+}): APlusSignalCandidate[] {
+  if (input.dailySignalCount >= input.maxDailySignals) return [];
+  if (input.dailyBtcBias.bias === "RANGING") return [];
+  if (input.btcIntradayWarningActive) return [];
 
-  const eligible = input.candidates.filter((c) => {
-    const { entry } = c;
-    if (entry.riskTier !== "full" || entry.riskMultiplier !== 1) return false;
-    if (entry.setup.score < 75) return false;
-    if (entry.setup.rewardRisk < 2.2) return false;
-    if (entry.category === "Watch Plan") {
-      return (c.distancePct ?? 99) <= 1.0;
-    }
-    return (
-      entry.chaseStatus === "fresh" ||
-      entry.chaseStatus === "active_near_entry"
-    );
-  });
-
-  if (eligible.length === 0) return null;
+  const eligible = input.candidates.filter(
+    (c) => getAPlusRejectionReasons(c).length === 0
+  );
 
   eligible.sort((a, b) => {
     if (b.entry.setup.score !== a.entry.setup.score) {
@@ -872,7 +928,17 @@ export function evaluateAPlusAutoSignals(input: {
     return b.entry.setup.rewardRisk - a.entry.setup.rewardRisk;
   });
 
-  return eligible[0] ?? null;
+  return eligible;
+}
+
+export function evaluateAPlusAutoSignals(input: {
+  readonly candidates: readonly APlusSignalCandidate[];
+  readonly dailyBtcBias: DailyBtcBiasResult;
+  readonly btcIntradayWarningActive: boolean;
+  readonly dailySignalCount: number;
+  readonly maxDailySignals: number;
+}): APlusSignalCandidate | null {
+  return rankAPlusAutoSignals(input)[0] ?? null;
 }
 
 export interface AlertCycleLog {
@@ -891,6 +957,8 @@ export interface AlertCycleLog {
   readonly outcome: "emitted" | "deduped" | "skipped";
   readonly reason: string;
   readonly dedupeKey?: string;
+  readonly dedupedCandidates?: number;
+  readonly gateRejections?: readonly GateRejectionSummary[];
   readonly emittedSymbol?: string;
   readonly emittedDirection?: string;
   readonly emittedScore?: number;
@@ -943,6 +1011,8 @@ export async function runAutoScanAlertCycle(input: {
       | "evaluatedSymbols"
       | "candidateCount"
       | "dedupeKey"
+      | "dedupedCandidates"
+      | "gateRejections"
       | "emittedSymbol"
       | "emittedDirection"
       | "emittedScore"
@@ -964,6 +1034,12 @@ export async function runAutoScanAlertCycle(input: {
       outcome: partial.outcome,
       reason: partial.reason,
       ...(partial.dedupeKey ? { dedupeKey: partial.dedupeKey } : {}),
+      ...(partial.dedupedCandidates !== undefined
+        ? { dedupedCandidates: partial.dedupedCandidates }
+        : {}),
+      ...(partial.gateRejections && partial.gateRejections.length > 0
+        ? { gateRejections: partial.gateRejections }
+        : {}),
       ...(partial.emittedSymbol ? { emittedSymbol: partial.emittedSymbol } : {}),
       ...(partial.emittedDirection
         ? { emittedDirection: partial.emittedDirection }
@@ -1046,7 +1122,7 @@ export async function runAutoScanAlertCycle(input: {
     }
   }
 
-  const winner = evaluateAPlusAutoSignals({
+  const ranked = rankAPlusAutoSignals({
     candidates,
     dailyBtcBias: bias,
     btcIntradayWarningActive: scanRes.btcIntradayWarning.active,
@@ -1054,7 +1130,9 @@ export async function runAutoScanAlertCycle(input: {
     maxDailySignals: input.maxDailySignals,
   });
 
-  if (!winner) {
+  if (ranked.length === 0) {
+    const gateRejections =
+      candidates.length > 0 ? diagnoseAPlusRejections(candidates) : undefined;
     return emitLog({
       outcome: "skipped",
       reason:
@@ -1063,47 +1141,68 @@ export async function runAutoScanAlertCycle(input: {
           : "failed_aplus_quality_gate",
       evaluatedSymbols,
       candidateCount: candidates.length,
+      ...(gateRejections ? { gateRejections } : {}),
     });
   }
 
-  const formatted = formatTradeSignalMessage({
-    symbol: winner.symbol,
-    direction: winner.entry.setup.direction,
-    entry1: winner.entry.setup.entry,
-    entryMode: winner.entry.setup.status === "active" ? "market" : "limit",
-    zone2Entry: winner.entry.setup.zone2Entry ?? null,
-    stopLoss: winner.entry.setup.stopLoss,
-    tp1: winner.entry.setup.tp1,
-    tp2: winner.entry.setup.tp2,
-    riskMultiplier: winner.entry.riskMultiplier,
-    tradeId: winner.entry.setup.id,
-    timeframe: winner.entry.sourceTf,
-    score: winner.entry.setup.score,
-    warnings: winner.entry.warnings,
-  });
-  const dedupeKey = `signal:${winner.symbol}:${winner.entry.setup.direction}:${bias.dayKey}:${winner.entry.sourceTf}`;
-  const published = input.publishEvent({
-    dedupeKey,
-    eventType: "signal",
-    symbol: winner.symbol,
-    severity: "info",
-    textMessage: formatted.text,
-    payload: {
+  let dedupedCount = 0;
+  let lastDedupeKey: string | undefined;
+
+  for (const winner of ranked) {
+    const formatted = formatTradeSignalMessage({
       symbol: winner.symbol,
-      entry: winner.entry,
-      formatted,
-    },
-  });
+      direction: winner.entry.setup.direction,
+      entry1: winner.entry.setup.entry,
+      entryMode: winner.entry.setup.status === "active" ? "market" : "limit",
+      zone2Entry: winner.entry.setup.zone2Entry ?? null,
+      stopLoss: winner.entry.setup.stopLoss,
+      tp1: winner.entry.setup.tp1,
+      tp2: winner.entry.setup.tp2,
+      riskMultiplier: winner.entry.riskMultiplier,
+      tradeId: winner.entry.setup.id,
+      timeframe: winner.entry.sourceTf,
+      score: winner.entry.setup.score,
+      warnings: winner.entry.warnings,
+    });
+    const dedupeKey = `signal:${winner.symbol}:${winner.entry.setup.direction}:${bias.dayKey}:${winner.entry.sourceTf}`;
+    lastDedupeKey = dedupeKey;
+    const published = input.publishEvent({
+      dedupeKey,
+      eventType: "signal",
+      symbol: winner.symbol,
+      severity: "info",
+      textMessage: formatted.text,
+      payload: {
+        symbol: winner.symbol,
+        entry: winner.entry,
+        formatted,
+      },
+    });
+
+    if (published) {
+      return emitLog({
+        outcome: "emitted",
+        reason: dedupedCount > 0 ? "published_after_dedupe" : "published",
+        evaluatedSymbols,
+        candidateCount: candidates.length,
+        ...(dedupedCount > 0 ? { dedupedCandidates: dedupedCount } : {}),
+        dedupeKey,
+        emittedSymbol: winner.symbol,
+        emittedDirection: winner.entry.setup.direction,
+        emittedScore: winner.entry.setup.score,
+      });
+    }
+
+    dedupedCount += 1;
+  }
 
   return emitLog({
-    outcome: published ? "emitted" : "deduped",
-    reason: published ? "published" : "already_sent_today",
+    outcome: "deduped",
+    reason: "already_sent_today",
     evaluatedSymbols,
     candidateCount: candidates.length,
-    dedupeKey,
-    emittedSymbol: winner.symbol,
-    emittedDirection: winner.entry.setup.direction,
-    emittedScore: winner.entry.setup.score,
+    dedupedCandidates: dedupedCount,
+    ...(lastDedupeKey ? { dedupeKey: lastDedupeKey } : {}),
   });
 }
 

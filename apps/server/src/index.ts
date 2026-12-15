@@ -2086,7 +2086,7 @@ export function createApp(options: ServerOptions = {}) {
         .slice(0, 8)
         .map(
           (t) =>
-            `• [${t.id.slice(0, 8)}] ${t.symbol} ${t.direction.toUpperCase()} (${t.status}) Entry ${String(t.effectiveEntry)} | SL ${String(t.currentStopLoss)} | TP1 ${String(t.tp1)}`
+            `• [${t.id}] ${t.symbol} ${t.direction.toUpperCase()} (${t.status}) Entry ${String(t.effectiveEntry)} | SL ${String(t.currentStopLoss)} | TP1 ${String(t.tp1)}`
         ),
     ];
     res.json({ trades, stats, text: lines.join("\n") });
@@ -2210,7 +2210,7 @@ export function createApp(options: ServerOptions = {}) {
         body["closePrice"],
         now()
       );
-      const text = `✅ Trade ${trade.id.slice(0, 8)} (${trade.symbol}) -> ${trade.status.toUpperCase()} | SL: ${String(trade.currentStopLoss)} | Realized: ${String(trade.realizedR)}R`;
+      const text = `✅ Trade ${trade.id} (${trade.symbol}) -> ${trade.status.toUpperCase()} | SL: ${String(trade.currentStopLoss)} | Realized: ${String(trade.realizedR)}R`;
       res.json({ trade, text });
     } catch (err) {
       if (err instanceof TradeValidationError) {

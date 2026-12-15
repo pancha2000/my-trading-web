@@ -134,7 +134,7 @@ export function formatTradeSignalMessage(
     lines.push(`⚠️ ${warnings.join(" | ")}`);
   }
   if (tradeId) {
-    lines.push(`ID: ${tradeId.slice(0, 12)}`);
+    lines.push(`ID: ${tradeId}`);
   }
   lines.push("Manage Your Risk ⚠️");
 
@@ -157,7 +157,7 @@ export function formatTradeUpdateMessage(
   alert: TrackedTradeAlert,
   currentPrice?: number
 ): string {
-  const shortId = trade.id.slice(0, 12);
+  const tradeId = trade.id;
   const dirLabel = trade.direction.toUpperCase();
   const pxText =
     currentPrice !== undefined && Number.isFinite(currentPrice)
@@ -166,23 +166,23 @@ export function formatTradeUpdateMessage(
 
   switch (alert.code) {
     case "TP1_HIT":
-      return `✅ *${trade.symbol} ${dirLabel} TP1 HIT*${pxText}\nBooked 50% at ${fmtPrice(trade.tp1)} (Realized: +${trade.realizedR.toFixed(2)}R). Watching for close beyond TP1 to move SL to BE.\nID: ${shortId}`;
+      return `✅ *${trade.symbol} ${dirLabel} TP1 HIT*${pxText}\nBooked 50% at ${fmtPrice(trade.tp1)} (Realized: +${trade.realizedR.toFixed(2)}R). Watching for close beyond TP1 to move SL to BE.\nID: ${tradeId}`;
     case "MOVE_SL_BE":
-      return `🛡️ *${trade.symbol} ${dirLabel} MOVE SL TO BE*\nMove Stop Loss to Breakeven (${fmtPrice(trade.currentStopLoss)}).\nID: ${shortId}`;
+      return `🛡️ *${trade.symbol} ${dirLabel} MOVE SL TO BE*\nMove Stop Loss to Breakeven (${fmtPrice(trade.currentStopLoss)}).\nID: ${tradeId}`;
     case "TP2_HIT":
-      return `🎯 *${trade.symbol} ${dirLabel} TP2 HIT*${pxText}\nBooked 30% at ${fmtPrice(trade.tp2 ?? trade.tp1)} (Realized: +${trade.realizedR.toFixed(2)}R). SL locked at ${fmtPrice(trade.currentStopLoss)} on final 20% runner.\nID: ${shortId}`;
+      return `🎯 *${trade.symbol} ${dirLabel} TP2 HIT*${pxText}\nBooked 30% at ${fmtPrice(trade.tp2 ?? trade.tp1)} (Realized: +${trade.realizedR.toFixed(2)}R). SL locked at ${fmtPrice(trade.currentStopLoss)} on final 20% runner.\nID: ${tradeId}`;
     case "TRAIL_SL":
-      return `📈 *${trade.symbol} ${dirLabel} TRAIL SL*\nMove Stop Loss to ${fmtPrice(trade.currentStopLoss)} (20% runner).\nID: ${shortId}`;
+      return `📈 *${trade.symbol} ${dirLabel} TRAIL SL*\nMove Stop Loss to ${fmtPrice(trade.currentStopLoss)} (20% runner).\nID: ${tradeId}`;
     case "SKIP_ZONE_2":
-      return `⚠️ *${trade.symbol} ${dirLabel}: Cancel 2nd Entry (DCA)*\n${alert.message}\nKeep Stop Loss at ${fmtPrice(trade.currentStopLoss)} (max 0.5R).\nID: ${shortId}`;
+      return `⚠️ *${trade.symbol} ${dirLabel}: Cancel 2nd Entry (DCA)*\n${alert.message}\nKeep Stop Loss at ${fmtPrice(trade.currentStopLoss)} (max 0.5R).\nID: ${tradeId}`;
     case "WEAKENING":
-      return `⚠️ *${trade.symbol} ${dirLabel} MOMENTUM WEAKENING*${pxText}\n${alert.message}\nConsider closing early or tightening Stop Loss (Current SL: ${fmtPrice(trade.currentStopLoss)}).\nID: ${shortId}`;
+      return `⚠️ *${trade.symbol} ${dirLabel} MOMENTUM WEAKENING*${pxText}\n${alert.message}\nConsider closing early or tightening Stop Loss (Current SL: ${fmtPrice(trade.currentStopLoss)}).\nID: ${tradeId}`;
     case "CANCEL_FRONT_RUN":
     case "CANCEL_SHOCK":
     case "CANCEL_HTF_BREAK":
     case "CANCEL_STALE":
-      return `🚫 *${trade.symbol} ${dirLabel} CANCEL UNFILLED LIMIT*\nReason: ${trade.closeReason ?? alert.message}\nID: ${shortId}`;
+      return `🚫 *${trade.symbol} ${dirLabel} CANCEL UNFILLED LIMIT*\nReason: ${trade.closeReason ?? alert.message}\nID: ${tradeId}`;
     case "SL_HIT":
-      return `${trade.realizedR >= 0 ? "🟡" : "🛑"} *${trade.symbol} ${dirLabel} CLOSED*${pxText}\n${trade.closeReason ?? "SL Hit"} | Final Realized: ${trade.realizedR >= 0 ? "+" : ""}${trade.realizedR.toFixed(2)}R\nID: ${shortId}`;
+      return `${trade.realizedR >= 0 ? "🟡" : "🛑"} *${trade.symbol} ${dirLabel} CLOSED*${pxText}\n${trade.closeReason ?? "SL Hit"} | Final Realized: ${trade.realizedR >= 0 ? "+" : ""}${trade.realizedR.toFixed(2)}R\nID: ${tradeId}`;
   }
 }

@@ -1,6 +1,6 @@
 # Reference Labels vs Engine Verification Report
 
-- **Generated:** 2026-12-15T13:35:03.486Z
+- **Generated:** 2026-12-15T15:45:42.846Z
 - **Reference Windows Loaded:** 0
 - **Policy:** Do NOT auto-fix the engine to match labels. Review every mismatch below as either a **Code Bug** or a **Definition Choice** (recorded in `docs/definitions.md`).
 
