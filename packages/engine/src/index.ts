@@ -244,6 +244,7 @@ export {
   formatSignalPrice,
   formatTradeSignalMessage,
   formatTradeUpdateMessage,
+  getDefaultMaxLeverageForSymbol,
   type FormatTradeSignalInput,
   type FormattedSignalCard,
   type SignalFormatOptions,

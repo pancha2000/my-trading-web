@@ -100,14 +100,68 @@ describe("Phase 10 signalFormatter", () => {
       entry1: 200,
       entryMode: "market",
       zone2Entry: null,
-      stopLoss: 210, // 5% SL -> 13x leverage
+      stopLoss: 210, // 5% SL -> uncapped 13x -> altcoin cap 10x
       tp1: 180,
       tp2: null,
       riskMultiplier: 1,
     });
-    expect(shortCard.targets[0]?.price).toBeCloseTo(200 * (1 - 0.5 / 13), 2);
+    expect(shortCard.leverage).toBe(10);
+    expect(shortCard.targets[0]?.price).toBeCloseTo(200 * (1 - 0.5 / 10), 2);
     expect(shortCard.text).toContain("SHORT 📉");
     expect(shortCard.text).toContain("Use 3% Wallet Size");
+
+    // Conservative default leverage caps: 15x BTC/ETH, 10x altcoins, wider stops keep lower leverage
+    const tightBtc = formatTradeSignalMessage({
+      symbol: "BTCUSDT",
+      direction: "long",
+      entry1: 60000,
+      entryMode: "limit",
+      zone2Entry: null,
+      stopLoss: 59700, // 0.5% SL -> uncapped would be 130x -> capped 15x
+      tp1: 63000,
+      tp2: null,
+      riskMultiplier: 1,
+    });
+    expect(tightBtc.leverage).toBe(15);
+
+    const tightEth = formatTradeSignalMessage({
+      symbol: "ETHUSDT",
+      direction: "long",
+      entry1: 3000,
+      entryMode: "limit",
+      zone2Entry: null,
+      stopLoss: 2985, // 0.5% SL -> capped 15x
+      tp1: 3150,
+      tp2: null,
+      riskMultiplier: 1,
+    });
+    expect(tightEth.leverage).toBe(15);
+
+    const tightAlt = formatTradeSignalMessage({
+      symbol: "1000PEPEUSDT",
+      direction: "short",
+      entry1: 0.004,
+      entryMode: "limit",
+      zone2Entry: null,
+      stopLoss: 0.00402, // 0.5% SL -> capped 10x
+      tp1: 0.0038,
+      tp2: null,
+      riskMultiplier: 1,
+    });
+    expect(tightAlt.leverage).toBe(10);
+
+    const wideAlt = formatTradeSignalMessage({
+      symbol: "SOLUSDT",
+      direction: "long",
+      entry1: 100,
+      entryMode: "limit",
+      zone2Entry: null,
+      stopLoss: 90, // 10% SL -> floor(65/10) = 6x (< 10x cap)
+      tp1: 125,
+      tp2: null,
+      riskMultiplier: 1,
+    });
+    expect(wideAlt.leverage).toBe(6);
   });
 
   it("formats prices across magnitudes including sub-penny tokens", () => {

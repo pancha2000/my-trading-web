@@ -73,6 +73,14 @@ export function formatSignalPrice(value: number): string {
 }
 
 /**
+ * Returns the conservative maximum allowed leverage for a symbol.
+ */
+export function getDefaultMaxLeverageForSymbol(symbol: string): number {
+  const clean = symbol.trim().toUpperCase();
+  return clean === "BTCUSDT" || clean === "ETHUSDT" ? 15 : 10;
+}
+
+/**
  * Computes conservative max-capped leverage from Stop Loss distance percentage.
  */
 export function computeSafeLeverage(
@@ -117,7 +125,8 @@ export function formatTradeSignalMessage(
 
   const isHalfRisk = riskTier === "half" || riskMultiplier < 1;
   const effectiveMultiplier = isHalfRisk ? 0.5 : riskMultiplier;
-  const maxLeverage = options?.maxLeverage ?? 30;
+  const maxLeverage =
+    options?.maxLeverage ?? getDefaultMaxLeverageForSymbol(symbol);
   const marginMode = options?.marginMode ?? "Cross";
   const baseWalletPct = options?.baseWalletPct ?? 3;
   const leverage = computeSafeLeverage(entry1, stopLoss, maxLeverage);

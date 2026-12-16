@@ -1624,6 +1624,11 @@ export function createApp(options: ServerOptions = {}) {
         getCoinDetail: (sym) => screenerService.getCoinDetail(sym),
         countDailySignals: (dayKey) => botEvents.countDailySignals(dayKey),
         maxDailySignals: botEvents.maxDailySignals,
+        hasEventByDedupeKey: (dedupeKey) =>
+          botEvents.hasEventByDedupeKey(dedupeKey),
+        hasRecentSymbolDirectionSignal: (sym, dir) =>
+          botEvents.hasRecentSymbolDirectionSignal(sym, dir),
+        nowMs: now(),
         publishEvent: (ev) => botEvents.publishEvent(ev),
         onAlertLog: options.onAlertLog,
       });

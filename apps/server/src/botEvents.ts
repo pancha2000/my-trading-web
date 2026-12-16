@@ -36,6 +36,7 @@ export interface BotEventServiceDeps {
   readonly webhookUrl?: string;
   readonly webhookSecret?: string;
   readonly maxDailySignals?: number;
+  readonly symbolDirectionCooldownHours?: number;
   readonly fetcher?: (
     url: string,
     init?: RequestInit
@@ -70,6 +71,18 @@ export function createBotEventService(
           : 4
     )
   );
+  const envCooldownHours = Number(
+    process.env["ALERT_SYMBOL_DIRECTION_COOLDOWN_HOURS"]
+  );
+  const symbolDirectionCooldownHours = Math.max(
+    0,
+    Number.isFinite(deps.symbolDirectionCooldownHours)
+      ? (deps.symbolDirectionCooldownHours as number)
+      : Number.isFinite(envCooldownHours)
+        ? envCooldownHours
+        : 24
+  );
+  const symbolDirectionCooldownMs = symbolDirectionCooldownHours * 3600_000;
 
   const insertIgnoreStmt = db.prepare(`
     INSERT OR IGNORE INTO bot_events (
@@ -97,6 +110,13 @@ export function createBotEventService(
     SELECT COUNT(*) AS cnt
     FROM bot_events
     WHERE event_type = 'signal' AND created_at >= ? AND created_at < ?
+  `);
+
+  const recentSymbolSignalsStmt = db.prepare(`
+    SELECT dedupe_key, payload_json
+    FROM bot_events
+    WHERE event_type IN ('signal', 'trade_signal') AND symbol = ? AND created_at >= ?
+    ORDER BY id DESC
   `);
 
   const pruneAgeStmt = db.prepare(`DELETE FROM bot_events WHERE created_at < ?`);
@@ -169,6 +189,50 @@ export function createBotEventService(
 
   return {
     maxDailySignals,
+    symbolDirectionCooldownMs,
+
+    hasEventByDedupeKey(dedupeKey: string): boolean {
+      const row = findByDedupeStmt.get(dedupeKey) as RawEventRow | undefined;
+      return Boolean(row);
+    },
+
+    hasRecentSymbolDirectionSignal(
+      symbol: string,
+      direction: "long" | "short",
+      overrideCooldownMs?: number
+    ): boolean {
+      const windowMs = overrideCooldownMs ?? symbolDirectionCooldownMs;
+      if (!Number.isFinite(windowMs) || windowMs <= 0) return false;
+      const cleanSymbol = symbol.trim().toUpperCase();
+      const cutoffMs = now() - windowMs;
+      const rows = recentSymbolSignalsStmt.all(cleanSymbol, cutoffMs) as {
+        dedupe_key: string;
+        payload_json: string;
+      }[];
+      const prefix = `signal:${cleanSymbol}:${direction}:`;
+      for (const row of rows) {
+        if (row.dedupe_key.startsWith(prefix)) {
+          return true;
+        }
+        try {
+          const parsed = JSON.parse(row.payload_json) as {
+            direction?: unknown;
+            entry?: { setup?: { direction?: unknown } };
+            formatted?: { direction?: unknown };
+          } | null;
+          const dir =
+            parsed?.entry?.setup?.direction ??
+            parsed?.formatted?.direction ??
+            parsed?.direction;
+          if (dir === direction) {
+            return true;
+          }
+        } catch {
+          // Ignore unparseable legacy payloads
+        }
+      }
+      return false;
+    },
 
     publishEvent(input: PublishBotEventInput): BotEventRecord | null {
       const ts = now();

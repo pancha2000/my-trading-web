@@ -819,6 +819,39 @@ export interface APlusSignalCandidate {
   readonly symbol: string;
   readonly entry: MtfLiveEntry;
   readonly distancePct?: number;
+  readonly currentPrice?: number;
+}
+
+export const ALERT_MAX_AGE_BARS_DEFAULT: Readonly<Record<string, number>> = {
+  "15m": 8, // 2h
+  "1h": 6, // 6h
+  "4h": 4, // 16h
+  "1d": 2, // 48h
+};
+
+const TF_SECONDS_MAP: Readonly<Record<string, number>> = {
+  "1m": 60,
+  "3m": 180,
+  "5m": 300,
+  "15m": 900,
+  "30m": 1800,
+  "1h": 3600,
+  "2h": 7200,
+  "4h": 14400,
+  "6h": 21600,
+  "8h": 28800,
+  "12h": 43200,
+  "1d": 86400,
+};
+
+function getMaxSetupAgeSeconds(timeframe: string): number {
+  const envKey = `ALERT_MAX_AGE_BARS_${timeframe.toUpperCase()}`;
+  const envBars = Number(process.env[envKey]);
+  const defaultBars = ALERT_MAX_AGE_BARS_DEFAULT[timeframe] ?? 4;
+  const maxBars =
+    Number.isFinite(envBars) && envBars > 0 ? envBars : defaultBars;
+  const tfSec = TF_SECONDS_MAP[timeframe] ?? 3600;
+  return maxBars * tfSec;
 }
 
 export interface GateRejectionSummary {
@@ -844,10 +877,50 @@ function isAlignedWithDailyBias(
 
 function getAPlusRejectionReasons(
   candidate: APlusSignalCandidate,
-  dailyBtcBias?: DailyBtcBiasResult
+  dailyBtcBias?: DailyBtcBiasResult,
+  nowSec?: number
 ): string[] {
   const { entry } = candidate;
   const reasons: string[] = [];
+
+  if (
+    nowSec !== undefined &&
+    entry.category !== "Watch Plan" &&
+    Number.isFinite(entry.setup.formedAt) &&
+    entry.setup.formedAt > 0
+  ) {
+    const maxAgeSec = getMaxSetupAgeSeconds(entry.sourceTf);
+    if (nowSec - entry.setup.formedAt > maxAgeSec) {
+      reasons.push("stale_setup");
+    }
+  }
+
+  if (
+    candidate.currentPrice !== undefined &&
+    Number.isFinite(candidate.currentPrice) &&
+    candidate.currentPrice > 0
+  ) {
+    const hitAlready =
+      entry.setup.direction === "long"
+        ? candidate.currentPrice <= entry.setup.stopLoss ||
+          candidate.currentPrice >= entry.setup.tp1
+        : candidate.currentPrice >= entry.setup.stopLoss ||
+          candidate.currentPrice <= entry.setup.tp1;
+    if (hitAlready) {
+      reasons.push("already_hit_sl_or_tp1");
+    }
+  }
+
+  if (entry.sourceTf === "4h" && entry.setup.entry > 0) {
+    const slDistPct =
+      Math.abs(entry.setup.entry - entry.setup.stopLoss) / entry.setup.entry;
+    const cleanSym = candidate.symbol.trim().toUpperCase();
+    const minSlDist =
+      cleanSym === "BTCUSDT" || cleanSym === "ETHUSDT" ? 0.006 : 0.01;
+    if (!Number.isFinite(slDistPct) || slDistPct < minSlDist) {
+      reasons.push("sl_too_tight");
+    }
+  }
 
   if (entry.riskTier === "full") {
     if (entry.riskMultiplier !== 1) {
@@ -887,7 +960,8 @@ function getAPlusRejectionReasons(
 export function diagnoseAPlusRejections(
   candidates: readonly APlusSignalCandidate[],
   dailyBtcBiasOrLimit?: DailyBtcBiasResult | number,
-  maybeLimit = 3
+  maybeLimit = 3,
+  nowSec?: number
 ): GateRejectionSummary[] {
   const dailyBtcBias =
     typeof dailyBtcBiasOrLimit === "number" ? undefined : dailyBtcBiasOrLimit;
@@ -903,7 +977,7 @@ export function diagnoseAPlusRejections(
 
   const bestPerSymbol = new Map<string, GateRejectionSummary>();
   for (const c of sorted) {
-    const reasons = getAPlusRejectionReasons(c, dailyBtcBias);
+    const reasons = getAPlusRejectionReasons(c, dailyBtcBias, nowSec);
     if (reasons.length === 0 || bestPerSymbol.has(c.symbol)) continue;
     bestPerSymbol.set(c.symbol, {
       symbol: c.symbol,
@@ -927,13 +1001,14 @@ export function rankAPlusAutoSignals(input: {
   readonly btcIntradayWarningActive: boolean;
   readonly dailySignalCount: number;
   readonly maxDailySignals: number;
+  readonly nowSec?: number;
 }): APlusSignalCandidate[] {
   if (input.dailySignalCount >= input.maxDailySignals) return [];
   if (input.dailyBtcBias.bias === "RANGING") return [];
   if (input.btcIntradayWarningActive) return [];
 
   const eligible = input.candidates.filter(
-    (c) => getAPlusRejectionReasons(c, input.dailyBtcBias).length === 0
+    (c) => getAPlusRejectionReasons(c, input.dailyBtcBias, input.nowSec).length === 0
   );
 
   eligible.sort((a, b) => {
@@ -990,6 +1065,12 @@ export async function runAutoScanAlertCycle(input: {
   readonly getCoinDetail: (symbol: string) => Promise<ScannerCoinDetailResponse>;
   readonly countDailySignals: (dayKey: string) => number;
   readonly maxDailySignals: number;
+  readonly hasEventByDedupeKey?: (dedupeKey: string) => boolean;
+  readonly hasRecentSymbolDirectionSignal?: (
+    symbol: string,
+    direction: "long" | "short"
+  ) => boolean;
+  readonly nowMs?: number;
   readonly publishEvent: (ev: {
     readonly dedupeKey: string;
     readonly eventType: "signal" | "daily_bias";
@@ -1130,8 +1211,12 @@ export async function runAutoScanAlertCycle(input: {
     evaluatedSymbols.push(c.symbol);
     try {
       const detail = await input.getCoinDetail(c.symbol);
+      const currentPrice =
+        Number.isFinite(detail.lastPrice) && detail.lastPrice > 0
+          ? detail.lastPrice
+          : undefined;
       for (const entry of detail.liveEntries) {
-        candidates.push({ symbol: c.symbol, entry });
+        candidates.push({ symbol: c.symbol, entry, currentPrice });
       }
       for (const wp of detail.watchPlans) {
         if (wp.distancePct <= 1.0) {
@@ -1139,6 +1224,7 @@ export async function runAutoScanAlertCycle(input: {
             symbol: c.symbol,
             entry: watchPlanToInspectEntry(wp),
             distancePct: wp.distancePct,
+            currentPrice,
           });
         }
       }
@@ -1147,17 +1233,25 @@ export async function runAutoScanAlertCycle(input: {
     }
   }
 
+  const refNowMs =
+    input.nowMs ??
+    (scanRes.fetchedAt > 0 ? scanRes.fetchedAt : Date.now());
+  const nowSec = Math.floor(refNowMs / 1000);
+
   const ranked = rankAPlusAutoSignals({
     candidates,
     dailyBtcBias: bias,
     btcIntradayWarningActive: scanRes.btcIntradayWarning.active,
     dailySignalCount,
     maxDailySignals: input.maxDailySignals,
+    nowSec,
   });
 
   if (ranked.length === 0) {
     const gateRejections =
-      candidates.length > 0 ? diagnoseAPlusRejections(candidates, bias) : undefined;
+      candidates.length > 0
+        ? diagnoseAPlusRejections(candidates, bias, 3, nowSec)
+        : undefined;
     return emitLog({
       outcome: "skipped",
       reason:
@@ -1171,9 +1265,29 @@ export async function runAutoScanAlertCycle(input: {
   }
 
   let dedupedCount = 0;
+  let cooldownCount = 0;
   let lastDedupeKey: string | undefined;
 
   for (const winner of ranked) {
+    const canonicalSetupId = winner.entry.setup.id || winner.entry.id;
+    const dedupeKey = `signal:${winner.symbol}:${winner.entry.setup.direction}:${winner.entry.sourceTf}:${canonicalSetupId}`;
+    lastDedupeKey = dedupeKey;
+
+    if (input.hasEventByDedupeKey?.(dedupeKey)) {
+      dedupedCount += 1;
+      continue;
+    }
+
+    if (
+      input.hasRecentSymbolDirectionSignal?.(
+        winner.symbol,
+        winner.entry.setup.direction
+      )
+    ) {
+      cooldownCount += 1;
+      continue;
+    }
+
     const winnerRiskMultiplier: 1 | 0.5 =
       winner.entry.riskTier === "half" ? 0.5 : winner.entry.riskMultiplier;
     const formatted = formatTradeSignalMessage({
@@ -1192,9 +1306,6 @@ export async function runAutoScanAlertCycle(input: {
       score: winner.entry.setup.score,
       warnings: winner.entry.warnings,
     });
-    const canonicalSetupId = winner.entry.setup.id || winner.entry.id;
-    const dedupeKey = `signal:${winner.symbol}:${winner.entry.setup.direction}:${winner.entry.sourceTf}:${canonicalSetupId}`;
-    lastDedupeKey = dedupeKey;
     const published = input.publishEvent({
       dedupeKey,
       eventType: "signal",
@@ -1230,8 +1341,19 @@ export async function runAutoScanAlertCycle(input: {
   const remainingRejected = candidates.filter((c) => !rankedSet.has(c));
   const gateRejections =
     remainingRejected.length > 0
-      ? diagnoseAPlusRejections(remainingRejected, bias)
+      ? diagnoseAPlusRejections(remainingRejected, bias, 3, nowSec)
       : undefined;
+
+  if (cooldownCount > 0 && dedupedCount === 0) {
+    return emitLog({
+      outcome: "skipped",
+      reason: "symbol_direction_cooldown",
+      evaluatedSymbols,
+      candidateCount: candidates.length,
+      ...(lastDedupeKey ? { dedupeKey: lastDedupeKey } : {}),
+      ...(gateRejections && gateRejections.length > 0 ? { gateRejections } : {}),
+    });
+  }
 
   return emitLog({
     outcome: "deduped",

@@ -13,7 +13,7 @@ import {
 } from "../src/screener.js";
 import { createWatchlistStore, parseWatchlistSymbols } from "../src/watchlist.js";
 import type { Ticker24hRow } from "../src/binance.js";
-import type { MtfLiveEntry } from "@trading-app/engine";
+import type { MtfLiveEntry, PreEntryWatchPlan } from "@trading-app/engine";
 
 interface TestResponse {
   status: number;
@@ -576,11 +576,16 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
           })
         : getDetail();
 
-    function awaitDetail(sym: string, entry: MtfLiveEntry) {
+    function awaitDetail(
+      sym: string,
+      entry: MtfLiveEntry,
+      lastPriceOverride?: number
+    ) {
+      const price = lastPriceOverride ?? entry.setup.entry;
       return {
         profile: "quality93b" as const,
         symbol: sym,
-        lastPrice: 30,
+        lastPrice: price,
         dailyBtcBias: baseScan.dailyBtcBias,
         btcIntradayWarning: baseScan.btcIntradayWarning,
         derivatives: null,
@@ -594,7 +599,7 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
         watchPlans: [],
         scenarioMap: {
           symbol: sym,
-          currentPrice: 30,
+          currentPrice: price,
           upsideMagnets: [],
           downsideMagnets: [],
           bullishScenario: null,
@@ -762,6 +767,8 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
                   setup: {
                     ...pepeHalfEntry.setup,
                     direction: "long", // Counter BTC SELL bias
+                    stopLoss: 0.0095,
+                    tp1: 0.0115,
                     score: 90,
                   },
                 }
@@ -819,6 +826,10 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
                     ...aPlusEntry.setup,
                     id: "setup:short:fullcoin:1",
                     direction: "short",
+                    entry: 148,
+                    effectiveEntry: 148,
+                    stopLoss: 154,
+                    tp1: 134,
                     score: 76,
                     rewardRisk: 2.3,
                   },
@@ -864,6 +875,8 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
                     ...aPlusEntry.setup,
                     id: "setup:short:wif:1",
                     direction: "short",
+                    stopLoss: 154,
+                    tp1: 134,
                     score: 70,
                   },
                 }
@@ -916,5 +929,383 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     expect(log11.dedupeKey).toBe(
       "signal:1000PEPEUSDT:short:4h:setup:short:ob:pepe:2"
     );
+  });
+
+  it("enforces stale setup age, SL/TP already-hit, tight SL, and 24h symbol+direction cooldown across setup and watch IDs", async () => {
+    const db = createAppDatabase(":memory:");
+    let clockMs = Date.UTC(2026, 6, 1, 12, 0, 0);
+    const botEvents = createBotEventService(db, {
+      maxDailySignals: 10,
+      symbolDirectionCooldownHours: 24,
+      now: () => clockMs,
+    });
+
+    const nowSec = Math.floor(clockMs / 1000);
+    const makeScan = (
+      coins: ScreenerResponse["coins"],
+      bias: "BUY" | "SELL" = "SELL"
+    ): ScreenerResponse => ({
+      profile: "quality93b",
+      dailyBtcBias: {
+        dayKey: new Date(clockMs).toISOString().slice(0, 10),
+        bias,
+        btcPrice: 65000,
+        d1Trend: bias === "BUY" ? "bullish" : "bearish",
+        h4Trend: bias === "BUY" ? "bullish" : "bearish",
+        inDiscount: false,
+        inPremium: true,
+        pdhSwept: false,
+        pdlSwept: false,
+        prevWeekHigh: null,
+        prevWeekLow: null,
+        prevMonthHigh: null,
+        prevMonthLow: null,
+        keyLevels: [],
+        reasons: [],
+        computedAt: clockMs,
+      },
+      btcIntradayWarning: {
+        active: false,
+        btcLivePrice: 65000,
+        intradayMovePct: 0,
+        btc24hPct: 0,
+        message: null,
+      },
+      coins,
+      universeSize: 10,
+      scannedCount: coins.length,
+      bucketCounts: {
+        volume: coins.length,
+        mover: 0,
+        watchlist: 0,
+        volumeQualified: coins.length,
+        moverQualified: 0,
+        watchlistMatched: 0,
+        deduplicatedTotal: coins.length,
+        cappedTotal: coins.length,
+      },
+      watchlist: [],
+      fetchedAt: clockMs,
+    });
+
+    const baseCoinRow = {
+      symbol: "1000PEPEUSDT",
+      bucket: "volume" as const,
+      buckets: ["volume" as const],
+      lastPrice: 0.01,
+      priceChangePercent: -2,
+      quoteVolume: 200_000_000,
+      rangePct: 5,
+      rsVsBtc: -1,
+      fundingRate: 0.0001,
+      fundingExtreme: false,
+      d1Trend: "bearish" as const,
+      h4Trend: "bearish" as const,
+      screenerScore: 85,
+      hasLiveSetup: true,
+      bestSetupDirection: "short" as const,
+      bestSetupScore: 86,
+      watchPlanCount: 0,
+      nearestWatchDirection: null,
+      nearestWatchDistancePct: null,
+      poiProximityAtr: 0.4,
+      reasons: [],
+    };
+
+    const makeEntry = (overrides: {
+      id: string;
+      sourceTf?: "15m" | "1h" | "4h" | "1d";
+      direction?: "long" | "short";
+      formedAt?: number;
+      entry?: number;
+      stopLoss?: number;
+      tp1?: number;
+      category?: "Swing" | "Watch Plan";
+    }): MtfLiveEntry => ({
+      id: overrides.id,
+      category: overrides.category ?? "Swing",
+      sourceTf: overrides.sourceTf ?? "4h",
+      htfAlignedWith: ["1d"],
+      setup: {
+        id: overrides.id,
+        direction: overrides.direction ?? "short",
+        poiKind: "ob",
+        poiId: "ob:1",
+        poiLow: 0.0098,
+        poiHigh: 0.0102,
+        entry: overrides.entry ?? 0.01,
+        effectiveEntry: overrides.entry ?? 0.01,
+        stopLoss: overrides.stopLoss ?? 0.0105,
+        tp1: overrides.tp1 ?? 0.0085,
+        tp2: null,
+        risk: Math.abs((overrides.entry ?? 0.01) - (overrides.stopLoss ?? 0.0105)),
+        tp1Rr: 3.0,
+        tp2Rr: null,
+        rewardRisk: 3.0,
+        score: 86,
+        reasons: ["HTF aligned"],
+        reasonsLine: "HTF aligned",
+        strictMode: true,
+        htfAligned: true,
+        hasSweep: true,
+        hasValidPoiBonus: true,
+        inPdZone: true,
+        inOteZone: false,
+        inKillZone: false,
+        hasDisplacement: false,
+        dcaEnabled: false,
+        dcaAdds: [],
+        riskTier: "full",
+        riskMultiplier: 1,
+        hasVpConfluence: true,
+        hasSrConfluence: false,
+        hasAbsorption: false,
+        formedAt: overrides.formedAt ?? nowSec - 3600,
+        formIndex: 100,
+        status: "pending",
+        realizedR: null,
+      },
+      chaseStatus: "fresh",
+      progressToTp1Pct: 0,
+      riskTier: "full",
+      riskMultiplier: 1,
+      warnings: [],
+      inspectArtifacts: { confirmations: [] },
+    });
+
+    const makeDetail = (
+      symbol: string,
+      lastPrice: number,
+      liveEntries: MtfLiveEntry[],
+      watchPlans: PreEntryWatchPlan[] = []
+    ) => ({
+      profile: "quality93b" as const,
+      symbol,
+      lastPrice,
+      dailyBtcBias: makeScan([]).dailyBtcBias,
+      btcIntradayWarning: makeScan([]).btcIntradayWarning,
+      derivatives: null,
+      mtfTrends: {
+        d1: "bearish" as const,
+        h4: "bearish" as const,
+        h1: "bearish" as const,
+        m15: "bearish" as const,
+      },
+      liveEntries,
+      watchPlans,
+      scenarioMap: {
+        symbol,
+        currentPrice: lastPrice,
+        upsideMagnets: [],
+        downsideMagnets: [],
+        bullishScenario: null,
+        bearishScenario: null,
+        invalidationLevel: null,
+        summaryLines: [],
+      },
+      aiSnapshot: symbol,
+      fetchedAt: clockMs,
+    });
+
+    // 1. Stale 4h setup (> 16h), already-hit SL/TP1, and tight 4h SL (< 1% alt, < 0.6% BTC) are rejected
+    const staleLog = await runAutoScanAlertCycle({
+      scanRes: makeScan([
+        { ...baseCoinRow, symbol: "STALEUSDT" },
+        { ...baseCoinRow, symbol: "HITUSDT" },
+        { ...baseCoinRow, symbol: "TIGHTALTUSDT" },
+        { ...baseCoinRow, symbol: "TIGHTBTCUSDT" },
+      ]),
+      getCoinDetail: (sym) => {
+        if (sym === "STALEUSDT") {
+          return Promise.resolve(
+            makeDetail(sym, 0.01, [
+              makeEntry({
+                id: "setup:stale:1",
+                sourceTf: "4h",
+                formedAt: nowSec - 8 * 86_400, // 8 days old
+              }),
+            ])
+          );
+        }
+        if (sym === "HITUSDT") {
+          return Promise.resolve(
+            makeDetail(sym, 0.0084, [
+              // lastPrice 0.0084 <= tp1 0.0085 (already reached TP1)
+              makeEntry({ id: "setup:hit:1", tp1: 0.0085 }),
+            ])
+          );
+        }
+        if (sym === "TIGHTALTUSDT") {
+          return Promise.resolve(
+            makeDetail(sym, 100, [
+              // 0.5% SL (< 1.0% min on 4h altcoin)
+              makeEntry({
+                id: "setup:tightalt:1",
+                entry: 100,
+                stopLoss: 100.5,
+                tp1: 98.5,
+              }),
+            ])
+          );
+        }
+        return Promise.resolve(
+          makeDetail(sym, 60000, [
+            // 0.4% SL (< 0.6% min on 4h BTC/ETH)
+            makeEntry({
+              id: "setup:tightbtc:1",
+              entry: 60000,
+              stopLoss: 60240,
+              tp1: 59000,
+            }),
+          ])
+        );
+      },
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      hasEventByDedupeKey: (k) => botEvents.hasEventByDedupeKey(k),
+      hasRecentSymbolDirectionSignal: (s, d) =>
+        botEvents.hasRecentSymbolDirectionSignal(s, d),
+      nowMs: clockMs,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+    });
+    expect(staleLog.outcome).toBe("skipped");
+    expect(staleLog.reason).toBe("failed_aplus_quality_gate");
+    const staleGate = await runAutoScanAlertCycle({
+      scanRes: makeScan([{ ...baseCoinRow, symbol: "TIGHTBTCUSDT" }]),
+      getCoinDetail: (sym) =>
+        Promise.resolve(
+          makeDetail(sym, 60000, [
+            makeEntry({
+              id: "setup:tightbtc:1",
+              entry: 60000,
+              stopLoss: 60240,
+              tp1: 59000,
+            }),
+          ])
+        ),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      nowMs: clockMs,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+    });
+    expect(staleLog.gateRejections?.find((r) => r.symbol === "STALEUSDT")?.reasons).toContain(
+      "stale_setup"
+    );
+    expect(staleLog.gateRejections?.find((r) => r.symbol === "HITUSDT")?.reasons).toContain(
+      "already_hit_sl_or_tp1"
+    );
+    expect(
+      staleLog.gateRejections?.find((r) => r.symbol === "TIGHTALTUSDT")?.reasons
+    ).toContain("sl_too_tight");
+    expect(staleGate.gateRejections?.[0]?.reasons).toContain("sl_too_tight");
+
+    // 2. Emit 1000PEPEUSDT short (setup:short:pepe:1), then suppress BOTH new setup ID and watch ID within 24h
+    const emitPepe = await runAutoScanAlertCycle({
+      scanRes: makeScan([baseCoinRow]),
+      getCoinDetail: (sym) =>
+        Promise.resolve(
+          makeDetail(sym, 0.01, [makeEntry({ id: "setup:short:pepe:1" })])
+        ),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      hasEventByDedupeKey: (k) => botEvents.hasEventByDedupeKey(k),
+      hasRecentSymbolDirectionSignal: (s, d) =>
+        botEvents.hasRecentSymbolDirectionSignal(s, d),
+      nowMs: clockMs,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+    });
+    expect(emitPepe.outcome).toBe("emitted");
+
+    // 6 hours later: a different setup ID and a Watch Plan on 1000PEPEUSDT short are blocked by 24h cooldown
+    clockMs += 6 * 3600_000;
+    const nowSec6h = Math.floor(clockMs / 1000);
+    const cooldownNewSetup = await runAutoScanAlertCycle({
+      scanRes: makeScan([baseCoinRow]),
+      getCoinDetail: (sym) =>
+        Promise.resolve(
+          makeDetail(sym, 0.01, [
+            makeEntry({
+              id: "setup:short:pepe:2",
+              formedAt: nowSec6h - 1800,
+            }),
+          ])
+        ),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      hasEventByDedupeKey: (k) => botEvents.hasEventByDedupeKey(k),
+      hasRecentSymbolDirectionSignal: (s, d) =>
+        botEvents.hasRecentSymbolDirectionSignal(s, d),
+      nowMs: clockMs,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+    });
+    expect(cooldownNewSetup.outcome).toBe("skipped");
+    expect(cooldownNewSetup.reason).toBe("symbol_direction_cooldown");
+
+    const watchPlanCooldownTarget: PreEntryWatchPlan = {
+      id: "watch:4h:short:ob:pepe:1",
+      direction: "short",
+      sourceTf: "4h",
+      zoneKind: "ob",
+      zoneLabel: "4h Bearish OB",
+      zoneLow: 0.01,
+      zoneHigh: 0.0102,
+      entry1: 0.01005,
+      zone2Entry: 0.01015,
+      stopLoss: 0.0105,
+      tp1: 0.0085,
+      tp2: null,
+      rewardRisk: 3.4,
+      distancePct: 0.5,
+      status: "approaching",
+      score: 88,
+      riskTier: "full",
+      riskMultiplier: 1,
+      reasons: ["1D+4h bearish"],
+      warnings: [],
+      cancelRules: [],
+      inspectArtifacts: { confirmations: [] },
+    };
+
+    const cooldownWatch = await runAutoScanAlertCycle({
+      scanRes: makeScan([baseCoinRow]),
+      getCoinDetail: (sym) =>
+        Promise.resolve(
+          makeDetail(sym, 0.01, [], [watchPlanCooldownTarget])
+        ),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      hasEventByDedupeKey: (k) => botEvents.hasEventByDedupeKey(k),
+      hasRecentSymbolDirectionSignal: (s, d) =>
+        botEvents.hasRecentSymbolDirectionSignal(s, d),
+      nowMs: clockMs,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+    });
+    expect(cooldownWatch.outcome).toBe("skipped");
+    expect(cooldownWatch.reason).toBe("symbol_direction_cooldown");
+
+    // Past 24h cooldown: new setup on 1000PEPEUSDT short emits cleanly
+    clockMs += 19 * 3600_000; // total +25h
+    const nowSec25h = Math.floor(clockMs / 1000);
+    const afterCooldown = await runAutoScanAlertCycle({
+      scanRes: makeScan([baseCoinRow]),
+      getCoinDetail: (sym) =>
+        Promise.resolve(
+          makeDetail(sym, 0.01, [
+            makeEntry({
+              id: "setup:short:pepe:3",
+              formedAt: nowSec25h - 1800,
+            }),
+          ])
+        ),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      hasEventByDedupeKey: (k) => botEvents.hasEventByDedupeKey(k),
+      hasRecentSymbolDirectionSignal: (s, d) =>
+        botEvents.hasRecentSymbolDirectionSignal(s, d),
+      nowMs: clockMs,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+    });
+    expect(afterCooldown.outcome).toBe("emitted");
+    expect(afterCooldown.emittedSymbol).toBe("1000PEPEUSDT");
   });
 });
