@@ -200,9 +200,12 @@ export {
   type StrategyProfileName,
 } from "./profiles.js";
 export {
+  LIVE_SETUP_MAX_AGE_BARS,
   PHASE93B_QUALITY_CONFIG,
   detectPreEntryWatchPlans,
   evaluateMtfLiveEntries,
+  isLiveSetupStale,
+  isSetupInvalidatedOrCompleted,
   watchPlanToInspectEntry,
   type DetectPreEntryWatchPlansInput,
   type EvaluateMtfLiveEntriesInput,
@@ -229,6 +232,7 @@ export {
 } from "./drawings.js";
 export {
   computeJournalStats,
+  computeTradeRealizedR,
   evaluateTrackedTradeLifecycle,
   type EvaluateTrackedTradeContext,
   type JournalStats,

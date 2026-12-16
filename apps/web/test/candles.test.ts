@@ -3,6 +3,7 @@ import type { Candle } from "@trading-app/engine";
 import {
   applyLiveKline,
   isCandleStillForming,
+  mergeReconnectedCandles,
   parseWsKlineMessage,
   prependOlderCandles,
   upsertRecentCandles,
@@ -118,5 +119,51 @@ describe("candle merge helpers", () => {
     expect(
       isCandleStillForming(candleFallback, "15m", 1_700_000_900_000)
     ).toBe(false);
+  });
+
+  it("preserves WS k.T closeTime and protects newer live WS bars during reconnect backfill", () => {
+    const parsedWithClose = parseWsKlineMessage(
+      JSON.stringify({
+        e: "kline",
+        s: "BTCUSDT",
+        k: {
+          t: 1_700_000_000_000,
+          T: 1_700_000_899_999,
+          i: "15m",
+          o: "35000",
+          h: "35100",
+          l: "34900",
+          c: "35050",
+          v: "42.5",
+          x: false,
+        },
+      })
+    );
+    expect(parsedWithClose?.candle.closeTime).toBe(1_700_000_899_999);
+
+    const existing: Candle[] = [
+      makeCandle(100, 50),
+      makeCandle(200, 60),
+      { ...makeCandle(400, 99), high: 105 }, // Live WS bar received while REST backfill was in flight
+    ];
+    const recentRest: Candle[] = [
+      makeCandle(200, 62), // Pre-disconnect bar updated by REST
+      makeCandle(300, 75), // Missed gap bar filled by REST
+      { ...makeCandle(400, 91), high: 92, closeTime: 499_999 }, // Stale/cached REST snapshot for bar 400
+    ];
+
+    const { candles, droppedLeftCount } = mergeReconnectedCandles(
+      existing,
+      recentRest,
+      new Set([400]),
+      3
+    );
+    expect(droppedLeftCount).toBe(1); // bar 100 dropped due to maxCandles = 3
+    expect(candles.map((c) => c.time)).toEqual([200, 300, 400]);
+    expect(candles[0]?.close).toBe(62);
+    expect(candles[1]?.close).toBe(75);
+    expect(candles[2]?.close).toBe(99);
+    expect(candles[2]?.high).toBe(105);
+    expect(candles[2]?.closeTime).toBe(499_999);
   });
 });

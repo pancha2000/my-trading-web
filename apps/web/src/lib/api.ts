@@ -640,6 +640,8 @@ export interface TrackTradeInput {
   readonly tp2?: number | null;
   readonly riskMultiplier?: 1 | 0.5;
   readonly notes?: string;
+  readonly currentPrice?: number;
+  readonly filledAt?: number;
 }
 
 export interface TradesListResponse {

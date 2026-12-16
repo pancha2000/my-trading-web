@@ -19,6 +19,7 @@ import {
   formatTradeSignalMessage,
   formatTradeUpdateMessage,
   getDefaultSlippageForSymbol,
+  isSetupInvalidatedOrCompleted,
   isStrategyProfileName,
   isTimeframe,
   migrateLegacyTradeHtfMode,
@@ -2025,8 +2026,27 @@ export function createApp(options: ServerOptions = {}) {
     }
     try {
       const detail = await screenerService.getCoinDetail(sym);
-      const topLive = detail.liveEntries[0];
-      const topWatch = detail.watchPlans[0];
+      const validLiveEntries = detail.liveEntries.filter(
+        (e) =>
+          !isSetupInvalidatedOrCompleted(e.setup, {
+            currentPrice: detail.lastPrice,
+          })
+      );
+      const validWatchPlans = detail.watchPlans.filter(
+        (wp) =>
+          !isSetupInvalidatedOrCompleted(
+            {
+              direction: wp.direction,
+              status: "pending",
+              stopLoss: wp.stopLoss,
+              tp1: wp.tp1,
+              formedAt: 0,
+            },
+            { currentPrice: detail.lastPrice }
+          )
+      );
+      const topLive = validLiveEntries[0];
+      const topWatch = validWatchPlans[0];
       const card = topLive
         ? formatTradeSignalMessage({
             symbol: sym,
@@ -2068,9 +2088,9 @@ export function createApp(options: ServerOptions = {}) {
         lastPrice: detail.lastPrice,
         signal: card,
         text: card?.text ?? detail.scenarioMap.summaryLines.join("\n"),
-        hasLiveEntry: detail.liveEntries.length > 0,
-        liveEntries: detail.liveEntries,
-        watchPlans: detail.watchPlans,
+        hasLiveEntry: validLiveEntries.length > 0,
+        liveEntries: validLiveEntries,
+        watchPlans: validWatchPlans,
       });
     } catch (err) {
       res.status(502).json({

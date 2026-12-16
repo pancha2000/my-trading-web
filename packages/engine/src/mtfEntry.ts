@@ -7,9 +7,10 @@ import {
 } from "./profiles.js";
 import { applyHtfAlignmentToTradeSetups } from "./tradeSetup.js";
 import { projectTrendlinePriceAtTime, selectTopTrendlines } from "./trendlines.js";
-import type { Timeframe } from "./index.js";
+import { TIMEFRAME_SECONDS, type Timeframe } from "./index.js";
 import {
   type AnalysisResult,
+  type Candle,
   type DailyBtcBiasResult,
   type DerivativesContextSummary,
   type EngineConfig,
@@ -29,11 +30,84 @@ import {
 /** Phase 9.3b quality defaults for live MTF entry detection. */
 export const PHASE93B_QUALITY_CONFIG: EngineConfig = QUALITY93B_STRATEGY_CONFIG;
 
+export const LIVE_SETUP_MAX_AGE_BARS: Readonly<Record<string, number>> = {
+  "15m": 8, // 2h
+  "1h": 6, // 6h
+  "4h": 4, // 16h
+  "1d": 2, // 48h
+};
+
+/**
+ * Returns true if a live setup has exceeded the freshness window for its timeframe.
+ */
+export function isLiveSetupStale(
+  setup: Pick<TradeSetup, "formedAt">,
+  timeframe: Timeframe,
+  nowSec: number,
+  maxAgeBarsOverride?: number
+): boolean {
+  if (!Number.isFinite(setup.formedAt) || setup.formedAt <= 0 || !Number.isFinite(nowSec)) {
+    return false;
+  }
+  const maxBars = maxAgeBarsOverride ?? LIVE_SETUP_MAX_AGE_BARS[timeframe] ?? 4;
+  const stepSec = TIMEFRAME_SECONDS[timeframe];
+  return nowSec - setup.formedAt > maxBars * stepSec;
+}
+
+/**
+ * Returns true when a live/pending setup has already hit its SL or TP1
+ * at `currentPrice` or across closed LTF candles since its formation/fill.
+ */
+export function isSetupInvalidatedOrCompleted(
+  setup: Pick<
+    TradeSetup,
+    "direction" | "status" | "stopLoss" | "tp1" | "formedAt" | "filledAt"
+  >,
+  options: {
+    readonly currentPrice?: number;
+    readonly ltfCandles?: readonly Candle[];
+  } = {}
+): boolean {
+  const isLong = setup.direction === "long";
+  const { currentPrice, ltfCandles } = options;
+
+  if (currentPrice !== undefined && Number.isFinite(currentPrice) && currentPrice > 0) {
+    if (isLong) {
+      if (currentPrice <= setup.stopLoss || currentPrice >= setup.tp1) {
+        return true;
+      }
+    } else if (currentPrice >= setup.stopLoss || currentPrice <= setup.tp1) {
+      return true;
+    }
+  }
+
+  if (ltfCandles && ltfCandles.length > 0) {
+    const refTime =
+      setup.status === "active" && setup.filledAt !== undefined
+        ? setup.filledAt
+        : setup.formedAt;
+    for (const bar of ltfCandles) {
+      if (bar.time <= refTime) continue;
+      if (isLong) {
+        if (bar.low <= setup.stopLoss || bar.high >= setup.tp1) {
+          return true;
+        }
+      } else if (bar.high >= setup.stopLoss || bar.low <= setup.tp1) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 export interface EvaluateMtfLiveEntriesInput {
   readonly symbol: string;
   readonly profile?: StrategyProfileName;
   readonly config?: EngineConfig;
   readonly currentPrice?: number;
+  readonly ltfCandles?: readonly Candle[];
+  readonly nowSec?: number;
   readonly d1Analysis: AnalysisResult;
   readonly h4Analysis: AnalysisResult;
   readonly h1Analysis: AnalysisResult;
@@ -47,9 +121,12 @@ export interface DetectPreEntryWatchPlansInput {
   readonly currentPrice: number;
   readonly d1Analysis: AnalysisResult;
   readonly h4Analysis: AnalysisResult;
+  readonly d1Candles?: readonly Candle[];
+  readonly h4Candles?: readonly Candle[];
   readonly dailyBtcBias: DailyBtcBiasResult;
   readonly derivatives?: DerivativesContextSummary | null;
   readonly maxPlans?: number;
+  readonly fvgMaxMitigationPct?: number;
 }
 
 function fmtPriceCompact(v: number): string {
@@ -77,29 +154,61 @@ function alignsWithHtfPoiOrTrendline(
   const tol = Math.max(atr * 0.5, setup.entry * 0.005);
   const setupDir = setup.direction === "long" ? "bullish" : "bearish";
   const srDir = setup.direction === "long" ? "support" : "resistance";
+  const asOfTime = setup.formedAt;
 
   for (const htf of htfAnalyses) {
     for (const ob of [...htf.orderBlocks.major, ...htf.orderBlocks.internal]) {
-      if (ob.status === "invalidated" || ob.direction !== setupDir) continue;
+      if (ob.direction !== setupDir) continue;
+      if (ob.formedAt > asOfTime) continue;
+      if (
+        ob.status === "invalidated" &&
+        (ob.invalidatedAt === undefined || ob.invalidatedAt <= asOfTime)
+      ) {
+        continue;
+      }
       if (rangesOverlapOrNear(setup.poiLow, setup.poiHigh, ob.low, ob.high, tol)) {
         return true;
       }
     }
     for (const fvg of htf.fvgs) {
-      if (fvg.status === "filled" || fvg.direction !== setupDir) continue;
+      if (fvg.direction !== setupDir) continue;
+      if (fvg.formedAt > asOfTime) continue;
+      if (fvg.status === "expired") continue;
+      if (
+        fvg.status === "filled" &&
+        (fvg.filledAt === undefined || fvg.filledAt <= asOfTime)
+      ) {
+        continue;
+      }
       if (rangesOverlapOrNear(setup.poiLow, setup.poiHigh, fvg.low, fvg.high, tol)) {
         return true;
       }
     }
     for (const sr of htf.srZones) {
-      if (sr.status !== "active" || sr.role !== srDir) continue;
+      if (sr.role !== srDir) continue;
+      if (sr.formedAt > asOfTime) continue;
+      const endedBefore =
+        sr.status !== "active" &&
+        (sr.expiredAt !== undefined
+          ? sr.expiredAt <= asOfTime
+          : sr.mergedAt !== undefined
+            ? sr.mergedAt <= asOfTime
+            : true);
+      if (endedBefore) continue;
       if (rangesOverlapOrNear(setup.poiLow, setup.poiHigh, sr.low, sr.high, tol)) {
         return true;
       }
     }
     for (const tl of htf.trendlines) {
-      if (tl.status !== "active" || tl.side !== srDir) continue;
-      const projected = projectTrendlinePriceAtTime(tl, setup.formedAt);
+      if (tl.side !== srDir) continue;
+      if (tl.formedAt > asOfTime) continue;
+      if (
+        tl.status !== "active" &&
+        (tl.brokenAt === undefined || tl.brokenAt <= asOfTime)
+      ) {
+        continue;
+      }
+      const projected = projectTrendlinePriceAtTime(tl, asOfTime);
       if (
         projected >= setup.poiLow - tol &&
         projected <= setup.poiHigh + tol
@@ -261,7 +370,7 @@ function computeChaseStatus(
       ? currentPrice - setup.effectiveEntry
       : setup.effectiveEntry - currentPrice;
 
-  const pctRaw = totalDist > 0 ? Math.max(0, (traveled / totalDist) * 100) : 0;
+  const pctRaw = totalDist > 0 ? (traveled / totalDist) * 100 : 0;
   const progressToTp1Pct = Math.round(pctRaw * 10) / 10;
 
   if (progressToTp1Pct >= 35) {
@@ -269,6 +378,20 @@ function computeChaseStatus(
       chaseStatus: "running_late",
       progressToTp1Pct,
       chaseWarning: `Already moved ${String(Math.round(progressToTp1Pct))}% toward TP1 — late to chase`,
+    };
+  }
+
+  if (pctRaw < 0) {
+    const slDist = Math.abs(setup.effectiveEntry - setup.stopLoss);
+    const drawdownPct =
+      slDist > 0 ? Math.max(0, (-traveled / slDist) * 100) : 0;
+    return {
+      chaseStatus: "in_drawdown",
+      progressToTp1Pct,
+      chaseWarning:
+        drawdownPct >= 25
+          ? `In drawdown (${String(Math.round(drawdownPct))}% toward SL)`
+          : null,
     };
   }
 
@@ -349,6 +472,8 @@ export function evaluateMtfLiveEntries(
 ): MtfLiveEntry[] {
   const {
     currentPrice,
+    ltfCandles,
+    nowSec,
     d1Analysis,
     h4Analysis,
     h1Analysis,
@@ -359,6 +484,23 @@ export function evaluateMtfLiveEntries(
 
   const cfg = input.config ?? getStrategyProfile(input.profile ?? "quality93b").config;
   const entries: MtfLiveEntry[] = [];
+  const refNowSec =
+    nowSec ??
+    (ltfCandles && ltfCandles.length > 0
+      ? ltfCandles[ltfCandles.length - 1]?.time
+      : undefined);
+
+  const isLiveValid = (s: TradeSetup, tf: Timeframe): boolean => {
+    if (s.status !== "active" && s.status !== "pending") return false;
+    if (cfg.setupHtfMode === "required" && !s.htfAligned) return false;
+    if (isSetupInvalidatedOrCompleted(s, { currentPrice, ltfCandles })) {
+      return false;
+    }
+    if (refNowSec !== undefined && isLiveSetupStale(s, tf, refNowSec)) {
+      return false;
+    }
+    return true;
+  };
 
   const h4Aligned = applyHtfAlignmentToTradeSetups(
     h4Analysis.tradeSetups,
@@ -366,11 +508,7 @@ export function evaluateMtfLiveEntries(
     true,
     cfg.setupHtfMode,
     cfg.setupMinScore
-  ).filter(
-    (s) =>
-      (s.status === "active" || s.status === "pending") &&
-      (cfg.setupHtfMode !== "required" || s.htfAligned)
-  );
+  ).filter((s) => isLiveValid(s, "4h"));
 
   for (const s of h4Aligned) {
     entries.push(
@@ -393,11 +531,7 @@ export function evaluateMtfLiveEntries(
     true,
     cfg.setupHtfMode,
     cfg.setupMinScore
-  ).filter(
-    (s) =>
-      (s.status === "active" || s.status === "pending") &&
-      (cfg.setupHtfMode !== "required" || s.htfAligned)
-  );
+  ).filter((s) => isLiveValid(s, "1h"));
 
   for (const s of h1Aligned) {
     entries.push(
@@ -425,8 +559,7 @@ export function evaluateMtfLiveEntries(
     cfg.setupMinScore
   ).filter(
     (s) =>
-      (s.status === "active" || s.status === "pending") &&
-      (cfg.setupHtfMode !== "required" || s.htfAligned) &&
+      isLiveValid(s, "15m") &&
       alignsWithHtfPoiOrTrendline(s, [h4Analysis, h1Analysis])
   );
 
@@ -469,18 +602,82 @@ interface RawWatchZone {
   readonly srZone?: SrZone;
 }
 
+function isSwingConsumedInAnalysis(
+  sw: {
+    readonly type: "high" | "low";
+    readonly price: number;
+    readonly pivotTime: number;
+    readonly formedAt: number;
+  },
+  a: AnalysisResult,
+  allSwings: readonly {
+    readonly type: "high" | "low";
+    readonly price: number;
+    readonly pivotTime: number;
+  }[],
+  candles?: readonly Candle[]
+): boolean {
+  const isHigh = sw.type === "high";
+  for (const other of allSwings) {
+    if (other.type !== sw.type || other.pivotTime <= sw.pivotTime) continue;
+    if (isHigh ? other.price >= sw.price : other.price <= sw.price) {
+      return true;
+    }
+  }
+  const allBreaks = [...a.structureBreaks.major, ...a.structureBreaks.internal];
+  for (const brk of allBreaks) {
+    if (brk.pivotTime === sw.pivotTime && Math.abs(brk.level - sw.price) <= 1e-9) {
+      return true;
+    }
+    if (brk.breakTime > sw.pivotTime) {
+      if (isHigh && brk.direction === "bullish" && brk.level >= sw.price - 1e-9) {
+        return true;
+      }
+      if (!isHigh && brk.direction === "bearish" && brk.level <= sw.price + 1e-9) {
+        return true;
+      }
+    }
+  }
+  for (const sweep of a.liquidity.sweeps) {
+    if (sweep.time > sw.pivotTime && sweep.side === sw.type) {
+      if (isHigh ? sweep.sweepPrice >= sw.price : sweep.sweepPrice <= sw.price) {
+        return true;
+      }
+    }
+  }
+  if (candles && candles.length > 0) {
+    for (const bar of candles) {
+      if (bar.time <= sw.pivotTime) continue;
+      if (isHigh ? bar.high >= sw.price : bar.low <= sw.price) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function collectOppositeWatchTargets(
   direction: TradeDirection,
   currentPrice: number,
   d1Analysis: AnalysisResult,
-  h4Analysis: AnalysisResult
+  h4Analysis: AnalysisResult,
+  d1Candles?: readonly Candle[],
+  h4Candles?: readonly Candle[]
 ): number[] {
   const prices: number[] = [];
   const accept = (p: number) =>
     Number.isFinite(p) &&
     (direction === "long" ? p > currentPrice : p < currentPrice);
 
-  for (const a of [h4Analysis, d1Analysis]) {
+  const pairs: readonly {
+    readonly analysis: AnalysisResult;
+    readonly candles?: readonly Candle[];
+  }[] = [
+    { analysis: h4Analysis, candles: h4Candles },
+    { analysis: d1Analysis, candles: d1Candles },
+  ];
+
+  for (const { analysis: a, candles } of pairs) {
     for (const lvl of a.liquidity.levels) {
       if (lvl.status !== "active") continue;
       if (direction === "long" && lvl.side === "high" && accept(lvl.price)) {
@@ -493,15 +690,20 @@ function collectOppositeWatchTargets(
         prices.push(lvl.price);
       }
     }
-    for (const sw of [...a.swings.major, ...a.swings.internal]) {
+    const allSwings = [...a.swings.major, ...a.swings.internal];
+    for (const sw of allSwings) {
       if (direction === "long" && sw.type === "high" && accept(sw.price)) {
-        prices.push(sw.price);
+        if (!isSwingConsumedInAnalysis(sw, a, allSwings, candles)) {
+          prices.push(sw.price);
+        }
       } else if (
         direction === "short" &&
         sw.type === "low" &&
         accept(sw.price)
       ) {
-        prices.push(sw.price);
+        if (!isSwingConsumedInAnalysis(sw, a, allSwings, candles)) {
+          prices.push(sw.price);
+        }
       }
     }
     for (const sr of a.srZones) {
@@ -546,12 +748,16 @@ export function detectPreEntryWatchPlans(
   input: DetectPreEntryWatchPlansInput
 ): PreEntryWatchPlan[] {
   const {
+    symbol,
     currentPrice,
     d1Analysis,
     h4Analysis,
+    d1Candles,
+    h4Candles,
     dailyBtcBias,
     derivatives,
     maxPlans = 3,
+    fvgMaxMitigationPct = 0.7,
   } = input;
 
   if (!Number.isFinite(currentPrice) || currentPrice <= 0 || maxPlans <= 0) {
@@ -616,6 +822,11 @@ export function detectPreEntryWatchPlans(
     }
     for (const fvg of a.fvgs) {
       if (fvg.status !== "open" && fvg.status !== "partially_mitigated") continue;
+      const initialSpan = fvg.initialHigh - fvg.initialLow;
+      const remSpan = fvg.high - fvg.low;
+      if (initialSpan <= 0 || remSpan <= 0) continue;
+      const mitigatedRatio = 1 - remSpan / initialSpan;
+      if (mitigatedRatio > fvgMaxMitigationPct + 1e-9) continue;
       const dir: TradeDirection = fvg.direction === "bullish" ? "long" : "short";
       if (!allowedDirs.includes(dir)) continue;
       rawZones.push({
@@ -692,7 +903,14 @@ export function detectPreEntryWatchPlans(
         ? zone.zoneLow - 0.25 * zoneAtr
         : zone.zoneHigh + 0.25 * zoneAtr;
     const risk = Math.abs(entry1 - stopLoss);
-    if (risk < 0.004 * entry1 || risk > 3.5 * zoneAtr || risk <= 0) {
+    const cleanSym = symbol.trim().toUpperCase();
+    const minRiskRatio =
+      zone.sourceTf === "4h"
+        ? cleanSym === "BTCUSDT" || cleanSym === "ETHUSDT"
+          ? 0.006
+          : 0.01
+        : 0.004;
+    if (risk < minRiskRatio * entry1 || risk > 3.5 * zoneAtr || risk <= 0) {
       continue;
     }
 
@@ -701,7 +919,9 @@ export function detectPreEntryWatchPlans(
       zone.direction,
       currentPrice,
       d1Analysis,
-      h4Analysis
+      h4Analysis,
+      d1Candles,
+      h4Candles
     );
 
     const tp1 = targets.find((t) => Math.abs(t - entry1) / risk >= 1.8);
@@ -904,8 +1124,15 @@ export function detectPreEntryWatchPlans(
 export function watchPlanToInspectEntry(plan: PreEntryWatchPlan): MtfLiveEntry {
   const risk = Math.max(Math.abs(plan.entry1 - plan.stopLoss), 1e-9);
   const formedAt =
-    plan.inspectArtifacts.poi?.formedAt ?? Math.floor(Date.now() / 1000);
+    plan.inspectArtifacts.poi?.formedAt ??
+    plan.inspectArtifacts.poi?.startTime ??
+    plan.inspectArtifacts.srZone?.formedAt ??
+    plan.inspectArtifacts.trendline?.formedAt ??
+    0;
   const poiKind: "ob" | "fvg" = plan.zoneKind === "fvg" ? "fvg" : "ob";
+  const htfConfirmed =
+    plan.inspectArtifacts.confirmations.find((c) => c.id === "htf")?.passed ??
+    false;
 
   const setup: TradeSetup = {
     id: plan.id,
@@ -927,9 +1154,9 @@ export function watchPlanToInspectEntry(plan: PreEntryWatchPlan): MtfLiveEntry {
     reasons: plan.reasons,
     reasonsLine: plan.reasons.join(" · "),
     strictMode: true,
-    htfAligned: true,
+    htfAligned: htfConfirmed,
     hasSweep: false,
-    hasValidPoiBonus: true,
+    hasValidPoiBonus: plan.zoneKind === "ob",
     inPdZone: true,
     inOteZone: false,
     inKillZone: false,

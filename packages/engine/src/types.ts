@@ -60,6 +60,7 @@ export interface SrZone {
   readonly startTime: number;
   readonly lastPivotTime: number;
   readonly lastPivotIndex: number;
+  readonly lastTouchIndex?: number;
   readonly pivotCount: number;
   readonly touchCount: number;
   readonly qualityTouchCount: number;
@@ -766,7 +767,11 @@ export interface DerivativesContextSummary {
 }
 
 export type MtfEntryCategory = "Swing" | "MTF Scalp" | "Watch Plan";
-export type MtfChaseStatus = "fresh" | "active_near_entry" | "running_late";
+export type MtfChaseStatus =
+  | "fresh"
+  | "active_near_entry"
+  | "in_drawdown"
+  | "running_late";
 
 export interface MtfEntryConfirmation {
   readonly id: string;

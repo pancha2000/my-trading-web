@@ -86,6 +86,55 @@ export function upsertRecentCandles(
 }
 
 /**
+ * Merges recent REST backfill candles after WebSocket reconnect while protecting
+ * newer live WebSocket bars updated during the async fetch, and reports how many
+ * bars were dropped from the left due to `maxCandles`.
+ */
+export function mergeReconnectedCandles(
+  existing: readonly Candle[],
+  recent: readonly Candle[],
+  protectedLiveTimes: ReadonlySet<number>,
+  maxCandles = MAX_CANDLES
+): { readonly candles: Candle[]; readonly droppedLeftCount: number } {
+  if (recent.length === 0) {
+    return { candles: [...existing], droppedLeftCount: 0 };
+  }
+
+  const byTime = new Map<number, Candle>();
+  for (const c of existing) {
+    byTime.set(c.time, c);
+  }
+  for (const c of recent) {
+    if (protectedLiveTimes.has(c.time)) {
+      const liveCandle = byTime.get(c.time);
+      if (liveCandle) {
+        if (liveCandle.closeTime === undefined && c.closeTime !== undefined) {
+          byTime.set(c.time, { ...liveCandle, closeTime: c.closeTime });
+        }
+        continue;
+      }
+    }
+    byTime.set(c.time, c);
+  }
+
+  const merged = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+  const capped =
+    merged.length > maxCandles
+      ? merged.slice(merged.length - maxCandles)
+      : merged;
+  const firstKeptTime = capped[0]?.time ?? Number.POSITIVE_INFINITY;
+  let droppedLeftCount = 0;
+  for (const c of existing) {
+    if (c.time < firstKeptTime) {
+      droppedLeftCount += 1;
+    } else {
+      break;
+    }
+  }
+  return { candles: capped, droppedLeftCount };
+}
+
+/**
  * Applies a single live WebSocket kline update to the candle array in O(1)
  * amortized time for the common trailing-candle update/append case.
  */
@@ -118,6 +167,7 @@ export function applyLiveKline(
 
 interface RawBinanceKlineFields {
   t?: unknown;
+  T?: unknown;
   i?: unknown;
   o?: unknown;
   h?: unknown;
@@ -154,6 +204,7 @@ export function parseWsKlineMessage(rawJson: string): ParsedWsKline | null {
   if (!symbol || !isTimeframe(interval)) return null;
 
   const openTimeMs = Number(k.t);
+  const closeTimeMs = k.T !== undefined ? Number(k.T) : NaN;
   const open = Number(k.o);
   const high = Number(k.h);
   const low = Number(k.l);
@@ -183,6 +234,9 @@ export function parseWsKlineMessage(rawJson: string): ParsedWsKline | null {
       low,
       close,
       volume,
+      ...(Number.isFinite(closeTimeMs) && closeTimeMs > openTimeMs
+        ? { closeTime: closeTimeMs }
+        : {}),
       ...(Number.isFinite(takerBuyVolume) && takerBuyVolume >= 0
         ? { takerBuyVolume }
         : {}),

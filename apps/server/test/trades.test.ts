@@ -330,5 +330,65 @@ describe("SQLite /api/trades journal, owner auth, manual actions & sequential ev
       { cookie: cookiePair }
     );
     expect(delMissing.status).toBe(404);
+
+    // Reject tracking a setup already breached at currentPrice, stale active setup, or late active setup
+    const breachedCreate = await invokeApp(
+      app,
+      "POST",
+      "/api/trades",
+      { cookie: cookiePair },
+      { ...sampleTrade, id: "trade:breached", currentPrice: 57500 } // below SL 58000
+    );
+    expect(breachedCreate.status).toBe(400);
+
+    const staleActive = await invokeApp(
+      app,
+      "POST",
+      "/api/trades",
+      { cookie: cookiePair },
+      {
+        ...sampleTrade,
+        id: "trade:stale-active",
+        status: "active",
+        currentPrice: 60200,
+        filledAt: currentMs - 24 * 3600_000, // 24h > 16h 4h window
+      }
+    );
+    expect(staleActive.status).toBe(400);
+
+    const lateActive = await invokeApp(
+      app,
+      "POST",
+      "/api/trades",
+      { cookie: cookiePair },
+      {
+        ...sampleTrade,
+        id: "trade:late-active",
+        status: "active",
+        currentPrice: 62000, // 50% toward TP1 (60000 -> 64000) >= 35%
+        filledAt: currentMs - 2 * 3600_000,
+      }
+    );
+    expect(lateActive.status).toBe(400);
+
+    // Valid fresh active trade preserves setup filledAt timestamp
+    const trueFilledAt = currentMs - 2 * 3600_000;
+    const validActive = await invokeApp(
+      app,
+      "POST",
+      "/api/trades",
+      { cookie: cookiePair },
+      {
+        ...sampleTrade,
+        id: "trade:valid-active",
+        status: "active",
+        currentPrice: 60500, // 12.5% toward TP1
+        filledAt: trueFilledAt,
+      }
+    );
+    expect(validActive.status).toBe(201);
+    expect(
+      (validActive.json() as { trade: { filledAt: number } }).trade.filledAt
+    ).toBe(trueFilledAt);
   });
 });

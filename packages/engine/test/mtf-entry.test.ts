@@ -502,7 +502,7 @@ describe("evaluateMtfLiveEntries & formatAiSnapshot", () => {
     };
     const h4Bull: AnalysisResult = {
       ...empty,
-      atr: [1.8, 1.8, 1.8],
+      atr: [2.2, 2.2, 2.2],
       structure: { labels: [], trend: "bullish" },
       orderBlocks: {
         internal: [],
@@ -561,5 +561,478 @@ describe("evaluateMtfLiveEntries & formatAiSnapshot", () => {
     expect(plans[0]?.score).toBeLessThan(70);
     expect(plans[0]?.riskTier).toBe("half");
     expect(plans[0]?.riskMultiplier).toBe(0.5);
+  });
+
+  it("excludes breached/stale setups via currentPrice or closed LTF bars and preserves negative drawdown %", () => {
+    const empty = analyze([], DEFAULT_ENGINE_CONFIG);
+    const t0 = 1_700_000_000;
+    const d1Bull: AnalysisResult = {
+      ...empty,
+      structure: { labels: [], trend: "bullish" },
+      structureBreaks: {
+        internal: [],
+        major: [
+          {
+            id: "brk:d1",
+            type: "BOS",
+            direction: "bullish",
+            level: 105,
+            pivotTime: t0 - 200_000,
+            breakTime: t0 - 100_000,
+            scope: "major",
+            trendBefore: "none",
+            trendAfter: "bullish",
+            formedAt: t0 - 100_000,
+            status: "active",
+          },
+        ],
+      },
+    };
+    const buyBias: DailyBtcBiasResult = {
+      dayKey: "2026-03-15",
+      bias: "BUY",
+      btcPrice: 65000,
+      d1Trend: "bullish",
+      h4Trend: "bullish",
+      inDiscount: true,
+      inPremium: false,
+      pdhSwept: false,
+      pdlSwept: false,
+      prevWeekHigh: null,
+      prevWeekLow: null,
+      prevMonthHigh: null,
+      prevMonthLow: null,
+      keyLevels: [],
+      reasons: ["Bullish"],
+      computedAt: t0 * 1000,
+    };
+
+    const activeLong = makeLiveSetup({
+      id: "setup:dd:1",
+      entry: 100,
+      effectiveEntry: 100,
+      stopLoss: 92,
+      tp1: 116,
+      formedAt: t0,
+      filledAt: t0 + 900,
+      status: "active",
+    });
+
+    // 1. Price in drawdown toward SL (96 on entry 100, tp1 116 -> -25% toward TP1, 50% toward SL)
+    const ddEntries = evaluateMtfLiveEntries({
+      symbol: "BTCUSDT",
+      currentPrice: 96,
+      nowSec: t0 + 3600,
+      d1Analysis: d1Bull,
+      h4Analysis: { ...empty, tradeSetups: [activeLong] },
+      h1Analysis: empty,
+      m15Analysis: empty,
+      dailyBtcBias: buyBias,
+    });
+    expect(ddEntries).toHaveLength(1);
+    expect(ddEntries[0]?.chaseStatus).toBe("in_drawdown");
+    expect(ddEntries[0]?.progressToTp1Pct).toBeCloseTo(-25, 1);
+
+    // 2. Excluded when currentPrice breaches SL or reaches TP1
+    expect(
+      evaluateMtfLiveEntries({
+        symbol: "BTCUSDT",
+        currentPrice: 91.5,
+        nowSec: t0 + 3600,
+        d1Analysis: d1Bull,
+        h4Analysis: { ...empty, tradeSetups: [activeLong] },
+        h1Analysis: empty,
+        m15Analysis: empty,
+        dailyBtcBias: buyBias,
+      })
+    ).toHaveLength(0);
+    expect(
+      evaluateMtfLiveEntries({
+        symbol: "BTCUSDT",
+        currentPrice: 116.5,
+        nowSec: t0 + 3600,
+        d1Analysis: d1Bull,
+        h4Analysis: { ...empty, tradeSetups: [activeLong] },
+        h1Analysis: empty,
+        m15Analysis: empty,
+        dailyBtcBias: buyBias,
+      })
+    ).toHaveLength(0);
+
+    // 3. Excluded when an intermediate closed LTF candle breached SL even if currentPrice recovered
+    expect(
+      evaluateMtfLiveEntries({
+        symbol: "BTCUSDT",
+        currentPrice: 99,
+        ltfCandles: [
+          { time: t0 + 1800, open: 98, high: 99, low: 91.5, close: 97, volume: 100 },
+        ],
+        nowSec: t0 + 3600,
+        d1Analysis: d1Bull,
+        h4Analysis: { ...empty, tradeSetups: [activeLong] },
+        h1Analysis: empty,
+        m15Analysis: empty,
+        dailyBtcBias: buyBias,
+      })
+    ).toHaveLength(0);
+
+    // 4. Excluded when stale (> 4 bars on 4h = > 16h)
+    expect(
+      evaluateMtfLiveEntries({
+        symbol: "BTCUSDT",
+        currentPrice: 101,
+        nowSec: t0 + 20 * 3600,
+        d1Analysis: d1Bull,
+        h4Analysis: { ...empty, tradeSetups: [activeLong] },
+        h1Analysis: empty,
+        m15Analysis: empty,
+        dailyBtcBias: buyBias,
+      })
+    ).toHaveLength(0);
+  });
+
+  it("MTF-2: evaluates 15m scalp HTF OB and trendline alignment causally as of setup.formedAt", () => {
+    const empty = analyze([], DEFAULT_ENGINE_CONFIG);
+    const t0 = 1_700_000_000;
+    const d1Bull: AnalysisResult = {
+      ...empty,
+      structure: { labels: [], trend: "bullish" },
+      structureBreaks: {
+        internal: [],
+        major: [
+          {
+            id: "brk:d1:causal",
+            type: "BOS",
+            direction: "bullish",
+            level: 105,
+            pivotTime: t0 - 200_000,
+            breakTime: t0 - 100_000,
+            scope: "major",
+            trendBefore: "none",
+            trendAfter: "bullish",
+            formedAt: t0 - 100_000,
+            status: "active",
+          },
+        ],
+      },
+    };
+    const buyBias: DailyBtcBiasResult = {
+      dayKey: "2026-03-15",
+      bias: "BUY",
+      btcPrice: 65000,
+      d1Trend: "bullish",
+      h4Trend: "bullish",
+      inDiscount: true,
+      inPremium: false,
+      pdhSwept: false,
+      pdlSwept: false,
+      prevWeekHigh: null,
+      prevWeekLow: null,
+      prevMonthHigh: null,
+      prevMonthLow: null,
+      keyLevels: [],
+      reasons: ["Bullish"],
+      computedAt: t0 * 1000,
+    };
+
+    const m15Scalp = makeLiveSetup({
+      id: "setup:m15:causal",
+      entry: 100,
+      effectiveEntry: 100,
+      stopLoss: 96,
+      tp1: 112,
+      formedAt: t0,
+      status: "pending",
+    });
+
+    // Future HTF OB (formedAt > setup.formedAt) must NOT count as causal confirmation
+    const h4WithFutureOb: AnalysisResult = {
+      ...empty,
+      structure: { labels: [], trend: "bullish" },
+      structureBreaks: d1Bull.structureBreaks,
+      orderBlocks: {
+        internal: [],
+        major: [
+          {
+            id: "ob:future",
+            direction: "bullish",
+            scope: "major",
+            quality: "valid",
+            originTime: t0 + 3600,
+            obTime: t0 + 7200,
+            startTime: t0 + 7200,
+            low: 98,
+            high: 102,
+            bodyLow: 98.5,
+            bodyHigh: 101.5,
+            wickLow: 98,
+            wickHigh: 102,
+            testCount: 0,
+            formIndex: 5,
+            status: "active",
+            formedAt: t0 + 7200,
+          },
+        ],
+      },
+    };
+    const rejectedFuture = evaluateMtfLiveEntries({
+      symbol: "BTCUSDT",
+      currentPrice: 100,
+      nowSec: t0 + 900,
+      d1Analysis: d1Bull,
+      h4Analysis: h4WithFutureOb,
+      h1Analysis: empty,
+      m15Analysis: { ...empty, tradeSetups: [m15Scalp] },
+      dailyBtcBias: buyBias,
+    });
+    expect(rejectedFuture).toHaveLength(0);
+
+    // Causal HTF trendline broken AFTER setup.formedAt must still count as active at setup.formedAt
+    const h4WithCausalTrendline: AnalysisResult = {
+      ...empty,
+      structure: { labels: [], trend: "bullish" },
+      structureBreaks: d1Bull.structureBreaks,
+      trendlines: [
+        {
+          id: "tl:support:causal",
+          side: "support",
+          startTime: t0 - 10 * 14_400,
+          startPrice: 90,
+          startIndex: 0,
+          anchorTime: t0 - 5 * 14_400,
+          anchorPrice: 95,
+          anchorIndex: 5,
+          slopePerSec: 1 / 14_400,
+          slopePerBar: 1,
+          touchCount: 2,
+          touchTimes: [t0 - 10 * 14_400, t0 - 5 * 14_400],
+          formedAt: t0 - 14_400,
+          formIndex: 7,
+          status: "broken",
+          brokenAt: t0 + 14_400,
+          brokenIndex: 12,
+          brokenPrice: 99,
+        },
+      ],
+    };
+    const acceptedCausal = evaluateMtfLiveEntries({
+      symbol: "BTCUSDT",
+      currentPrice: 100,
+      nowSec: t0 + 900,
+      d1Analysis: d1Bull,
+      h4Analysis: h4WithCausalTrendline,
+      h1Analysis: empty,
+      m15Analysis: { ...empty, tradeSetups: [m15Scalp] },
+      dailyBtcBias: buyBias,
+    });
+    expect(acceptedCausal).toHaveLength(1);
+    expect(acceptedCausal[0]?.setup.id).toBe("setup:m15:causal");
+  });
+
+  it("MTF-3 & MTF-4: watch plans skip consumed swing targets, skip >70% mitigated FVGs, enforce 4h SL floor, and convert deterministically", () => {
+    const empty = analyze([], DEFAULT_ENGINE_CONFIG);
+    const t0 = 1_700_000_000;
+    const d1Bull: AnalysisResult = {
+      ...empty,
+      structure: { labels: [], trend: "bullish" },
+      structureBreaks: {
+        internal: [],
+        major: [
+          {
+            id: "brk:d1:wp",
+            type: "BOS",
+            direction: "bullish",
+            level: 105,
+            pivotTime: t0 - 200_000,
+            breakTime: t0 - 100_000,
+            scope: "major",
+            trendBefore: "none",
+            trendAfter: "bullish",
+            formedAt: t0 - 100_000,
+            status: "active",
+          },
+        ],
+      },
+    };
+    const buyBias: DailyBtcBiasResult = {
+      dayKey: "2026-03-15",
+      bias: "BUY",
+      btcPrice: 65000,
+      d1Trend: "bullish",
+      h4Trend: "bullish",
+      inDiscount: true,
+      inPremium: false,
+      pdhSwept: false,
+      pdlSwept: false,
+      prevWeekHigh: null,
+      prevWeekLow: null,
+      prevMonthHigh: null,
+      prevMonthLow: null,
+      keyLevels: [],
+      reasons: ["Bullish"],
+      computedAt: t0 * 1000,
+    };
+
+    const h4Base: AnalysisResult = {
+      ...empty,
+      atr: [3.0, 3.0, 3.0],
+      structure: { labels: [], trend: "bullish" },
+      fvgs: [
+        {
+          id: "fvg:over70",
+          direction: "bullish",
+          low: 99.1,
+          high: 100.0,
+          initialLow: 90.0,
+          initialHigh: 100.0, // 91% mitigated -> should be skipped
+          startTime: t0 - 28_800,
+          formedAt: t0 - 28_800,
+          formIndex: 2,
+          status: "partially_mitigated",
+        },
+        {
+          id: "fvg:valid50",
+          direction: "bullish",
+          low: 95.0,
+          high: 100.0,
+          initialLow: 90.0,
+          initialHigh: 100.0, // 50% mitigated -> keep remaining [95, 100]
+          startTime: t0 - 14_400,
+          formedAt: t0 - 14_400,
+          formIndex: 3,
+          status: "partially_mitigated",
+        },
+      ],
+      swings: {
+        internal: [],
+        major: [
+          {
+            id: "sw:swept",
+            scope: "major",
+            type: "high",
+            price: 112, // swept by candle below
+            pivotTime: t0 - 100_000,
+            pivotIndex: 1,
+            formedAt: t0 - 90_000,
+            confirmIndex: 3,
+            status: "active",
+          },
+          {
+            id: "sw:active",
+            scope: "major",
+            type: "high",
+            price: 120,
+            pivotTime: t0 - 60_000,
+            pivotIndex: 5,
+            formedAt: t0 - 50_000,
+            confirmIndex: 7,
+            status: "active",
+          },
+        ],
+      },
+    };
+    const h4Candles = [
+      { time: t0 - 100_000, open: 100, high: 112, low: 99, close: 105, volume: 100 },
+      { time: t0 - 80_000, open: 105, high: 113, low: 104, close: 106, volume: 100 }, // consumes sw:swept (112)
+      { time: t0 - 60_000, open: 106, high: 120, low: 105, close: 110, volume: 100 },
+      { time: t0 - 14_400, open: 108, high: 109, low: 103, close: 104, volume: 100 },
+    ];
+
+    const plans = detectPreEntryWatchPlans({
+      symbol: "SOLUSDT",
+      currentPrice: 104,
+      d1Analysis: d1Bull,
+      h4Analysis: h4Base,
+      h4Candles,
+      dailyBtcBias: buyBias,
+    });
+    expect(plans).toHaveLength(1);
+    expect(plans[0]?.zoneKind).toBe("fvg");
+    expect(plans[0]?.zoneLow).toBe(95);
+    expect(plans[0]?.zoneHigh).toBe(100);
+    // Consumed swing 112 was skipped so TP1 targets 120
+    expect(plans[0]?.tp1).toBe(120);
+
+    // MTF-3 SL floor: tight 0.7% SL rejected on SOLUSDT (< 1.0%) but allowed on BTCUSDT (>= 0.6%)
+    const tightSlH4: AnalysisResult = {
+      ...empty,
+      atr: [0.4, 0.4, 0.4],
+      structure: { labels: [], trend: "bullish" },
+      orderBlocks: {
+        internal: [],
+        major: [
+          {
+            id: "ob:tight",
+            direction: "bullish",
+            scope: "major",
+            quality: "valid",
+            originTime: t0 - 20_000,
+            obTime: t0 - 10_000,
+            startTime: t0 - 10_000,
+            low: 99.4,
+            high: 100.6, // mid=100, sl=99.4 - 0.1 = 99.3 -> risk=0.7%
+            bodyLow: 99.5,
+            bodyHigh: 100.5,
+            wickLow: 99.4,
+            wickHigh: 100.6,
+            testCount: 0,
+            formIndex: 4,
+            status: "active",
+            formedAt: t0 - 10_000,
+          },
+        ],
+      },
+      swings: {
+        internal: [],
+        major: [
+          {
+            id: "sw:tight:tp",
+            scope: "major",
+            type: "high",
+            price: 105,
+            pivotTime: t0 - 30_000,
+            pivotIndex: 1,
+            formedAt: t0 - 20_000,
+            confirmIndex: 3,
+            status: "active",
+          },
+        ],
+      },
+    };
+    expect(
+      detectPreEntryWatchPlans({
+        symbol: "SOLUSDT",
+        currentPrice: 102,
+        d1Analysis: d1Bull,
+        h4Analysis: tightSlH4,
+        dailyBtcBias: buyBias,
+      })
+    ).toHaveLength(0);
+    expect(
+      detectPreEntryWatchPlans({
+        symbol: "BTCUSDT",
+        currentPrice: 102,
+        d1Analysis: d1Bull,
+        h4Analysis: tightSlH4,
+        dailyBtcBias: buyBias,
+      })
+    ).toHaveLength(1);
+
+    // MTF-4: deterministic timestamp + htfAligned reflects plan confirmation ("htf": false)
+    const counterPlans = detectPreEntryWatchPlans({
+      symbol: "BTCUSDT",
+      currentPrice: 104,
+      d1Analysis: { ...empty, structure: { labels: [], trend: "bearish" } },
+      h4Analysis: h4Base,
+      h4Candles,
+      dailyBtcBias: { ...buyBias, bias: "RANGING", d1Trend: "bearish" },
+    });
+    expect(counterPlans).toHaveLength(1);
+    const counterPlan = counterPlans[0];
+    if (!counterPlan) throw new Error("Expected counter plan");
+    const inspected = watchPlanToInspectEntry(counterPlan);
+    expect(inspected.setup.htfAligned).toBe(false);
+    expect(inspected.setup.formedAt).toBe(t0 - 14_400);
+    expect(inspected.setup.hasValidPoiBonus).toBe(false);
   });
 });

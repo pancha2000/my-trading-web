@@ -1,3 +1,8 @@
+import {
+  DEFAULT_FEE_RATE_PER_SIDE,
+  DEFAULT_STOP_SLIPPAGE_MULTIPLIER,
+  getDefaultSlippageForSymbol,
+} from "./backtest.js";
 import { isInShockCooldown } from "./orderFlow.js";
 import { getCurrentMarketTrend } from "./structure.js";
 import type { Timeframe } from "./index.js";
@@ -92,27 +97,49 @@ export interface JournalStats {
   readonly maxDrawdown: number;
 }
 
-const FEE_SLIPPAGE_PER_SIDE = 0.0005; // 0.04% fee + 0.01% slippage per side
 const STALE_48H_SEC = 48 * 3600;
 
-function computePartialR(
-  direction: TradeDirection,
-  effectiveEntry: number,
-  initialStopLoss: number,
-  exitPrice: number,
-  portionFraction: number,
-  filledRiskUnits: 0 | 0.5 | 1,
-  riskMultiplier: 1 | 0.5
-): number {
-  const risk = Math.abs(effectiveEntry - initialStopLoss);
-  if (risk <= 0 || filledRiskUnits === 0 || portionFraction <= 0) return 0;
+/**
+ * Computes realized R using constant initial risk (`|entry1 - initialStopLoss|`)
+ * and backtest-aligned fee/slippage (major vs alt + 2x stop-exit slippage).
+ */
+export function computeTradeRealizedR(params: {
+  readonly symbol: string;
+  readonly direction: TradeDirection;
+  readonly entry1: number;
+  readonly effectiveEntry: number;
+  readonly initialStopLoss: number;
+  readonly exitPrice: number;
+  readonly portionFraction: number;
+  readonly filledRiskUnits: 0 | 0.5 | 1;
+  readonly riskMultiplier: 1 | 0.5;
+  readonly isStopExit: boolean;
+}): number {
+  const initialRisk = Math.abs(params.entry1 - params.initialStopLoss);
+  if (
+    initialRisk <= 0 ||
+    params.filledRiskUnits === 0 ||
+    params.portionFraction <= 0
+  ) {
+    return 0;
+  }
   const grossR =
-    direction === "long"
-      ? (exitPrice - effectiveEntry) / risk
-      : (effectiveEntry - exitPrice) / risk;
-  const roundTripCostR = (2 * FEE_SLIPPAGE_PER_SIDE * effectiveEntry) / risk;
+    params.direction === "long"
+      ? (params.exitPrice - params.effectiveEntry) / initialRisk
+      : (params.effectiveEntry - params.exitPrice) / initialRisk;
+  const baseSlippage = getDefaultSlippageForSymbol(params.symbol);
+  const entryCostRate = DEFAULT_FEE_RATE_PER_SIDE + baseSlippage;
+  const exitSlippageRate = params.isStopExit
+    ? baseSlippage * DEFAULT_STOP_SLIPPAGE_MULTIPLIER
+    : baseSlippage;
+  const exitCostRate = DEFAULT_FEE_RATE_PER_SIDE + exitSlippageRate;
+  const roundTripCostR =
+    ((entryCostRate + exitCostRate) * params.effectiveEntry) / initialRisk;
   const netR =
-    (grossR - roundTripCostR) * portionFraction * filledRiskUnits * riskMultiplier;
+    (grossR - roundTripCostR) *
+    params.portionFraction *
+    params.filledRiskUnits *
+    params.riskMultiplier;
   return Number(netR.toFixed(4));
 }
 
@@ -121,6 +148,7 @@ function computeUnrealizedR(
     TrackedTrade,
     | "status"
     | "direction"
+    | "entry1"
     | "effectiveEntry"
     | "initialStopLoss"
     | "remainingPct"
@@ -132,12 +160,12 @@ function computeUnrealizedR(
   if (trade.status !== "active" || trade.remainingPct <= 0 || currentPrice <= 0) {
     return 0;
   }
-  const risk = Math.abs(trade.effectiveEntry - trade.initialStopLoss);
-  if (risk <= 0) return 0;
+  const initialRisk = Math.abs(trade.entry1 - trade.initialStopLoss);
+  if (initialRisk <= 0) return 0;
   const grossR =
     trade.direction === "long"
-      ? (currentPrice - trade.effectiveEntry) / risk
-      : (trade.effectiveEntry - currentPrice) / risk;
+      ? (currentPrice - trade.effectiveEntry) / initialRisk
+      : (trade.effectiveEntry - currentPrice) / initialRisk;
   const scaled =
     grossR *
     (trade.remainingPct / 100) *
@@ -247,7 +275,8 @@ export function evaluateTrackedTradeLifecycle(
   }
 
   const cutoffTime =
-    trade.lastEvaluatedBarTime ?? Math.floor(trade.createdAt / 1000);
+    trade.lastEvaluatedBarTime ??
+    Math.floor((trade.filledAt ?? trade.createdAt) / 1000);
   const newBars = [...ctx.candles15m]
     .filter((b) => b.time > cutoffTime)
     .sort((a, b) => a.time - b.time);
@@ -357,48 +386,81 @@ export function evaluateTrackedTradeLifecycle(
         effectiveEntry = trade.entry1;
         filledRiskUnits = trade.zone2Entry !== null ? 0.5 : 1;
         remainingPct = 100;
+
+        const hitSlOnFill = isLong
+          ? bar.low <= currentStopLoss
+          : bar.high >= currentStopLoss;
+        if (hitSlOnFill) {
+          const stopExitPrice = isLong
+            ? Math.min(currentStopLoss, bar.open)
+            : Math.max(currentStopLoss, bar.open);
+          const lossR = computeTradeRealizedR({
+            symbol: trade.symbol,
+            direction: trade.direction,
+            entry1: trade.entry1,
+            effectiveEntry,
+            initialStopLoss: trade.initialStopLoss,
+            exitPrice: stopExitPrice,
+            portionFraction: 1,
+            filledRiskUnits,
+            riskMultiplier: trade.riskMultiplier,
+            isStopExit: true,
+          });
+          realizedR = Number((realizedR + lossR).toFixed(4));
+          remainingPct = 0;
+          status = "closed";
+          closedAt = barMs;
+          closeReason = "SL Hit";
+          pushAlert(
+            "SL_HIT",
+            "danger",
+            `SL Hit @ ${String(stopExitPrice)}`,
+            barMs
+          );
+          break;
+        }
       }
       continue;
     }
 
     // status === "active"
-    // 1. Zone 2 Split / Skip Guard
-    if (trade.zone2Entry !== null && !zone2Filled && !zone2Skipped) {
-      if (barShock || htfOpposite) {
-        zone2Skipped = true;
-        pushAlert(
-          "SKIP_ZONE_2",
-          "warn",
-          "Skipped Zone 2 DCA due to HTF flip or volatility shock — max risk capped at 0.5R.",
-          barMs
-        );
-      } else {
-        const touchedZone2 = isLong
-          ? bar.low <= trade.zone2Entry
-          : bar.high >= trade.zone2Entry;
-        if (touchedZone2) {
-          zone2Filled = true;
-          filledRiskUnits = 1;
-          effectiveEntry = (trade.entry1 + trade.zone2Entry) / 2;
-        }
-      }
+    // 1. Pre-check Zone 2 Skip Guard (does not increase risk)
+    if (
+      trade.zone2Entry !== null &&
+      !zone2Filled &&
+      !zone2Skipped &&
+      (barShock || htfOpposite)
+    ) {
+      zone2Skipped = true;
+      pushAlert(
+        "SKIP_ZONE_2",
+        "warn",
+        "Skipped Zone 2 DCA due to HTF flip or volatility shock — max risk capped at 0.5R.",
+        barMs
+      );
     }
 
-    // 2. Conservative Stop Loss check (BEFORE TP checks on same candle)
+    // 2. Conservative Stop Loss check (BEFORE Zone 2 fill & BEFORE TP checks on same bar)
     const hitSl = isLong
       ? bar.low <= currentStopLoss
       : bar.high >= currentStopLoss;
     if (hitSl) {
+      const stopExitPrice = isLong
+        ? Math.min(currentStopLoss, bar.open)
+        : Math.max(currentStopLoss, bar.open);
       const remFrac = remainingPct / 100;
-      const lossR = computePartialR(
-        trade.direction,
+      const lossR = computeTradeRealizedR({
+        symbol: trade.symbol,
+        direction: trade.direction,
+        entry1: trade.entry1,
         effectiveEntry,
-        trade.initialStopLoss,
-        currentStopLoss,
-        remFrac,
+        initialStopLoss: trade.initialStopLoss,
+        exitPrice: stopExitPrice,
+        portionFraction: remFrac,
         filledRiskUnits,
-        trade.riskMultiplier
-      );
+        riskMultiplier: trade.riskMultiplier,
+        isStopExit: true,
+      });
       realizedR = Number((realizedR + lossR).toFixed(4));
       remainingPct = 0;
       status = "closed";
@@ -407,25 +469,67 @@ export function evaluateTrackedTradeLifecycle(
       pushAlert(
         "SL_HIT",
         tp1Hit ? "info" : "danger",
-        `${closeReason} @ ${String(currentStopLoss)}`,
+        `${closeReason} @ ${String(stopExitPrice)}`,
         barMs
       );
       break;
     }
 
-    // 3. TP1 (50% partial)
+    // 3. Zone 2 Split fill (only if SL did not hit on this bar)
+    if (trade.zone2Entry !== null && !zone2Filled && !zone2Skipped) {
+      const touchedZone2 = isLong
+        ? bar.low <= trade.zone2Entry
+        : bar.high >= trade.zone2Entry;
+      if (touchedZone2) {
+        zone2Filled = true;
+        filledRiskUnits = 1;
+        effectiveEntry = (trade.entry1 + trade.zone2Entry) / 2;
+      }
+    }
+
+    // 4. TP1 (100% exit for singleTp tp2 === null; 50% partial otherwise)
     const hitTp1 = !tp1Hit && (isLong ? bar.high >= trade.tp1 : bar.low <= trade.tp1);
     if (hitTp1) {
       tp1Hit = true;
-      const win1R = computePartialR(
-        trade.direction,
+      if (trade.tp2 === null) {
+        const fullWinR = computeTradeRealizedR({
+          symbol: trade.symbol,
+          direction: trade.direction,
+          entry1: trade.entry1,
+          effectiveEntry,
+          initialStopLoss: trade.initialStopLoss,
+          exitPrice: trade.tp1,
+          portionFraction: remainingPct / 100,
+          filledRiskUnits,
+          riskMultiplier: trade.riskMultiplier,
+          isStopExit: false,
+        });
+        realizedR = Number((realizedR + fullWinR).toFixed(4));
+        remainingPct = 0;
+        status = "closed";
+        closedAt = barMs;
+        closeReason = "TP1 Hit (Single TP)";
+        pushAlert(
+          "TP1_HIT",
+          "info",
+          `TP1 hit (${String(trade.tp1)}): closed 100% (+${fullWinR.toFixed(2)}R).`,
+          barMs
+        );
+        break;
+      }
+
+      const win1R = computeTradeRealizedR({
+        symbol: trade.symbol,
+        direction: trade.direction,
+        entry1: trade.entry1,
         effectiveEntry,
-        trade.initialStopLoss,
-        trade.tp1,
-        0.5,
+        initialStopLoss: trade.initialStopLoss,
+        exitPrice: trade.tp1,
+        portionFraction: 0.5,
         filledRiskUnits,
-        trade.riskMultiplier
-      );
+        riskMultiplier: trade.riskMultiplier,
+        isStopExit: false,
+      });
       realizedR = Number((realizedR + win1R).toFixed(4));
       remainingPct = 50;
       pushAlert(
@@ -462,22 +566,25 @@ export function evaluateTrackedTradeLifecycle(
       }
     }
 
-    // 4. TP2 (30% partial -> lock SL at TP1, leave 20% runner)
+    // 5. TP2 (30% partial -> lock SL at TP1, leave 20% runner)
     if (
       trade.tp2 !== null &&
       !tp2Hit &&
       (isLong ? bar.high >= trade.tp2 : bar.low <= trade.tp2)
     ) {
       tp2Hit = true;
-      const win2R = computePartialR(
-        trade.direction,
+      const win2R = computeTradeRealizedR({
+        symbol: trade.symbol,
+        direction: trade.direction,
+        entry1: trade.entry1,
         effectiveEntry,
-        trade.initialStopLoss,
-        trade.tp2,
-        0.3,
+        initialStopLoss: trade.initialStopLoss,
+        exitPrice: trade.tp2,
+        portionFraction: 0.3,
         filledRiskUnits,
-        trade.riskMultiplier
-      );
+        riskMultiplier: trade.riskMultiplier,
+        isStopExit: false,
+      });
       realizedR = Number((realizedR + win2R).toFixed(4));
       remainingPct = 20;
       if (isLong ? trade.tp1 > currentStopLoss : trade.tp1 < currentStopLoss) {
@@ -517,6 +624,7 @@ export function evaluateTrackedTradeLifecycle(
     {
       status,
       direction: trade.direction,
+      entry1: trade.entry1,
       effectiveEntry,
       initialStopLoss: trade.initialStopLoss,
       remainingPct,

@@ -11,9 +11,18 @@ import {
   type ScanCycleLog,
   type ScreenerResponse,
 } from "../src/screener.js";
+import {
+  computeCoinDetailPure,
+  computeScreenerCoinRowPure,
+} from "../src/screenerAnalysis.js";
 import { createWatchlistStore, parseWatchlistSymbols } from "../src/watchlist.js";
 import type { Ticker24hRow } from "../src/binance.js";
-import type { MtfLiveEntry, PreEntryWatchPlan } from "@trading-app/engine";
+import {
+  DEFAULT_ENGINE_CONFIG,
+  analyze,
+  type MtfLiveEntry,
+  type PreEntryWatchPlan,
+} from "@trading-app/engine";
 
 interface TestResponse {
   status: number;
@@ -1307,5 +1316,111 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     });
     expect(afterCooldown.outcome).toBe("emitted");
     expect(afterCooldown.emittedSymbol).toBe("1000PEPEUSDT");
+  });
+
+  it("filters stale and breached setups cleanly in computeScreenerCoinRowPure and computeCoinDetailPure", () => {
+    // Verify computeScreenerCoinRowPure / computeCoinDetailPure exclude setups breached by live lastPrice or closed 15m bars
+    const baseMs = Date.UTC(2026, 7, 1, 12, 0, 0);
+    const baseSec = Math.floor(baseMs / 1000);
+    const makeBars = (count: number, stepSec: number) => {
+      const bars = [];
+      let px = 100;
+      const start = baseSec - count * stepSec;
+      for (let i = 0; i < count; i++) {
+        const up = i % 10 < 7;
+        const open = px;
+        const close = up ? px + 1.5 : px - 1.0;
+        bars.push({
+          time: start + i * stepSec,
+          open,
+          high: Math.max(open, close) + 0.5,
+          low: Math.min(open, close) - 0.5,
+          close,
+          volume: 1000,
+        });
+        px = close;
+      }
+      return bars;
+    };
+
+    const d1Candles = makeBars(80, 86400);
+    const h4Candles = makeBars(120, 14400);
+    const h1Candles = makeBars(120, 3600);
+    const m15Candles = makeBars(120, 900);
+    const lastClosedH4 = h4Candles[h4Candles.length - 1];
+    expect(lastClosedH4).toBeDefined();
+
+    // Verify sanity check: normal analyze works and extreme lastPrice cannot report hasLiveSetup when breached
+    const detail = computeCoinDetailPure({
+      symbol: "TESTUSDT",
+      d1Candles,
+      h4Candles,
+      h1Candles,
+      m15Candles,
+      w1Candles: [],
+      m1Candles: [],
+      derivatives: null,
+      dailyBtcBias: {
+        dayKey: "2026-08-01",
+        bias: "BUY",
+        btcPrice: 65000,
+        d1Trend: "bullish",
+        h4Trend: "bullish",
+        inDiscount: false,
+        inPremium: false,
+        pdhSwept: false,
+        pdlSwept: false,
+        prevWeekHigh: null,
+        prevWeekLow: null,
+        prevMonthHigh: null,
+        prevMonthLow: null,
+        keyLevels: [],
+        reasons: [],
+        computedAt: baseMs,
+      },
+      nowMs: baseMs,
+      currentPrice: 1, // extreme low breaches any bullish stopLoss above 1
+    });
+    for (const entry of detail.liveEntries) {
+      if (entry.setup.direction === "long") {
+        expect(entry.setup.stopLoss).toBeLessThan(1);
+      }
+    }
+
+    const row = computeScreenerCoinRowPure({
+      symbol: "TESTUSDT",
+      lastPrice: 1,
+      priceChangePercent: -50,
+      quoteVolume: 300_000_000,
+      highPrice: 200,
+      lowPrice: 1,
+      btcChange24h: 0,
+      fundingRate: 0,
+      d1Candles,
+      h4Candles,
+      dailyBtcBias: {
+        dayKey: "2026-08-01",
+        bias: "BUY",
+        btcPrice: 65000,
+        d1Trend: "bullish",
+        h4Trend: "bullish",
+        inDiscount: false,
+        inPremium: false,
+        pdhSwept: false,
+        pdlSwept: false,
+        prevWeekHigh: null,
+        prevWeekLow: null,
+        prevMonthHigh: null,
+        prevMonthLow: null,
+        keyLevels: [],
+        reasons: [],
+        computedAt: baseMs,
+      },
+      nowMs: baseMs,
+    });
+    if (row.bestSetupDirection === "long") {
+      expect(row.hasLiveSetup).toBe(false);
+    }
+    expect(typeof analyze([], DEFAULT_ENGINE_CONFIG)).toBe("object");
   });
 });

@@ -2,7 +2,10 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   PHASE93B_QUALITY_CONFIG,
   analyze,
+  computeTradeRealizedR,
   evaluateTrackedTradeLifecycle,
+  isLiveSetupStale,
+  isSetupInvalidatedOrCompleted,
   isTimeframe,
   type TrackedTrade,
   type TrackedTradeMode,
@@ -14,7 +17,6 @@ import type { FetchSeriesFn } from "./dailyBias.js";
 
 const SYMBOL_RE = /^[A-Z0-9_]{2,24}$/;
 const MAX_TRACKED_TRADES = 200;
-const FEE_SLIPPAGE_PER_SIDE = 0.0005;
 
 const VALID_SOURCES = new Set<TrackedTradeSource>([
   "scanner_live",
@@ -168,6 +170,8 @@ export function createTradesStore(db: DatabaseSync) {
         b["riskMultiplier"] === 0.5 ? 0.5 : 1;
       const notes =
         typeof b["notes"] === "string" ? b["notes"].trim().slice(0, 500) : "";
+      const currentPriceRaw = b["currentPrice"];
+      const filledAtRaw = b["filledAt"];
 
       if (!SYMBOL_RE.test(symbol)) {
         throw new TradeValidationError("Invalid symbol");
@@ -219,6 +223,60 @@ export function createTradesStore(db: DatabaseSync) {
         }
       }
 
+      if (currentPriceRaw !== undefined && currentPriceRaw !== null) {
+        if (!isFinitePos(currentPriceRaw)) {
+          throw new TradeValidationError("Invalid currentPrice");
+        }
+        if (
+          isSetupInvalidatedOrCompleted(
+            {
+              direction,
+              status,
+              stopLoss: initialStopLoss,
+              tp1,
+              formedAt: 0,
+            },
+            { currentPrice: currentPriceRaw }
+          )
+        ) {
+          throw new TradeValidationError(
+            "Setup already breached SL or TP1 at current price"
+          );
+        }
+        if (status === "active" && source === "scanner_live") {
+          const totalDist = direction === "long" ? tp1 - entry1 : entry1 - tp1;
+          const traveled =
+            direction === "long"
+              ? currentPriceRaw - entry1
+              : entry1 - currentPriceRaw;
+          if (totalDist > 0 && traveled / totalDist >= 0.35) {
+            throw new TradeValidationError(
+              "Cannot retroactively track late active setup at historical entry"
+            );
+          }
+        }
+      }
+
+      let resolvedFilledAt: number | null = status === "active" ? nowMs : null;
+      if (status === "active" && filledAtRaw !== undefined && filledAtRaw !== null) {
+        if (typeof filledAtRaw !== "number" || !Number.isFinite(filledAtRaw) || filledAtRaw <= 0) {
+          throw new TradeValidationError("Invalid filledAt timestamp");
+        }
+        resolvedFilledAt = Math.min(nowMs, Math.floor(filledAtRaw));
+        if (
+          source === "scanner_live" &&
+          isLiveSetupStale(
+            { formedAt: Math.floor(resolvedFilledAt / 1000) },
+            timeframe,
+            Math.floor(nowMs / 1000)
+          )
+        ) {
+          throw new TradeValidationError(
+            "Cannot retroactively track stale active setup"
+          );
+        }
+      }
+
       const rawId =
         typeof b["id"] === "string" && b["id"].trim().length > 0
           ? b["id"].trim().slice(0, 128)
@@ -265,7 +323,7 @@ export function createTradesStore(db: DatabaseSync) {
         notes,
         createdAt: nowMs,
         updatedAt: nowMs,
-        filledAt: status === "active" ? nowMs : null,
+        filledAt: resolvedFilledAt,
         closedAt: null,
         closeReason: null,
         lastEvaluatedBarTime: null,
@@ -365,21 +423,18 @@ export function createTradesStore(db: DatabaseSync) {
       const exitPrice = isFinitePos(closePrice)
         ? closePrice
         : existing.effectiveEntry;
-      const risk = Math.abs(existing.effectiveEntry - existing.initialStopLoss);
-      let addedR = 0;
-      if (risk > 0 && existing.filledRiskUnits > 0 && existing.remainingPct > 0) {
-        const grossR =
-          existing.direction === "long"
-            ? (exitPrice - existing.effectiveEntry) / risk
-            : (existing.effectiveEntry - exitPrice) / risk;
-        const roundTripCostR =
-          (2 * FEE_SLIPPAGE_PER_SIDE * existing.effectiveEntry) / risk;
-        addedR =
-          (grossR - roundTripCostR) *
-          (existing.remainingPct / 100) *
-          existing.filledRiskUnits *
-          existing.riskMultiplier;
-      }
+      const addedR = computeTradeRealizedR({
+        symbol: existing.symbol,
+        direction: existing.direction,
+        entry1: existing.entry1,
+        effectiveEntry: existing.effectiveEntry,
+        initialStopLoss: existing.initialStopLoss,
+        exitPrice,
+        portionFraction: existing.remainingPct / 100,
+        filledRiskUnits: existing.filledRiskUnits,
+        riskMultiplier: existing.riskMultiplier,
+        isStopExit: true,
+      });
 
       return saveTrade({
         ...existing,

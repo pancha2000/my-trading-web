@@ -615,6 +615,7 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
               d1Candles,
               h4Candles,
               dailyBtcBias,
+              nowMs,
             };
 
             const row = deps.runCpuTask
@@ -758,6 +759,10 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
         const w1Candles = filterClosedCandles(w1Raw, "1w", nowMs);
         const m1Candles = filterClosedCandles(m1Raw, "1M", nowMs);
 
+        const tickerLivePrice = stage1?.tickers.find(
+          (t) => t.symbol === cleanSymbol
+        )?.lastPrice;
+
         const detailInput = {
           profile,
           symbol: cleanSymbol,
@@ -769,6 +774,10 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           m1Candles,
           derivatives,
           dailyBtcBias,
+          nowMs,
+          ...(tickerLivePrice !== undefined && tickerLivePrice > 0
+            ? { currentPrice: tickerLivePrice }
+            : {}),
         };
 
         const computed = deps.runCpuTask

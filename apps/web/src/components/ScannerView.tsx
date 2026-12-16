@@ -17,6 +17,7 @@ import { useChartStore } from "../store/useChartStore.js";
 import {
   STRATEGY_PROFILES,
   STRATEGY_PROFILE_NAMES,
+  isSetupInvalidatedOrCompleted,
   isStrategyProfileName,
   watchPlanToInspectEntry,
   type MtfLiveEntry,
@@ -82,6 +83,13 @@ function chaseBadgeStyle(entry: MtfLiveEntry): {
       label: `LATE TO CHASE (+${String(Math.round(entry.progressToTp1Pct))}% to TP1)`,
       bg: "rgba(247, 166, 0, 0.22)",
       fg: "#f7a600",
+    };
+  }
+  if (entry.chaseStatus === "in_drawdown") {
+    return {
+      label: `IN DRAWDOWN (${String(entry.progressToTp1Pct)}%)`,
+      bg: "rgba(239, 83, 80, 0.18)",
+      fg: "#ef5350",
     };
   }
   return {
@@ -323,6 +331,10 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
         tp2: s.tp2,
         riskMultiplier: entry.riskMultiplier,
         notes: `${entry.category} | ${s.reasonsLine}`,
+        currentPrice: detailData.lastPrice,
+        ...(s.status === "active"
+          ? { filledAt: (s.filledAt ?? s.formedAt) * 1000 }
+          : {}),
       });
       setTrackedIds((prev) => new Set(prev).add(entry.id));
     } catch (err) {
@@ -362,8 +374,16 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
   const biasColors = biasBadgeColor(todayBias?.bias ?? "RANGING");
   const btcWarning =
     screenerData?.btcIntradayWarning ?? detailData?.btcIntradayWarning ?? null;
+  const visibleLiveEntries = detailData
+    ? detailData.liveEntries.filter(
+        (entry) =>
+          !isSetupInvalidatedOrCompleted(entry.setup, {
+            currentPrice: detailData.lastPrice,
+          })
+      )
+    : [];
   const totalEntriesCount =
-    (detailData?.liveEntries.length ?? 0) + (detailData?.watchPlans.length ?? 0);
+    visibleLiveEntries.length + (detailData?.watchPlans.length ?? 0);
 
   return (
     <div
@@ -1219,7 +1239,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
                   }}
                 >
                   <span>
-                    CONFIRMED LIVE ENTRIES ({String(detailData.liveEntries.length)} · Profile:{" "}
+                    CONFIRMED LIVE ENTRIES ({String(visibleLiveEntries.length)} · Profile:{" "}
                     {STRATEGY_PROFILES[detailData.profile ?? profile].label})
                   </span>
                   <span
@@ -1236,7 +1256,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
                     Experimental — strategy not verified out-of-sample
                   </span>
                 </div>
-                {detailData.liveEntries.length === 0 ? (
+                {visibleLiveEntries.length === 0 ? (
                   <div
                     style={{
                       fontSize: "12px",
@@ -1251,7 +1271,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
                     triggers right now.
                   </div>
                 ) : (
-                  detailData.liveEntries.map((entry) => {
+                  visibleLiveEntries.map((entry) => {
                     const s = entry.setup;
                     const isLong = s.direction === "long";
                     const chase = chaseBadgeStyle(entry);
@@ -1388,22 +1408,38 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
                         >
                           <button
                             type="button"
+                            disabled={entry.chaseStatus === "running_late"}
+                            title={
+                              entry.chaseStatus === "running_late"
+                                ? "Already moved >=35% toward TP1 — late to chase retroactively"
+                                : undefined
+                            }
                             onClick={() => {
                               void handleTrackLiveEntry(entry);
                             }}
                             style={{
                               background: trackedIds.has(entry.id)
                                 ? "#26a69a"
-                                : "rgba(38, 166, 154, 0.16)",
+                                : entry.chaseStatus === "running_late"
+                                  ? "rgba(149, 152, 161, 0.12)"
+                                  : "rgba(38, 166, 154, 0.16)",
                               color: trackedIds.has(entry.id)
                                 ? "#ffffff"
-                                : "#26a69a",
-                              border: "1px solid #26a69a",
+                                : entry.chaseStatus === "running_late"
+                                  ? "#9598a1"
+                                  : "#26a69a",
+                              border:
+                                entry.chaseStatus === "running_late"
+                                  ? "1px solid #363a45"
+                                  : "1px solid #26a69a",
                               borderRadius: "4px",
                               padding: "4px 10px",
                               fontSize: "11px",
                               fontWeight: 600,
-                              cursor: "pointer",
+                              cursor:
+                                entry.chaseStatus === "running_late"
+                                  ? "not-allowed"
+                                  : "pointer",
                             }}
                           >
                             {trackedIds.has(entry.id)

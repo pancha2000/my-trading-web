@@ -361,4 +361,108 @@ describe("Phase 9.6 tradeMonitor lifecycle & journal stats", () => {
     expect(stats.profitFactor).toBeCloseTo(3.5, 4);
     expect(stats.maxDrawdown).toBeCloseTo(1.0, 4);
   });
+
+  it("matches backtest parity: constant initial risk after Zone 2, SL before Zone 2, fill-bar SL, gap-stop, alt slippage, and singleTp 100% exit", () => {
+    const bull = makeBullAnalysis();
+    const t0 = 1_700_000_000;
+
+    // 1. PM-1 + PM-4: Zone 2 filled -> constant initial risk denominator (not shifted effectiveEntry-SL), singleTp closes 100%
+    const dcaSingleTp = makeTrade({
+      symbol: "SOLUSDT",
+      entry1: 100,
+      zone2Entry: 95,
+      effectiveEntry: 100,
+      initialStopLoss: 90,
+      currentStopLoss: 90,
+      tp1: 120,
+      tp2: null,
+      status: "active",
+      filledRiskUnits: 0.5,
+      filledAt: t0 * 1000,
+    });
+    const filledZ2 = evaluateTrackedTradeLifecycle(dcaSingleTp, {
+      candles15m: [makeBar(t0 + 900, 99, 100, 94.5, 98)],
+      h4Analysis: bull,
+      d1Analysis: bull,
+      currentPrice: 98,
+      nowMs: (t0 + 900) * 1000,
+    });
+    expect(filledZ2.zone2Filled).toBe(true);
+    expect(filledZ2.effectiveEntry).toBe(97.5);
+    expect(filledZ2.filledRiskUnits).toBe(1);
+
+    // Hit TP1 (120) on singleTp (tp2 === null) -> closes 100% with initial risk = 10 -> +2.25R gross (- alt costs, NOT +3.0R!)
+    const hitSingleTp = evaluateTrackedTradeLifecycle(filledZ2, {
+      candles15m: [makeBar(t0 + 1800, 98, 121, 97, 120)],
+      h4Analysis: bull,
+      d1Analysis: bull,
+      currentPrice: 120,
+      nowMs: (t0 + 1800) * 1000,
+    });
+    expect(hitSingleTp.status).toBe("closed");
+    expect(hitSingleTp.remainingPct).toBe(0);
+    // Gross = (120 - 97.5)/10 = 2.25; alt costs = 2*(0.0004+0.0003)*97.5/10 = 0.01365 -> ~2.2364
+    expect(hitSingleTp.realizedR).toBeCloseTo(2.2364, 3);
+
+    // SL hit after Zone 2 fill -> -0.75R gross (- alt stop slippage: 0.0007+0.0010 = 0.0017*97.5/10 = 0.016575 -> -0.7666)
+    const hitDcaSl = evaluateTrackedTradeLifecycle(filledZ2, {
+      candles15m: [makeBar(t0 + 1800, 98, 99, 89.5, 90)],
+      h4Analysis: bull,
+      d1Analysis: bull,
+      currentPrice: 90,
+      nowMs: (t0 + 1800) * 1000,
+    });
+    expect(hitDcaSl.status).toBe("closed");
+    expect(hitDcaSl.realizedR).toBeCloseTo(-0.7666, 3);
+
+    // 2. PM-2: Crash bar hitting both Zone 2 (95) and SL (90) on the SAME bar hits SL FIRST (keeps 0.5 risk)
+    const crashSameBar = evaluateTrackedTradeLifecycle(dcaSingleTp, {
+      candles15m: [makeBar(t0 + 900, 99, 99.5, 89.5, 90)],
+      h4Analysis: bull,
+      d1Analysis: bull,
+      currentPrice: 90,
+      nowMs: (t0 + 900) * 1000,
+    });
+    expect(crashSameBar.zone2Filled).toBe(false);
+    expect(crashSameBar.filledRiskUnits).toBe(0.5);
+    expect(crashSameBar.status).toBe("closed");
+    expect(crashSameBar.realizedR).toBeCloseTo(-0.5085, 3);
+
+    // 3. PM-3: Pending fill bar spanning both entry1 and SL stops out on fill bar; gap-open fills at bar.open
+    const sameBarSlOnFill = evaluateTrackedTradeLifecycle(
+      makeTrade({ zone2Entry: null, tp2: null, initialStopLoss: 90, currentStopLoss: 90 }),
+      {
+        candles15m: [makeBar(t0 + 900, 102, 102, 89, 89.5)],
+        h4Analysis: bull,
+        d1Analysis: bull,
+        currentPrice: 89.5,
+        nowMs: (t0 + 900) * 1000,
+      }
+    );
+    expect(sameBarSlOnFill.status).toBe("closed");
+    expect(sameBarSlOnFill.realizedR).toBeLessThan(-1);
+
+    const gapOpenSl = evaluateTrackedTradeLifecycle(
+      makeTrade({
+        status: "active",
+        zone2Entry: null,
+        tp2: null,
+        filledRiskUnits: 1,
+        entry1: 100,
+        effectiveEntry: 100,
+        initialStopLoss: 95,
+        currentStopLoss: 95,
+        filledAt: t0 * 1000,
+      }),
+      {
+        candles15m: [makeBar(t0 + 900, 90, 91, 89, 90)], // gapped down to open at 90 vs SL 95 -> -2.0R gross
+        h4Analysis: bull,
+        d1Analysis: bull,
+        currentPrice: 90,
+        nowMs: (t0 + 900) * 1000,
+      }
+    );
+    expect(gapOpenSl.status).toBe("closed");
+    expect(gapOpenSl.realizedR).toBeLessThan(-2.0);
+  });
 });

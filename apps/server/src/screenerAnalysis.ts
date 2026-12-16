@@ -6,6 +6,8 @@ import {
   formatAiSnapshot,
   getCurrentMarketTrend,
   getStrategyProfile,
+  isLiveSetupStale,
+  isSetupInvalidatedOrCompleted,
   type AnalysisResult,
   type Candle,
   type DailyBtcBiasResult,
@@ -58,6 +60,7 @@ export interface ScreenerAnalyzeCoinInput {
   readonly d1Candles: readonly Candle[];
   readonly h4Candles: readonly Candle[];
   readonly dailyBtcBias: DailyBtcBiasResult;
+  readonly nowMs?: number;
 }
 
 export interface CoinDetailAnalyzeInput {
@@ -71,6 +74,8 @@ export interface CoinDetailAnalyzeInput {
   readonly m1Candles: readonly Candle[];
   readonly derivatives: DerivativesSnapshot | null;
   readonly dailyBtcBias: DailyBtcBiasResult;
+  readonly nowMs?: number;
+  readonly currentPrice?: number;
 }
 
 export interface CoinDetailComputed {
@@ -223,11 +228,20 @@ export function computeScreenerCoinRowPure(
     }
   }
 
+  const lastH4Time = input.h4Candles[input.h4Candles.length - 1]?.time;
+  const refNowSec =
+    input.nowMs !== undefined && Number.isFinite(input.nowMs)
+      ? Math.floor(input.nowMs / 1000)
+      : lastH4Time !== undefined
+        ? lastH4Time + 14_400
+        : undefined;
   const live4hSetups = h4Analysis.tradeSetups.filter(
     (s) =>
       (s.status === "active" || s.status === "pending") &&
       s.score >= cfg.setupMinScore &&
-      (cfg.setupHtfMode !== "required" || s.htfAligned)
+      (cfg.setupHtfMode !== "required" || s.htfAligned) &&
+      !isSetupInvalidatedOrCompleted(s, { currentPrice: input.lastPrice }) &&
+      (refNowSec === undefined || !isLiveSetupStale(s, "4h", refNowSec))
   );
   const topSetup = live4hSetups[live4hSetups.length - 1];
 
@@ -236,6 +250,8 @@ export function computeScreenerCoinRowPure(
     currentPrice: input.lastPrice,
     d1Analysis,
     h4Analysis,
+    d1Candles: input.d1Candles,
+    h4Candles: input.h4Candles,
     dailyBtcBias: input.dailyBtcBias,
     derivatives: { fundingRate: input.fundingRate, fundingExtreme },
     maxPlans: 3,
@@ -292,12 +308,22 @@ export function computeCoinDetailPure(
     mode: cfg.setupHtfMode,
   });
 
-  const lastPrice =
+  const closedPrice =
     input.m15Candles[input.m15Candles.length - 1]?.close ??
     input.h1Candles[input.h1Candles.length - 1]?.close ??
     input.h4Candles[input.h4Candles.length - 1]?.close ??
     input.d1Candles[input.d1Candles.length - 1]?.close ??
     0;
+  const lastPrice =
+    input.currentPrice !== undefined &&
+    Number.isFinite(input.currentPrice) &&
+    input.currentPrice > 0
+      ? input.currentPrice
+      : closedPrice;
+  const refNowSec =
+    input.nowMs !== undefined && Number.isFinite(input.nowMs)
+      ? Math.floor(input.nowMs / 1000)
+      : undefined;
 
   const mtfTrends = {
     d1: getCurrentMarketTrend(d1Analysis),
@@ -320,6 +346,8 @@ export function computeCoinDetailPure(
     profile: profileName,
     config: cfg,
     currentPrice: lastPrice,
+    ltfCandles: input.m15Candles,
+    nowSec: refNowSec,
     d1Analysis,
     h4Analysis,
     h1Analysis,
@@ -333,6 +361,8 @@ export function computeCoinDetailPure(
     currentPrice: lastPrice,
     d1Analysis,
     h4Analysis,
+    d1Candles: input.d1Candles,
+    h4Candles: input.h4Candles,
     dailyBtcBias: input.dailyBtcBias,
     derivatives: derivSummary,
     maxPlans: 3,

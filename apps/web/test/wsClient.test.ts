@@ -115,4 +115,40 @@ describe("BinanceKlineSocket stale detection", () => {
 
     client.dispose();
   });
+
+  it("times out a socket stuck in WS_CONNECTING that never opens", () => {
+    vi.useFakeTimers();
+
+    const sockets: MockWebSocket[] = [];
+    const statuses: ConnectionStatus[] = [];
+
+    const client = new BinanceKlineSocket(
+      "BTCUSDT",
+      "15m",
+      {
+        onStatus: (s) => statuses.push(s),
+        onKline: () => undefined,
+        onReconnected: () => undefined,
+      },
+      {
+        staleTimeoutMs: 20_000,
+        createSocket: (url) => {
+          const sock = new MockWebSocket(url);
+          sockets.push(sock);
+          return sock;
+        },
+      }
+    );
+
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]?.readyState).toBe(0);
+
+    // Socket stalls in WS_CONNECTING for 20s -> handleStale closes it and connects a replacement
+    vi.advanceTimersByTime(20_050);
+    expect(sockets[0]?.closed).toBe(true);
+    expect(sockets).toHaveLength(2);
+    expect(statuses).toEqual(["connecting", "stale"]);
+
+    client.dispose();
+  });
 });

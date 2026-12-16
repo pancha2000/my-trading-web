@@ -97,6 +97,7 @@ import {
   formatPrice,
   formatVolume,
   isCandleStillForming,
+  mergeReconnectedCandles,
   prependOlderCandles,
   upsertRecentCandles,
 } from "../lib/candles.js";
@@ -406,6 +407,8 @@ export function ChartCanvas() {
   const htfFetchedAtRef = useRef<Map<string, number>>(new Map());
   const lastHtfBucketRef = useRef<Map<string, number>>(new Map());
   const formingTimeRef = useRef<number | null>(null);
+  const reconnectingBackfillRef = useRef<boolean>(false);
+  const liveWsProtectedTimesRef = useRef<Set<number>>(new Set());
   const isHoveringRef = useRef(false);
   const isPagingRef = useRef(false);
   const hasMoreHistoryRef = useRef(true);
@@ -2203,6 +2206,8 @@ export function ChartCanvas() {
     candlesRef.current = [];
     candleByTimeRef.current.clear();
     formingTimeRef.current = null;
+    reconnectingBackfillRef.current = false;
+    liveWsProtectedTimesRef.current.clear();
     lastAnalyzedClosedRef.current = { count: 0, lastTime: null };
     isHoveringRef.current = false;
     isPagingRef.current = false;
@@ -2315,20 +2320,31 @@ export function ChartCanvas() {
         const ws = new BinanceKlineSocket(symbol, timeframe, {
           onStatus: (status) => {
             if (gen === generationRef.current) {
+              if (status === "reconnecting" || status === "stale") {
+                reconnectingBackfillRef.current = true;
+              }
               setConnectionStatus(status);
             }
           },
           onKline: (parsed) => {
             if (gen !== generationRef.current) return;
 
+            if (reconnectingBackfillRef.current) {
+              liveWsProtectedTimesRef.current.add(parsed.candle.time);
+            }
+
             const prevForming = formingTimeRef.current;
             let shouldAnalyze = false;
 
             if (parsed.isClosed) {
               formingTimeRef.current = null;
-              shouldAnalyze = true;
+              shouldAnalyze = !reconnectingBackfillRef.current;
             } else {
-              if (prevForming !== null && parsed.candle.time > prevForming) {
+              if (
+                !reconnectingBackfillRef.current &&
+                prevForming !== null &&
+                parsed.candle.time > prevForming
+              ) {
                 shouldAnalyze = true;
               }
               formingTimeRef.current = parsed.candle.time;
@@ -2387,6 +2403,8 @@ export function ChartCanvas() {
           },
           onReconnected: () => {
             if (gen !== generationRef.current) return;
+            reconnectingBackfillRef.current = true;
+            liveWsProtectedTimesRef.current.clear();
             void (async () => {
               try {
                 const recent = await fetchKlines(symbol, timeframe, 100);
@@ -2394,16 +2412,20 @@ export function ChartCanvas() {
                 const prevRange = chartRef.current
                   ?.timeScale()
                   .getVisibleLogicalRange();
-                const merged = upsertRecentCandles(
-                  candlesRef.current,
-                  recent,
-                  MAX_CANDLES
-                );
+                const { candles: merged, droppedLeftCount } =
+                  mergeReconnectedCandles(
+                    candlesRef.current,
+                    recent,
+                    liveWsProtectedTimesRef.current,
+                    MAX_CANDLES
+                  );
                 const latest = merged[merged.length - 1];
                 formingTimeRef.current =
                   latest && isCandleStillForming(latest, timeframe)
                     ? latest.time
                     : null;
+                reconnectingBackfillRef.current = false;
+                liveWsProtectedTimesRef.current.clear();
                 applyAllCandlesToChart(merged);
                 triggerAnalysis("reset");
 
@@ -2428,12 +2450,17 @@ export function ChartCanvas() {
                   triggerHtfAnalysis();
                 }
                 if (prevRange) {
-                  chartRef.current
-                    ?.timeScale()
-                    .setVisibleLogicalRange(prevRange);
+                  chartRef.current?.timeScale().setVisibleLogicalRange({
+                    from: Math.max(0, prevRange.from - droppedLeftCount),
+                    to: Math.max(0, prevRange.to - droppedLeftCount),
+                  });
                 }
               } catch {
-                // Keep live stream running if backfill request fails transiently.
+                reconnectingBackfillRef.current = false;
+                liveWsProtectedTimesRef.current.clear();
+                if (gen === generationRef.current) {
+                  triggerAnalysis("reset");
+                }
               }
             })();
           },

@@ -130,6 +130,8 @@ export class BinanceKlineSocket {
     const stream = `${this.symbol.toLowerCase()}@kline_${this.interval}`;
     const ws = this.createSocket(`${BINANCE_WS_BASE}/${stream}`);
     this.ws = ws;
+    // Arm stale timeout immediately so stalled WS_CONNECTING sockets also recover
+    this.resetStaleTimer();
 
     ws.setHandlers({
       onOpen: () => {

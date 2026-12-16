@@ -230,8 +230,8 @@ describe("detectSrZones", () => {
       expect((sorted[i - 1]?.high ?? 0) < (sorted[i]?.low ?? 0)).toBe(true);
     }
 
-    // Also caps newly created zone height to <= 1.5*ATR centered on pivots' midpoint when tol is wide
-    const wideSwings = [majorLow(2, 100), majorLow(6, 108)]; // span=8, ATR=4 -> tol=10 matches with tolMult=2.5
+    // Capped at <= 1.5*ATR while still containing both paired pivots when span <= 1.5*ATR
+    const wideSwings = [majorLow(2, 100), majorLow(6, 105.6)]; // span=5.6 <= 1.5*4=6 -> paired & padded within 6.0
     const wideZones = detectSrZones(
       flatCandles(15, 120, 2),
       wideSwings,
@@ -243,7 +243,17 @@ describe("detectSrZones", () => {
       6,
       8
     );
-    expect(wideZones[0]?.mid).toBeCloseTo(104, 8);
+    expect(wideZones[0]?.low ?? Infinity).toBeLessThanOrEqual(100);
+    expect(wideZones[0]?.high ?? -Infinity).toBeGreaterThanOrEqual(105.6);
+
+    // Rejects pairing pivots whose span alone exceeds 1.5*ATR even when srAtrTolerance is very wide
+    const tooWideZones = detectSrZones(
+      flatCandles(15, 120, 2),
+      [majorLow(2, 100), majorLow(6, 108)],
+      Array.from({ length: 15 }, () => 4),
+      { srLookbackCandles: 500, srAtrTolerance: 2.5 }
+    );
+    expect(tooWideZones).toHaveLength(0);
   });
 
   it("keeps flipCount <= 3 active and invalidates chopped zones at flipCount > 3; srLookbackCandles=0 disables age expiry", () => {
@@ -333,5 +343,88 @@ describe("detectSrZones", () => {
     );
     expect(macroZones).toHaveLength(1);
     expect(macroZones[0]?.status).toBe("active");
+  });
+
+  it("SR-1: keeps lastPivotIndex monotonic when clustering an earlier-pivot swing confirmed later", () => {
+    const delayedPivot: SwingPoint = {
+      id: "swing:major:low:delayed",
+      scope: "major",
+      type: "low",
+      price: 101.0,
+      pivotTime: 1000 + 3 * 60,
+      pivotIndex: 3,
+      formedAt: 1000 + 8 * 60,
+      confirmIndex: 8,
+      status: "active",
+    };
+    const zones = detectSrZones(
+      flatCandles(15, 120, 2),
+      [majorLow(2, 100), majorLow(5, 101.2), delayedPivot],
+      Array.from({ length: 15 }, () => 4),
+      { srLookbackCandles: 500, srAtrTolerance: 0.75 }
+    );
+    expect(zones).toHaveLength(1);
+    expect(zones[0]?.lastPivotIndex).toBe(5);
+    expect(zones[0]?.lastPivotTime).toBe(1000 + 5 * 60);
+  });
+
+  it("SR-2: refreshes lastTouchIndex on quality rejection so active zones do not expire prematurely", () => {
+    const candles = flatCandles(35, 120, 2);
+    // At candle 20, dip into support zone (~99.6..102.4) and reject strongly (>= 0.5*ATR=2 above z.high)
+    candles[20] = {
+      time: 1000 + 20 * 60,
+      open: 101,
+      high: 106,
+      low: 101,
+      close: 105.5,
+      volume: 200,
+    };
+    const zones = detectSrZones(
+      candles,
+      [majorLow(2, 100), majorLow(6, 102)],
+      Array.from({ length: 35 }, () => 4),
+      { srLookbackCandles: 20, srAtrTolerance: 0.75 }
+    );
+    expect(zones).toHaveLength(1);
+    expect(zones[0]?.qualityTouchCount).toBeGreaterThanOrEqual(1);
+    expect(zones[0]?.lastTouchIndex).toBe(20);
+    // 34 - 6 = 28 > lookback(20), yet 34 - 20 = 14 <= 20 so zone remains active
+    expect(zones[0]?.status).toBe("active");
+  });
+
+  it("SR-3: includes an active support/resistance zone straddling currentPrice even if z.mid sits on the far side", () => {
+    const straddlingSupport = {
+      id: "sr:straddle",
+      role: "support" as const,
+      low: 99,
+      high: 101,
+      mid: 100,
+      startTime: 1000,
+      lastPivotTime: 2000,
+      lastPivotIndex: 20,
+      lastTouchIndex: 22,
+      formedAt: 1500,
+      formIndex: 10,
+      pivotCount: 2,
+      touchCount: 3,
+      qualityTouchCount: 2,
+      flipCount: 0,
+      strength: 9,
+      status: "active" as const,
+    };
+    const lowerSupport = {
+      ...straddlingSupport,
+      id: "sr:lower",
+      low: 92,
+      high: 94,
+      mid: 93,
+      strength: 5,
+    };
+    const selected = selectTopSrZones(
+      [straddlingSupport, lowerSupport],
+      99.5, // strictly inside [99, 101], though z.mid = 100 > 99.5
+      1
+    );
+    expect(selected.map((z) => z.id)).toEqual(["sr:straddle"]);
   });
 });

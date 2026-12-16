@@ -10,11 +10,12 @@ interface MutableSrZone {
   readonly low: number;
   readonly high: number;
   readonly mid: number;
+  readonly startTime: number;
   readonly formedAt: number;
   readonly formIndex: number;
-  readonly startTime: number;
   lastPivotTime: number;
   lastPivotIndex: number;
+  lastTouchIndex: number;
   pivotCount: number;
   touchCount: number;
   qualityTouchCount: number;
@@ -89,6 +90,7 @@ function insertAndMergeZone(
     let startTime = candidate.startTime;
     let lastPivotTime = candidate.lastPivotTime;
     let lastPivotIndex = candidate.lastPivotIndex;
+    let lastTouchIndex = candidate.lastTouchIndex;
     let pivotCount = candidate.pivotCount;
     let touchCount = candidate.touchCount;
     let qualityTouchCount = candidate.qualityTouchCount;
@@ -99,6 +101,7 @@ function insertAndMergeZone(
       startTime = Math.min(startTime, z.startTime);
       lastPivotTime = Math.max(lastPivotTime, z.lastPivotTime);
       lastPivotIndex = Math.max(lastPivotIndex, z.lastPivotIndex);
+      lastTouchIndex = Math.max(lastTouchIndex, z.lastTouchIndex);
       pivotCount += z.pivotCount;
       touchCount += z.touchCount;
       qualityTouchCount += z.qualityTouchCount;
@@ -124,6 +127,7 @@ function insertAndMergeZone(
       startTime,
       lastPivotTime,
       lastPivotIndex,
+      lastTouchIndex,
       pivotCount,
       touchCount,
       qualityTouchCount,
@@ -204,6 +208,7 @@ function toImmutableZone(z: MutableSrZone): SrZone {
     startTime: z.startTime,
     lastPivotTime: z.lastPivotTime,
     lastPivotIndex: z.lastPivotIndex,
+    ...(z.lastTouchIndex >= 0 ? { lastTouchIndex: z.lastTouchIndex } : {}),
     pivotCount: z.pivotCount,
     touchCount: z.touchCount,
     qualityTouchCount: z.qualityTouchCount,
@@ -220,7 +225,7 @@ function toImmutableZone(z: MutableSrZone): SrZone {
 /**
  * Detects causal BUY/SELL (Support/Resistance) zones by clustering confirmed major pivots
  * within srAtrTolerance * ATR(14). Prevents runaway multi-ATR merging (> 1.5 * ATR),
- * scores quality reaction closes and clean S/R flips, and invalidates chopped zones (> 2 flips).
+ * scores quality reaction closes and clean S/R flips, and invalidates chopped zones (> 3 flips).
  */
 export function detectSrZones(
   candles: readonly Candle[],
@@ -263,11 +268,14 @@ export function detectSrZones(
       }
       if (z.formIndex >= cIdx) continue;
 
-      if (lookback > 0 && cIdx - z.lastPivotIndex >= lookback) {
-        z.status = "expired";
-        z.expiredAt = candle.time;
-        activeZones.splice(i, 1);
-        continue;
+      if (lookback > 0) {
+        const lastActivityIndex = Math.max(z.lastPivotIndex, z.lastTouchIndex);
+        if (cIdx - lastActivityIndex >= lookback) {
+          z.status = "expired";
+          z.expiredAt = candle.time;
+          activeZones.splice(i, 1);
+          continue;
+        }
       }
 
       const touched = candle.low <= z.high && candle.high >= z.low;
@@ -279,6 +287,7 @@ export function detectSrZones(
             candle.close - z.high >= 0.5 * currentAtr
           ) {
             z.qualityTouchCount += 1;
+            z.lastTouchIndex = cIdx;
           }
           z.strength = computeSrStrength(
             z.pivotCount,
@@ -293,6 +302,7 @@ export function detectSrZones(
             z.low - candle.close >= 0.5 * currentAtr
           ) {
             z.qualityTouchCount += 1;
+            z.lastTouchIndex = cIdx;
           }
           z.strength = computeSrStrength(
             z.pivotCount,
@@ -341,6 +351,8 @@ export function detectSrZones(
     if (!confirmed) continue;
 
     const tol = tolMult * currentAtr;
+    const effectivePairTol =
+      currentAtr > 0 ? Math.min(tol, 1.5 * currentAtr) : tol;
     const pad = 0.1 * currentAtr;
 
     for (const p of confirmed) {
@@ -358,8 +370,11 @@ export function detectSrZones(
 
       if (bestZone) {
         bestZone.pivotCount += 1;
-        bestZone.lastPivotTime = p.pivotTime;
-        bestZone.lastPivotIndex = p.pivotIndex;
+        bestZone.lastPivotTime = Math.max(bestZone.lastPivotTime, p.pivotTime);
+        bestZone.lastPivotIndex = Math.max(
+          bestZone.lastPivotIndex,
+          p.pivotIndex
+        );
         bestZone.strength = computeSrStrength(
           bestZone.pivotCount,
           bestZone.touchCount,
@@ -375,7 +390,7 @@ export function detectSrZones(
         const q = pendingPivots[qIdx];
         if (!q) continue;
         const dist = Math.abs(p.price - q.price);
-        if (dist <= tol && dist < bestPendingDist) {
+        if (dist <= effectivePairTol && dist < bestPendingDist) {
           bestPendingDist = dist;
           bestPendingIdx = qIdx;
         }
@@ -391,10 +406,17 @@ export function detectSrZones(
         let low = rawLow - pad;
         let high = rawHigh + pad;
         if (currentAtr > 0 && high - low > 1.5 * currentAtr) {
-          const center = (rawLow + rawHigh) / 2;
-          const halfCap = 0.75 * currentAtr;
-          low = center - halfCap;
-          high = center + halfCap;
+          const maxSpan = 1.5 * currentAtr;
+          if (rawHigh - rawLow <= maxSpan) {
+            const remPad = (maxSpan - (rawHigh - rawLow)) / 2;
+            low = rawLow - remPad;
+            high = rawHigh + remPad;
+          } else {
+            const halfCap = 0.75 * currentAtr;
+            const center = (rawLow + rawHigh) / 2;
+            low = center - halfCap;
+            high = center + halfCap;
+          }
         }
         const mid = (low + high) / 2;
 
@@ -409,8 +431,9 @@ export function detectSrZones(
             formedAt: candle.time,
             formIndex: cIdx,
             startTime: Math.min(p.pivotTime, partner.pivotTime),
-            lastPivotTime: p.pivotTime,
-            lastPivotIndex: p.pivotIndex,
+            lastPivotTime: Math.max(p.pivotTime, partner.pivotTime),
+            lastPivotIndex: Math.max(p.pivotIndex, partner.pivotIndex),
+            lastTouchIndex: -1,
             pivotCount: 2,
             touchCount: 0,
             qualityTouchCount: 0,
@@ -468,9 +491,15 @@ export function selectTopSrZones(
   const selected: SrZone[] = [];
   const usedIds = new Set<string>();
 
+  const priceInsideZone = (z: SrZone): boolean =>
+    z.low <= currentPrice && currentPrice <= z.high;
+
   for (const z of active) {
     if (selected.length >= buyCap) break;
-    if (z.role === "support" && z.mid <= currentPrice) {
+    if (
+      z.role === "support" &&
+      (z.mid <= currentPrice || priceInsideZone(z))
+    ) {
       selected.push(z);
       usedIds.add(z.id);
     }
@@ -479,7 +508,11 @@ export function selectTopSrZones(
   let sellPicked = 0;
   for (const z of active) {
     if (sellPicked >= sellCap) break;
-    if (!usedIds.has(z.id) && z.role === "resistance" && z.mid > currentPrice) {
+    if (
+      !usedIds.has(z.id) &&
+      z.role === "resistance" &&
+      (z.mid > currentPrice || priceInsideZone(z))
+    ) {
       selected.push(z);
       usedIds.add(z.id);
       sellPicked += 1;
