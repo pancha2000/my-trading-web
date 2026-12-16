@@ -1,13 +1,15 @@
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import {
-  TIMEFRAME_SECONDS,
   computeDailyBtcBias,
   type Candle,
   type DailyBtcBiasResult,
-  type Timeframe,
 } from "@trading-app/engine";
+import {
+  filterClosedCandles,
+  type ExtendedTimeframe,
+} from "./closedCandles.js";
 
-export type ExtendedTimeframe = Timeframe | "1w" | "1M";
+export type { ExtendedTimeframe };
 
 export type FetchSeriesFn = (
   symbol: string,
@@ -19,27 +21,6 @@ export type FetchSeriesFn = (
 export interface DailyBtcBiasResponse {
   readonly today: DailyBtcBiasResult;
   readonly history: readonly DailyBtcBiasResult[];
-}
-
-const STEP_SECONDS: Record<ExtendedTimeframe, number> = {
-  ...TIMEFRAME_SECONDS,
-  "1w": 604_800,
-  "1M": 2_592_000,
-};
-
-function filterClosedBars(
-  candles: readonly Candle[],
-  interval: ExtendedTimeframe,
-  nowMs: number
-): Candle[] {
-  if (candles.length <= 1) return [...candles];
-  const nowSec = Math.floor(nowMs / 1000);
-  const step = STEP_SECONDS[interval];
-  const last = candles[candles.length - 1];
-  if (last && last.time + step > nowSec) {
-    return candles.slice(0, candles.length - 1);
-  }
-  return [...candles];
 }
 
 function getUtcDayKey(nowMs: number): string {
@@ -103,10 +84,10 @@ export async function getOrComputeDailyBtcBias(
     fetchSeries("BTCUSDT", "1M", 24, force).catch(() => []),
   ]);
 
-  const d1Candles = filterClosedBars(d1Raw, "1d", nowMs);
-  const h4Candles = filterClosedBars(h4Raw, "4h", nowMs);
-  const w1Candles = filterClosedBars(w1Raw, "1w", nowMs);
-  const m1Candles = filterClosedBars(m1Raw, "1M", nowMs);
+  const d1Candles = filterClosedCandles(d1Raw, "1d", nowMs);
+  const h4Candles = filterClosedCandles(h4Raw, "4h", nowMs);
+  const w1Candles = filterClosedCandles(w1Raw, "1w", nowMs);
+  const m1Candles = filterClosedCandles(m1Raw, "1M", nowMs);
 
   const today = computeDailyBtcBias({
     d1Candles,

@@ -40,10 +40,9 @@
 - **Environment:** Live on VPS (`investysignals.store`), Cloudflare SSL Full (strict).
 - **Server:** Node/Express running on PM2, auto-restarts on reboot.
 - **Phase 4-6:** Completed (Chart, SMC Layers, HTF Overlay, Trade Setup).
-- **Phase 7:** Completed (Backtesting, R-bug fixed, Parameter Sweep, Walk-Forward).
-  - **Best Parameters Found:** Min R:R 2.5, Midpoint Entry, SL 0.2 ATR, Require HTF = True, Require KZ = False.
-  - **Walk-forward Result:** Passed (Out-of-sample PF 3.99, Win rate 54.2%).
-  - **DCA:** Safe DCA (max 2 x 0.5x) increases PF slightly without ruining Max DD.
+- **Phase 7:** Completed (Backtesting infrastructure, R-bug fixed, Parameter Sweep, Walk-Forward).
+  - **Out-of-sample status:** Earlier unverified Phase 7 headline numbers were superseded after adding realistic execution costs, next-open fills, and rolling walk-forward evaluation; see [docs/reports/](reports/) for reproducible baseline and hypothesis reports.
+  - **DCA:** Safe DCA (max 2 x 0.5x) evaluated in backtest sweeps.
 
 ## 2. Next Steps: Phase 8 (Public Hardening & Authentication)
 - [ ] Replace Nginx Basic Auth with Firebase Authentication (New Project, new keys).

@@ -116,6 +116,8 @@ export function parseKlines(raw: unknown): Candle[] {
       continue;
     }
 
+    const closeTimeMs = row.length >= 7 ? Number(row[6]) : NaN;
+
     candles.push({
       time: Math.floor(openTimeMs / 1000),
       open,
@@ -123,6 +125,9 @@ export function parseKlines(raw: unknown): Candle[] {
       low,
       close,
       volume,
+      ...(Number.isFinite(closeTimeMs) && closeTimeMs > openTimeMs
+        ? { closeTime: closeTimeMs }
+        : {}),
       ...(row.length >= 10 && Number.isFinite(Number(row[9])) && Number(row[9]) >= 0
         ? { takerBuyVolume: Number(row[9]) }
         : {}),

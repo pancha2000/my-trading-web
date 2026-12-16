@@ -732,8 +732,10 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     const pepeEv = botEvents
       .listEvents({ afterId: 0, limit: 20 })
       .events.find((e) => e.symbol === "1000PEPEUSDT");
-    expect(pepeEv?.textMessage).toContain("⚠️ HALF RISK · Use Half Wallet Size");
-    expect(pepeEv?.textMessage).toContain("Use 1.5% Wallet Size");
+    expect(pepeEv?.textMessage).toContain(
+      "⚠️ HALF RISK · Use Half Wallet Size (1.5% vs 3% normal)"
+    );
+    expect(pepeEv?.textMessage).not.toContain("\nUse 1.5% Wallet Size");
 
     // 8. Counter-trend half setup and low-score (<80) half setup are rejected with explicit reasons
     const badHalfScan: ScreenerResponse = {
@@ -833,5 +835,86 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     expect(log9.outcome).toBe("emitted");
     expect(log9.emittedSymbol).toBe("FULLCOIN");
     expect(log9.emittedRiskTier).toBe("full");
+
+    // 10. Cross-UTC-midnight dedupe: same active setup.id across new dayKey is deduped,
+    // while a genuinely new setup.id alerts cleanly; also logs gateRejections for non-deduped failures.
+    const nextUtcDayScan: ScreenerResponse = {
+      ...sellBiasScan,
+      dailyBtcBias: {
+        ...sellBiasScan.dailyBtcBias,
+        dayKey: "2026-06-14",
+      },
+      coins: [
+        { ...solCoin, symbol: "1000PEPEUSDT", bestSetupDirection: "short", bestSetupScore: 85 },
+        { ...solCoin, symbol: "WIFUSDT", bestSetupDirection: "short", bestSetupScore: 70 },
+      ],
+      scannedCount: 2,
+    };
+    const log10 = await runAutoScanAlertCycle({
+      scanRes: nextUtcDayScan,
+      getCoinDetail: (sym) =>
+        Promise.resolve(
+          awaitDetail(
+            sym,
+            sym === "1000PEPEUSDT"
+              ? pepeHalfEntry
+              : {
+                  ...aPlusEntry,
+                  setup: {
+                    ...aPlusEntry.setup,
+                    id: "setup:short:wif:1",
+                    direction: "short",
+                    score: 70,
+                  },
+                }
+          )
+        ),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+      onAlertLog: (l) => alertLogs.push(l),
+    });
+    expect(log10.outcome).toBe("deduped");
+    expect(log10.dedupeKey).toBe(
+      "signal:1000PEPEUSDT:short:4h:setup:short:ob:pepe:1"
+    );
+    expect(log10.gateRejections).toBeDefined();
+    expect(log10.gateRejections?.find((r) => r.symbol === "WIFUSDT")?.reasons).toEqual([
+      "score<75(70)",
+    ]);
+
+    // A genuinely new setup ID on the same symbol & timeframe emits cleanly
+    const log11 = await runAutoScanAlertCycle({
+      scanRes: {
+        ...nextUtcDayScan,
+        coins: [
+          {
+            ...solCoin,
+            symbol: "1000PEPEUSDT",
+            bestSetupDirection: "short",
+            bestSetupScore: 85,
+          },
+        ],
+        scannedCount: 1,
+      },
+      getCoinDetail: (sym) =>
+        Promise.resolve(
+          awaitDetail(sym, {
+            ...pepeHalfEntry,
+            setup: {
+              ...pepeHalfEntry.setup,
+              id: "setup:short:ob:pepe:2",
+            },
+          })
+        ),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+      onAlertLog: (l) => alertLogs.push(l),
+    });
+    expect(log11.outcome).toBe("emitted");
+    expect(log11.dedupeKey).toBe(
+      "signal:1000PEPEUSDT:short:4h:setup:short:ob:pepe:2"
+    );
   });
 });

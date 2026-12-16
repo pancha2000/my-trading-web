@@ -138,6 +138,7 @@ describe("parseKlines", () => {
         low: 98,
         close: 104,
         volume: 20,
+        closeTime: 1_700_000_899_999,
         takerBuyVolume: 13.5,
       },
     ]);

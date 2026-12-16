@@ -1,17 +1,16 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
   PHASE93B_QUALITY_CONFIG,
-  TIMEFRAME_SECONDS,
   analyze,
   evaluateTrackedTradeLifecycle,
   isTimeframe,
-  type Candle,
   type TrackedTrade,
   type TrackedTradeMode,
   type TrackedTradeSource,
   type TrackedTradeStatus,
 } from "@trading-app/engine";
-import type { ExtendedTimeframe, FetchSeriesFn } from "./dailyBias.js";
+import { filterClosedCandles } from "./closedCandles.js";
+import type { FetchSeriesFn } from "./dailyBias.js";
 
 const SYMBOL_RE = /^[A-Z0-9_]{2,24}$/;
 const MAX_TRACKED_TRADES = 200;
@@ -405,22 +404,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function filterClosed(
-  candles: readonly Candle[],
-  tf: ExtendedTimeframe,
-  nowMs: number
-): Candle[] {
-  if (candles.length <= 1) return [...candles];
-  const stepSec =
-    tf === "1w" ? 604_800 : tf === "1M" ? 2_592_000 : TIMEFRAME_SECONDS[tf];
-  const nowSec = Math.floor(nowMs / 1000);
-  const last = candles[candles.length - 1];
-  if (last && last.time + stepSec > nowSec) {
-    return candles.slice(0, candles.length - 1);
-  }
-  return [...candles];
-}
-
 /**
  * Evaluates all pending/active trades sequentially (1 symbol at a time for 1GB-RAM VPS safety).
  */
@@ -466,9 +449,9 @@ export function createTradeMonitorService(
             deps.fetchSeries(symbol, "4h", 250),
             deps.fetchSeries(symbol, "1d", 200),
           ]);
-          const candles15m = filterClosed(m15Raw, "15m", nowMs);
-          const h4Closed = filterClosed(h4Raw, "4h", nowMs);
-          const d1Closed = filterClosed(d1Raw, "1d", nowMs);
+          const candles15m = filterClosedCandles(m15Raw, "15m", nowMs);
+          const h4Closed = filterClosedCandles(h4Raw, "4h", nowMs);
+          const d1Closed = filterClosedCandles(d1Raw, "1d", nowMs);
 
           const h4Analysis = analyze(h4Closed, PHASE93B_QUALITY_CONFIG);
           const d1Analysis = analyze(d1Closed, PHASE93B_QUALITY_CONFIG);

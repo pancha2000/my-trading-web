@@ -96,6 +96,7 @@ import {
   applyLiveKline,
   formatPrice,
   formatVolume,
+  isCandleStillForming,
   prependOlderCandles,
   upsertRecentCandles,
 } from "../lib/candles.js";
@@ -2297,7 +2298,8 @@ export function ChartCanvas() {
         if (gen !== generationRef.current) return;
 
         const newest = initial[initial.length - 1];
-        formingTimeRef.current = newest ? newest.time : null;
+        formingTimeRef.current =
+          newest && isCandleStillForming(newest, timeframe) ? newest.time : null;
         hasMoreHistoryRef.current =
           initial.length >= 1500 && initial.length < MAX_CANDLES;
         chartRef.current
@@ -2398,7 +2400,10 @@ export function ChartCanvas() {
                   MAX_CANDLES
                 );
                 const latest = merged[merged.length - 1];
-                formingTimeRef.current = latest ? latest.time : null;
+                formingTimeRef.current =
+                  latest && isCandleStillForming(latest, timeframe)
+                    ? latest.time
+                    : null;
                 applyAllCandlesToChart(merged);
                 triggerAnalysis("reset");
 

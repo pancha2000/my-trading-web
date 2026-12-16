@@ -2787,6 +2787,12 @@ export function AnalysisPanel() {
             }}
           >
             <div>Analysis only, not financial advice · Profile: <strong>{profileDisplayName}</strong></div>
+            <div style={{ color: "#f7a600", fontWeight: 600 }}>
+              Experimental — strategy not verified out-of-sample
+            </div>
+            <div>
+              Entry (reference) — fills at next open · Displayed R:R is computed from the reference entry.
+            </div>
             <div>
               Expectancy:{" "}
               <strong>

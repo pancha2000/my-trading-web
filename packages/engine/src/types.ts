@@ -11,6 +11,8 @@ export interface Candle {
   readonly close: number;
   readonly volume: number;
   readonly takerBuyVolume?: number;
+  /** Optional exchange kline close time in UTC milliseconds (REST klines). */
+  readonly closeTime?: number;
 }
 
 export type SwingScope = "internal" | "major";

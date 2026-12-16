@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Candle } from "@trading-app/engine";
 import {
   applyLiveKline,
+  isCandleStillForming,
   parseWsKlineMessage,
   prependOlderCandles,
   upsertRecentCandles,
@@ -97,5 +98,25 @@ describe("candle merge helpers", () => {
     );
     expect(withTaker?.candle.takerBuyVolume).toBe(62.5);
     expect(withTaker?.isClosed).toBe(true);
+  });
+
+  it("detects whether initial/reconnected newest candle is already closed vs still forming", () => {
+    const closeTime = 1_700_000_899_999;
+    const candleWithClose: Candle = {
+      ...makeCandle(1_700_000_000),
+      closeTime,
+    };
+    expect(isCandleStillForming(candleWithClose, "15m", closeTime)).toBe(true);
+    expect(isCandleStillForming(candleWithClose, "15m", closeTime + 1)).toBe(
+      false
+    );
+
+    const candleFallback = makeCandle(1_700_000_000);
+    expect(
+      isCandleStillForming(candleFallback, "15m", 1_700_000_899_000)
+    ).toBe(true);
+    expect(
+      isCandleStillForming(candleFallback, "15m", 1_700_000_900_000)
+    ).toBe(false);
   });
 });

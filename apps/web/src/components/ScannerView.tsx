@@ -421,6 +421,19 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
           >
             Analysis only, not financial advice.
           </span>
+          <span
+            style={{
+              fontSize: "11px",
+              color: "#f7a600",
+              background: "rgba(247, 166, 0, 0.12)",
+              border: "1px solid rgba(247, 166, 0, 0.35)",
+              borderRadius: "4px",
+              padding: "2px 6px",
+              fontWeight: 600,
+            }}
+          >
+            Experimental — strategy not verified out-of-sample
+          </span>
         </div>
 
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px" }}>
@@ -1194,9 +1207,34 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
             <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
               {/* Section 1: Confirmed Live Entries */}
               <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                <div style={{ fontSize: "11px", fontWeight: 700, color: "#9598a1" }}>
-                  CONFIRMED LIVE ENTRIES ({String(detailData.liveEntries.length)} · Profile:{" "}
-                  {STRATEGY_PROFILES[detailData.profile ?? profile].label})
+                <div
+                  style={{
+                    fontSize: "11px",
+                    fontWeight: 700,
+                    color: "#9598a1",
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  <span>
+                    CONFIRMED LIVE ENTRIES ({String(detailData.liveEntries.length)} · Profile:{" "}
+                    {STRATEGY_PROFILES[detailData.profile ?? profile].label})
+                  </span>
+                  <span
+                    style={{
+                      fontSize: "10px",
+                      color: "#f7a600",
+                      background: "rgba(247, 166, 0, 0.12)",
+                      border: "1px solid rgba(247, 166, 0, 0.35)",
+                      borderRadius: "3px",
+                      padding: "1px 5px",
+                      fontWeight: 600,
+                    }}
+                  >
+                    Experimental — strategy not verified out-of-sample
+                  </span>
                 </div>
                 {detailData.liveEntries.length === 0 ? (
                   <div
@@ -1287,7 +1325,8 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
                         </div>
 
                         <div style={{ fontSize: "11px", color: "#d1d4dc" }}>
-                          Entry: <strong>{fmtPrice(s.effectiveEntry)}</strong> | SL:{" "}
+                          Entry (reference) — fills at next open:{" "}
+                          <strong>{fmtPrice(s.effectiveEntry)}</strong> | SL:{" "}
                           <strong style={{ color: "#ef5350" }}>
                             {fmtPrice(s.stopLoss)}
                           </strong>{" "}
@@ -1296,6 +1335,9 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
                             {fmtPrice(s.tp1)}
                           </strong>{" "}
                           ({s.rewardRisk.toFixed(2)}R)
+                        </div>
+                        <div style={{ fontSize: "10px", color: "#9598a1" }}>
+                          Displayed R:R is computed from the reference entry.
                         </div>
 
                         <div style={{ fontSize: "11px", color: "#9598a1" }}>

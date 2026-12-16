@@ -1,4 +1,25 @@
-import { isTimeframe, type Candle, type Timeframe } from "@trading-app/engine";
+import {
+  TIMEFRAME_SECONDS,
+  isTimeframe,
+  type Candle,
+  type Timeframe,
+} from "@trading-app/engine";
+
+/**
+ * Returns true when a candle has not reached its close boundary yet as of `nowMs`.
+ * Uses Binance's `closeTime` (ms) when present; otherwise falls back to `time + step`.
+ */
+export function isCandleStillForming(
+  candle: Candle,
+  timeframe: Timeframe,
+  nowMs = Date.now()
+): boolean {
+  if (candle.closeTime !== undefined && Number.isFinite(candle.closeTime)) {
+    return candle.closeTime >= nowMs;
+  }
+  const stepSec = TIMEFRAME_SECONDS[timeframe];
+  return (candle.time + stepSec) * 1000 > nowMs;
+}
 
 export const MAX_CANDLES = 10_000;
 

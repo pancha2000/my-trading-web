@@ -1,8 +1,6 @@
 import {
-  TIMEFRAME_SECONDS,
   formatTradeSignalMessage,
   watchPlanToInspectEntry,
-  type Candle,
   type DailyBtcBiasResult,
   type MtfLiveEntry,
   type PreEntryWatchPlan,
@@ -19,7 +17,8 @@ import {
 } from "./binance.js";
 import { TtlCache } from "./cache.js";
 import type { CpuWorkerTask } from "./cpuWorker.js";
-import type { ExtendedTimeframe, FetchSeriesFn } from "./dailyBias.js";
+import { filterClosedCandles } from "./closedCandles.js";
+import type { FetchSeriesFn } from "./dailyBias.js";
 import {
   computeCoinDetailPure,
   computeScreenerCoinRowPure,
@@ -430,22 +429,6 @@ function buildBtcIntradayWarning(
   };
 }
 
-function filterClosed(
-  candles: readonly Candle[],
-  tf: ExtendedTimeframe,
-  nowMs: number
-): Candle[] {
-  if (candles.length <= 1) return [...candles];
-  const stepSec =
-    tf === "1w" ? 604_800 : tf === "1M" ? 2_592_000 : TIMEFRAME_SECONDS[tf];
-  const nowSec = Math.floor(nowMs / 1000);
-  const last = candles[candles.length - 1];
-  if (last && last.time + stepSec > nowSec) {
-    return candles.slice(0, candles.length - 1);
-  }
-  return [...candles];
-}
-
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -612,8 +595,8 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
               deps.fetchSeries(ticker.symbol, "1d", 200),
               deps.fetchSeries(ticker.symbol, "4h", 250),
             ]);
-            const d1Candles = filterClosed(d1Raw, "1d", nowMs);
-            const h4Candles = filterClosed(h4Raw, "4h", nowMs);
+            const d1Candles = filterClosedCandles(d1Raw, "1d", nowMs);
+            const h4Candles = filterClosedCandles(h4Raw, "4h", nowMs);
             const prem = stage1.premiumMap.get(ticker.symbol);
             const fundingRate = prem?.fundingRate ?? 0;
 
@@ -768,12 +751,12 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           stage1?.btcChange24h ?? 0
         );
 
-        const d1Candles = filterClosed(d1Raw, "1d", nowMs);
-        const h4Candles = filterClosed(h4Raw, "4h", nowMs);
-        const h1Candles = filterClosed(h1Raw, "1h", nowMs);
-        const m15Candles = filterClosed(m15Raw, "15m", nowMs);
-        const w1Candles = filterClosed(w1Raw, "1w", nowMs);
-        const m1Candles = filterClosed(m1Raw, "1M", nowMs);
+        const d1Candles = filterClosedCandles(d1Raw, "1d", nowMs);
+        const h4Candles = filterClosedCandles(h4Raw, "4h", nowMs);
+        const h1Candles = filterClosedCandles(h1Raw, "1h", nowMs);
+        const m15Candles = filterClosedCandles(m15Raw, "15m", nowMs);
+        const w1Candles = filterClosedCandles(w1Raw, "1w", nowMs);
+        const m1Candles = filterClosedCandles(m1Raw, "1M", nowMs);
 
         const detailInput = {
           profile,
@@ -1209,7 +1192,8 @@ export async function runAutoScanAlertCycle(input: {
       score: winner.entry.setup.score,
       warnings: winner.entry.warnings,
     });
-    const dedupeKey = `signal:${winner.symbol}:${winner.entry.setup.direction}:${bias.dayKey}:${winner.entry.sourceTf}`;
+    const canonicalSetupId = winner.entry.setup.id || winner.entry.id;
+    const dedupeKey = `signal:${winner.symbol}:${winner.entry.setup.direction}:${winner.entry.sourceTf}:${canonicalSetupId}`;
     lastDedupeKey = dedupeKey;
     const published = input.publishEvent({
       dedupeKey,
@@ -1242,6 +1226,13 @@ export async function runAutoScanAlertCycle(input: {
     dedupedCount += 1;
   }
 
+  const rankedSet = new Set(ranked);
+  const remainingRejected = candidates.filter((c) => !rankedSet.has(c));
+  const gateRejections =
+    remainingRejected.length > 0
+      ? diagnoseAPlusRejections(remainingRejected, bias)
+      : undefined;
+
   return emitLog({
     outcome: "deduped",
     reason: "already_sent_today",
@@ -1249,6 +1240,7 @@ export async function runAutoScanAlertCycle(input: {
     candidateCount: candidates.length,
     dedupedCandidates: dedupedCount,
     ...(lastDedupeKey ? { dedupeKey: lastDedupeKey } : {}),
+    ...(gateRejections && gateRejections.length > 0 ? { gateRejections } : {}),
   });
 }
 

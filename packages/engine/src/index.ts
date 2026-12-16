@@ -241,6 +241,7 @@ export {
 } from "./tradeMonitor.js";
 export {
   computeSafeLeverage,
+  formatSignalPrice,
   formatTradeSignalMessage,
   formatTradeUpdateMessage,
   type FormatTradeSignalInput,

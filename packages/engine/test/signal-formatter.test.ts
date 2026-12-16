@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   computeSafeLeverage,
+  formatSignalPrice,
   formatTradeSignalMessage,
   formatTradeUpdateMessage,
 } from "../src/signalFormatter.js";
@@ -46,27 +47,34 @@ describe("Phase 10 signalFormatter", () => {
     expect(longCard.text).toContain("LONG 📈");
     expect(longCard.text).toContain("Leverage 13x (Cross)");
     expect(longCard.text).toContain("58500");
-    expect(longCard.text).toContain("⚠️ HALF RISK · Use Half Wallet Size");
-    expect(longCard.text).toContain("Use 1.5% Wallet Size");
+    expect(longCard.text).toContain(
+      "⚠️ HALF RISK · Use Half Wallet Size (1.5% vs 3% normal)"
+    );
+    expect(longCard.text).not.toContain("\nUse 1.5% Wallet Size");
     expect(longCard.text).toContain("ID: trade:abc12345");
     expect(longCard.text).toContain("Manage Your Risk");
 
     const explicitHalfTier = formatTradeSignalMessage({
       symbol: "1000PEPEUSDT",
       direction: "short",
-      entry1: 0.01,
+      entry1: 0.0036125,
       entryMode: "limit",
       zone2Entry: null,
-      stopLoss: 0.011,
-      tp1: 0.007,
+      stopLoss: 0.00375,
+      tp1: 0.003105,
       tp2: null,
       riskTier: "half",
       riskMultiplier: 1,
       tradeId: "setup:short:pepe:1",
     });
     expect(explicitHalfTier.walletPct).toBeCloseTo(1.5, 2);
-    expect(explicitHalfTier.text).toContain("⚠️ HALF RISK · Use Half Wallet Size");
-    expect(explicitHalfTier.text).toContain("Use 1.5% Wallet Size");
+    expect(explicitHalfTier.text).toContain("Entry (LIMIT): 0.0036125");
+    expect(explicitHalfTier.text).toContain("Stop Loss: 0.003750");
+    expect(explicitHalfTier.text).toContain("Structural TP1: 0.003105");
+    expect(explicitHalfTier.text).toContain(
+      "⚠️ HALF RISK · Use Half Wallet Size (1.5% vs 3% normal)"
+    );
+    expect(explicitHalfTier.text).not.toContain("\nUse 1.5% Wallet Size");
 
     const prefixedSignal = formatTradeSignalMessage({
       symbol: "ETHUSDT",
@@ -100,6 +108,20 @@ describe("Phase 10 signalFormatter", () => {
     expect(shortCard.targets[0]?.price).toBeCloseTo(200 * (1 - 0.5 / 13), 2);
     expect(shortCard.text).toContain("SHORT 📉");
     expect(shortCard.text).toContain("Use 3% Wallet Size");
+  });
+
+  it("formats prices across magnitudes including sub-penny tokens", () => {
+    expect(formatSignalPrice(0.00001234)).toBe("0.00001234");
+    expect(formatSignalPrice(0.00005)).toBe("0.00005");
+    expect(formatSignalPrice(0.0036125)).toBe("0.0036125");
+    expect(formatSignalPrice(0.003612)).toBe("0.003612");
+    expect(formatSignalPrice(0.0036)).toBe("0.003600");
+    expect(formatSignalPrice(0.45128)).toBe("0.45128");
+    expect(formatSignalPrice(0.45)).toBe("0.4500");
+    expect(formatSignalPrice(12.3456)).toBe("12.3456");
+    expect(formatSignalPrice(12.3)).toBe("12.300");
+    expect(formatSignalPrice(250.5)).toBe("250.50");
+    expect(formatSignalPrice(65123.456)).toBe("65123.46");
   });
 
   it("formats actionable live trade update notifications", () => {

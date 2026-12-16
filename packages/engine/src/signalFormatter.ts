@@ -40,11 +40,36 @@ export interface FormattedSignalCard {
   readonly text: string;
 }
 
-function fmtPrice(value: number): string {
+function trimFixed(
+  value: number,
+  maxDecimals: number,
+  minDecimals = 0
+): string {
+  const raw = value.toFixed(maxDecimals);
+  if (maxDecimals <= 0) return raw;
+  const dotIdx = raw.indexOf(".");
+  if (dotIdx < 0) return raw;
+  const intPart = raw.slice(0, dotIdx);
+  let frac = raw.slice(dotIdx + 1).replace(/0+$/, "");
+  if (frac.length < minDecimals) {
+    frac = frac.padEnd(minDecimals, "0");
+  }
+  return frac.length > 0 ? `${intPart}.${frac}` : intPart;
+}
+
+/**
+ * Formats signal/trade prices with appropriate precision across price magnitudes
+ * (including sub-penny coins such as 1000PEPEUSDT).
+ */
+export function formatSignalPrice(value: number): string {
   if (!Number.isFinite(value)) return "N/A";
-  if (Math.abs(value) >= 1000) return String(Number(value.toFixed(2)));
-  if (Math.abs(value) >= 10) return String(Number(value.toFixed(3)));
-  return String(Number(value.toFixed(4)));
+  const abs = Math.abs(value);
+  if (abs === 0) return "0";
+  if (abs < 0.0001) return trimFixed(value, 8, 0);
+  if (abs < 0.01) return trimFixed(value, 7, 6);
+  if (abs < 1) return trimFixed(value, 5, 4);
+  if (abs < 100) return trimFixed(value, 4, 3);
+  return value.toFixed(2);
 }
 
 /**
@@ -115,30 +140,33 @@ export function formatTradeSignalMessage(
     `*${symbol} ${dirHeader}*${tfTag}${scoreTag}`,
     `Leverage ${String(leverage)}x (${marginMode})`,
     "",
-    `Entry (${entryMode.toUpperCase()}): ${fmtPrice(entry1)}`,
+    `Entry (${entryMode.toUpperCase()}): ${formatSignalPrice(entry1)}`,
   ];
 
   if (zone2Entry !== null) {
-    lines.push(`2nd Entry (DCA 0.5R): ${fmtPrice(zone2Entry)}`);
+    lines.push(`2nd Entry (DCA 0.5R): ${formatSignalPrice(zone2Entry)}`);
   }
 
   lines.push("");
   targets.forEach((t, idx) => {
     const icon = NUM_EMOJIS[idx] ?? `${String(idx + 1)}.`;
-    lines.push(`Take Profit ${icon}: ${fmtPrice(t.price)} (+${String(t.roiPct)}% ROI)`);
+    lines.push(
+      `Take Profit ${icon}: ${formatSignalPrice(t.price)} (+${String(t.roiPct)}% ROI)`
+    );
   });
 
   lines.push(
-    `Structural TP1: ${fmtPrice(tp1)}${tp2 !== null ? ` | TP2: ${fmtPrice(tp2)}` : ""}`
+    `Structural TP1: ${formatSignalPrice(tp1)}${tp2 !== null ? ` | TP2: ${formatSignalPrice(tp2)}` : ""}`
   );
-  lines.push(`Stop Loss: ${fmtPrice(stopLoss)}`);
+  lines.push(`Stop Loss: ${formatSignalPrice(stopLoss)}`);
   lines.push("");
   if (isHalfRisk) {
     lines.push(
       `⚠️ HALF RISK · Use Half Wallet Size (${String(walletPct)}% vs ${String(baseWalletPct)}% normal)`
     );
+  } else {
+    lines.push(`Use ${String(walletPct)}% Wallet Size`);
   }
-  lines.push(`Use ${String(walletPct)}% Wallet Size`);
   if (warnings && warnings.length > 0) {
     lines.push(`⚠️ ${warnings.join(" | ")}`);
   }
@@ -170,22 +198,22 @@ export function formatTradeUpdateMessage(
   const dirLabel = trade.direction.toUpperCase();
   const pxText =
     currentPrice !== undefined && Number.isFinite(currentPrice)
-      ? ` @ ${fmtPrice(currentPrice)}`
+      ? ` @ ${formatSignalPrice(currentPrice)}`
       : "";
 
   switch (alert.code) {
     case "TP1_HIT":
-      return `✅ *${trade.symbol} ${dirLabel} TP1 HIT*${pxText}\nBooked 50% at ${fmtPrice(trade.tp1)} (Realized: +${trade.realizedR.toFixed(2)}R). Watching for close beyond TP1 to move SL to BE.\nID: ${tradeId}`;
+      return `✅ *${trade.symbol} ${dirLabel} TP1 HIT*${pxText}\nBooked 50% at ${formatSignalPrice(trade.tp1)} (Realized: +${trade.realizedR.toFixed(2)}R). Watching for close beyond TP1 to move SL to BE.\nID: ${tradeId}`;
     case "MOVE_SL_BE":
-      return `🛡️ *${trade.symbol} ${dirLabel} MOVE SL TO BE*\nMove Stop Loss to Breakeven (${fmtPrice(trade.currentStopLoss)}).\nID: ${tradeId}`;
+      return `🛡️ *${trade.symbol} ${dirLabel} MOVE SL TO BE*\nMove Stop Loss to Breakeven (${formatSignalPrice(trade.currentStopLoss)}).\nID: ${tradeId}`;
     case "TP2_HIT":
-      return `🎯 *${trade.symbol} ${dirLabel} TP2 HIT*${pxText}\nBooked 30% at ${fmtPrice(trade.tp2 ?? trade.tp1)} (Realized: +${trade.realizedR.toFixed(2)}R). SL locked at ${fmtPrice(trade.currentStopLoss)} on final 20% runner.\nID: ${tradeId}`;
+      return `🎯 *${trade.symbol} ${dirLabel} TP2 HIT*${pxText}\nBooked 30% at ${formatSignalPrice(trade.tp2 ?? trade.tp1)} (Realized: +${trade.realizedR.toFixed(2)}R). SL locked at ${formatSignalPrice(trade.currentStopLoss)} on final 20% runner.\nID: ${tradeId}`;
     case "TRAIL_SL":
-      return `📈 *${trade.symbol} ${dirLabel} TRAIL SL*\nMove Stop Loss to ${fmtPrice(trade.currentStopLoss)} (20% runner).\nID: ${tradeId}`;
+      return `📈 *${trade.symbol} ${dirLabel} TRAIL SL*\nMove Stop Loss to ${formatSignalPrice(trade.currentStopLoss)} (20% runner).\nID: ${tradeId}`;
     case "SKIP_ZONE_2":
-      return `⚠️ *${trade.symbol} ${dirLabel}: Cancel 2nd Entry (DCA)*\n${alert.message}\nKeep Stop Loss at ${fmtPrice(trade.currentStopLoss)} (max 0.5R).\nID: ${tradeId}`;
+      return `⚠️ *${trade.symbol} ${dirLabel}: Cancel 2nd Entry (DCA)*\n${alert.message}\nKeep Stop Loss at ${formatSignalPrice(trade.currentStopLoss)} (max 0.5R).\nID: ${tradeId}`;
     case "WEAKENING":
-      return `⚠️ *${trade.symbol} ${dirLabel} MOMENTUM WEAKENING*${pxText}\n${alert.message}\nConsider closing early or tightening Stop Loss (Current SL: ${fmtPrice(trade.currentStopLoss)}).\nID: ${tradeId}`;
+      return `⚠️ *${trade.symbol} ${dirLabel} MOMENTUM WEAKENING*${pxText}\n${alert.message}\nConsider closing early or tightening Stop Loss (Current SL: ${formatSignalPrice(trade.currentStopLoss)}).\nID: ${tradeId}`;
     case "CANCEL_FRONT_RUN":
     case "CANCEL_SHOCK":
     case "CANCEL_HTF_BREAK":
