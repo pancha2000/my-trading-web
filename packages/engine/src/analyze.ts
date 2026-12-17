@@ -101,6 +101,7 @@ export function analyze(
       majorSweeps: majorBreaks.sweeps,
       internalSweeps: internalBreaks.sweeps,
       fvgs,
+      ifvgs,
       orderBlocks: [...internalObs, ...majorObs],
       breakers: [...internalBreakers, ...majorBreakers],
       liquidityLevels: liquidity.levels,

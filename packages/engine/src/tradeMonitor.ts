@@ -2,11 +2,17 @@ import {
   DEFAULT_FEE_RATE_PER_SIDE,
   DEFAULT_STOP_SLIPPAGE_MULTIPLIER,
   getDefaultSlippageForSymbol,
+  type GradeMetrics,
 } from "./backtest.js";
 import { isInShockCooldown } from "./orderFlow.js";
 import { getCurrentMarketTrend } from "./structure.js";
 import type { Timeframe } from "./index.js";
-import type { AnalysisResult, Candle, TradeDirection } from "./types.js";
+import type {
+  AnalysisResult,
+  Candle,
+  SetupGrade,
+  TradeDirection,
+} from "./types.js";
 
 export type TrackedTradeStatus =
   | "pending"
@@ -66,6 +72,7 @@ export interface TrackedTrade {
   readonly realizedR: number;
   readonly unrealizedR: number;
   readonly riskMultiplier: 1 | 0.5;
+  readonly grade?: SetupGrade;
   readonly alerts: readonly TrackedTradeAlert[];
   readonly notes: string;
   readonly createdAt: number;
@@ -95,6 +102,7 @@ export interface JournalStats {
   readonly profitFactor: number;
   readonly totalR: number;
   readonly maxDrawdown: number;
+  readonly byGrade: Readonly<Record<SetupGrade, GradeMetrics>>;
 }
 
 const STALE_48H_SEC = 48 * 3600;
@@ -722,6 +730,12 @@ export function computeJournalStats(
     (a, b) => (a.closedAt ?? a.updatedAt) - (b.closedAt ?? b.updatedAt)
   );
 
+  const gradeItems: Record<SetupGrade, TrackedTrade[]> = {
+    "A+": [],
+    A: [],
+    B: [],
+  };
+
   for (const t of sortedClosed) {
     const r = t.realizedR;
     totalR += r;
@@ -735,7 +749,41 @@ export function computeJournalStats(
     if (equity > peak) peak = equity;
     const dd = peak - equity;
     if (dd > maxDrawdown) maxDrawdown = dd;
+    const g: SetupGrade = t.grade ?? "B";
+    gradeItems[g].push(t);
   }
+
+  const summarizeJournalGrade = (items: readonly TrackedTrade[]): GradeMetrics => {
+    let gWins = 0;
+    let gLosses = 0;
+    let gProfit = 0;
+    let gLoss = 0;
+    let gTotal = 0;
+    for (const item of items) {
+      gTotal += item.realizedR;
+      if (item.realizedR > 0) {
+        gWins += 1;
+        gProfit += item.realizedR;
+      } else {
+        gLosses += 1;
+        gLoss += Math.abs(item.realizedR);
+      }
+    }
+    const count = items.length;
+    const avg = count > 0 ? gTotal / count : 0;
+    return {
+      count,
+      trades: count,
+      wins: gWins,
+      losses: gLosses,
+      winRate: count > 0 ? gWins / count : 0,
+      totalR: Number(gTotal.toFixed(4)),
+      avgR: Number(avg.toFixed(4)),
+      netExpectancy: Number(avg.toFixed(4)),
+      profitFactor:
+        gLoss > 0 ? gProfit / gLoss : gProfit > 0 ? null : 0,
+    };
+  };
 
   return {
     total: trades.length,
@@ -749,5 +797,10 @@ export function computeJournalStats(
       grossLoss > 0 ? grossProfit / grossLoss : grossProfit > 0 ? Infinity : 0,
     totalR: Number(totalR.toFixed(4)),
     maxDrawdown: Number(maxDrawdown.toFixed(4)),
+    byGrade: {
+      "A+": summarizeJournalGrade(gradeItems["A+"]),
+      A: summarizeJournalGrade(gradeItems.A),
+      B: summarizeJournalGrade(gradeItems.B),
+    },
   };
 }

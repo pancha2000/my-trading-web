@@ -17,6 +17,7 @@ import type {
   PinnedItemPayload,
   PreEntryWatchPlan,
   ScenarioMapResult,
+  SetupGrade,
   StrategyProfileName,
   SymbolClass,
   Timeframe,
@@ -639,6 +640,7 @@ export interface TrackTradeInput {
   readonly tp1: number;
   readonly tp2?: number | null;
   readonly riskMultiplier?: 1 | 0.5;
+  readonly grade?: SetupGrade;
   readonly notes?: string;
   readonly currentPrice?: number;
   readonly filledAt?: number;

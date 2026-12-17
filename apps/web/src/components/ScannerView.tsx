@@ -17,11 +17,13 @@ import { useChartStore } from "../store/useChartStore.js";
 import {
   STRATEGY_PROFILES,
   STRATEGY_PROFILE_NAMES,
+  classifySetupGrade,
   isSetupInvalidatedOrCompleted,
   isStrategyProfileName,
   watchPlanToInspectEntry,
   type MtfLiveEntry,
   type PreEntryWatchPlan,
+  type SetupGrade,
   type StrategyProfileName,
 } from "@trading-app/engine";
 
@@ -63,6 +65,32 @@ function biasBadgeColor(bias: string): { bg: string; fg: string; border: string 
     bg: "rgba(247, 166, 0, 0.18)",
     fg: "#f7a600",
     border: "#f7a600",
+  };
+}
+
+function gradeBadgeStyle(grade: SetupGrade): {
+  label: string;
+  bg: string;
+  fg: string;
+} {
+  if (grade === "A+") {
+    return {
+      label: "Grade A+",
+      bg: "rgba(38, 166, 154, 0.2)",
+      fg: "#26a69a",
+    };
+  }
+  if (grade === "A") {
+    return {
+      label: "Grade A",
+      bg: "rgba(41, 98, 255, 0.18)",
+      fg: "#70a2ff",
+    };
+  }
+  return {
+    label: "Grade B (lower confidence)",
+    bg: "rgba(247, 166, 0, 0.18)",
+    fg: "#f7a600",
   };
 }
 
@@ -330,6 +358,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
         tp1: s.tp1,
         tp2: s.tp2,
         riskMultiplier: entry.riskMultiplier,
+        grade: entry.grade ?? classifySetupGrade(s),
         notes: `${entry.category} | ${s.reasonsLine}`,
         currentPrice: detailData.lastPrice,
         ...(s.status === "active"
@@ -360,6 +389,7 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
         tp1: plan.tp1,
         tp2: plan.tp2,
         riskMultiplier: plan.riskMultiplier,
+        ...(plan.grade ? { grade: plan.grade } : {}),
         notes: `${plan.zoneLabel} | ${plan.reasons.join(" · ")}`,
       });
       setTrackedIds((prev) => new Set(prev).add(plan.id));
@@ -1341,6 +1371,24 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
                                 : "Half (0.5x)"}{" "}
                               · {s.score}
                             </span>
+                            {(() => {
+                              const g = entry.grade ?? classifySetupGrade(s);
+                              const gs = gradeBadgeStyle(g);
+                              return (
+                                <span
+                                  style={{
+                                    fontSize: "10px",
+                                    padding: "2px 6px",
+                                    borderRadius: "3px",
+                                    background: gs.bg,
+                                    color: gs.fg,
+                                    fontWeight: 700,
+                                  }}
+                                >
+                                  {gs.label}
+                                </span>
+                              );
+                            })()}
                           </div>
                         </div>
 
@@ -1563,6 +1611,33 @@ export function ScannerView({ onBackToChart }: ScannerViewProps) {
                                 : "Half (0.5x)"}{" "}
                               · {plan.score}
                             </span>
+                            {(() => {
+                              const g =
+                                plan.grade ??
+                                classifySetupGrade({
+                                  score: plan.score,
+                                  htfAligned:
+                                    plan.inspectArtifacts.confirmations.find(
+                                      (c) => c.id === "htf"
+                                    )?.passed ?? false,
+                                  family: "poi_rejection",
+                                });
+                              const gs = gradeBadgeStyle(g);
+                              return (
+                                <span
+                                  style={{
+                                    fontSize: "10px",
+                                    padding: "2px 6px",
+                                    borderRadius: "3px",
+                                    background: gs.bg,
+                                    color: gs.fg,
+                                    fontWeight: 700,
+                                  }}
+                                >
+                                  {gs.label}
+                                </span>
+                              );
+                            })()}
                           </div>
                         </div>
 

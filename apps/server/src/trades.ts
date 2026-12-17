@@ -7,6 +7,7 @@ import {
   isLiveSetupStale,
   isSetupInvalidatedOrCompleted,
   isTimeframe,
+  type SetupGrade,
   type TrackedTrade,
   type TrackedTradeMode,
   type TrackedTradeSource,
@@ -168,6 +169,11 @@ export function createTradesStore(db: DatabaseSync) {
       const tp2 = tp2Raw === null || tp2Raw === undefined ? null : tp2Raw;
       const riskMultiplier: 1 | 0.5 =
         b["riskMultiplier"] === 0.5 ? 0.5 : 1;
+      const rawGrade = b["grade"];
+      const grade: SetupGrade | undefined =
+        rawGrade === "A+" || rawGrade === "A" || rawGrade === "B"
+          ? rawGrade
+          : undefined;
       const notes =
         typeof b["notes"] === "string" ? b["notes"].trim().slice(0, 500) : "";
       const currentPriceRaw = b["currentPrice"];
@@ -319,6 +325,7 @@ export function createTradesStore(db: DatabaseSync) {
         realizedR: 0,
         unrealizedR: 0,
         riskMultiplier,
+        ...(grade ? { grade } : {}),
         alerts: [],
         notes,
         createdAt: nowMs,

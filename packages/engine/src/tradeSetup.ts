@@ -1,5 +1,11 @@
+import { candleTrueRange } from "./atr.js";
 import { TIMEFRAME_SECONDS, type Timeframe } from "./index.js";
 import { isInShockCooldown } from "./orderFlow.js";
+import {
+  classifyMarketRegimeAt,
+  computeAdxSeries,
+  type MarketRegimeSnapshot,
+} from "./regime.js";
 import {
   DEFAULT_ENGINE_CONFIG,
   type AnalysisResult,
@@ -7,16 +13,19 @@ import {
   type Candle,
   type DisplacementCandle,
   type FvgZone,
+  type IfvgZone,
   type InducementPoint,
   type KillZoneBand,
   type LiquidityLevel,
   type LiquidityLevelSweep,
   type LiquiditySweepRecord,
+  type MarketRegimeState,
   type OrderBlock,
   type OrderFlowResult,
   type PremiumDiscountRange,
   type SessionLevel,
   type SessionSweep,
+  type SetupGrade,
   type SrZone,
   type StructureBreak,
   type StructureLabel,
@@ -28,15 +37,21 @@ import {
   type TradeExitMode,
   type TradeHtfMode,
   type TradePoiKind,
+  type TradeRegimeFilterMode,
   type TradeRiskTier,
   type TradeSetup,
+  type TradeSetupFamily,
   type TradeSetupFunnel,
   type TradeSetupStats,
   type TradeSetupStatus,
   type TradeTriggerScope,
   type TrendDirection,
 } from "./types.js";
-import { computeVolumeProfileWindow } from "./volumeProfile.js";
+import {
+  computeVolumeProfileWindow,
+  extractVolumeProfileHvnZones,
+  type VolumeProfileHvnZone,
+} from "./volumeProfile.js";
 
 export interface TradeSetupHtfInput {
   readonly htf: Timeframe;
@@ -86,6 +101,25 @@ export interface TradeSetupConfig {
   readonly setupMaxConsecutiveLosses?: number;
   readonly setupLossCooldownBars?: number;
   readonly setupDailyLossLimitR?: number;
+  readonly setupRegimeFilter?: TradeRegimeFilterMode;
+  readonly setupRegimeAdxPeriod?: number;
+  readonly setupRegimeAdxMin?: number;
+  readonly setupRegimeAtrWindow?: number;
+  readonly setupRegimeAtrMinPct?: number;
+  readonly setupFamilies?: readonly TradeSetupFamily[];
+  readonly setupUseIfvgPoi?: boolean;
+  readonly setupIfvgConfluenceScore?: number;
+  readonly setupMinRelVolume?: number;
+  readonly setupVpConfluence?: boolean;
+  readonly setupVpConfluenceScore?: number;
+  readonly setupAvoidLowVolumeNodeTp?: boolean;
+  readonly setupPartial1rBe?: boolean;
+  readonly setupTrailStructureAfterTp1?: boolean;
+  readonly setupTimeStopBars?: number;
+  readonly setupShockBlackoutAtrMult?: number;
+  readonly setupShockBlackoutBars?: number;
+  readonly newsBlackoutWindowsUtc?: readonly number[];
+  readonly newsBlackoutMinutes?: number;
   readonly vpLookbackCandles?: number;
   readonly vpBins?: number;
   readonly htfContext?: TradeSetupHtfContext;
@@ -135,7 +169,7 @@ function isPoiEligibleForSetup(
   p: PoiCandidate,
   fvgMaxMitigationPct: number
 ): boolean {
-  if (p.kind !== "fvg") return true;
+  if (p.kind !== "fvg" && p.kind !== "ifvg") return true;
   const initialSpan = p.initialHigh - p.initialLow;
   if (initialSpan <= 0 || p.high <= p.low) return false;
   const mitigatedRatio = 1 - (p.high - p.low) / initialSpan;
@@ -147,7 +181,7 @@ function shrinkActiveFvgPois(
   candle: Candle
 ): void {
   for (const p of activePois) {
-    if (p.kind !== "fvg") continue;
+    if (p.kind !== "fvg" && p.kind !== "ifvg") continue;
     if (p.direction === "bullish") {
       if (candle.low < p.high) {
         p.high = Math.max(p.initialLow, Math.min(p.high, candle.low));
@@ -167,6 +201,7 @@ interface TargetCandidate {
 
 interface MutableSetup {
   readonly id: string;
+  readonly family?: TradeSetupFamily;
   readonly direction: TradeDirection;
   readonly poiKind: TradePoiKind;
   readonly poiId: string;
@@ -204,8 +239,12 @@ interface MutableSetup {
   readonly hasAbsorption: boolean;
   zone2Entry?: number;
   atrValue?: number;
+  regimeState?: MarketRegimeState;
   runnerBeArmed: boolean;
   trailingStopLoss?: number;
+  partial1rBooked?: boolean;
+  reachedHalfR?: boolean;
+  isRunnerOpen?: boolean;
   readonly formedAt: number;
   readonly formIndex: number;
   status: TradeSetupStatus;
@@ -217,6 +256,36 @@ interface MutableSetup {
   expiredAt?: number;
   resolvedAt?: number;
   realizedR: number | null;
+}
+
+/**
+ * Pure causal setup grade classifier (`"A+" | "A" | "B"`) derived strictly
+ * from attributes known at `formedAt` (score, HTF alignment, regime state, family).
+ */
+export function classifySetupGrade(input: {
+  readonly score: number;
+  readonly htfAligned: boolean;
+  readonly regimeState?: MarketRegimeState;
+  readonly family?: TradeSetupFamily;
+}): SetupGrade {
+  const family = input.family ?? "poi_rejection";
+  const isRanging = input.regimeState === "ranging";
+  if (
+    input.htfAligned &&
+    !isRanging &&
+    (family === "poi_rejection" ? input.score >= 80 : input.score >= 85)
+  ) {
+    return "A+";
+  }
+  if (
+    (input.htfAligned &&
+      input.score >= 65 &&
+      !(isRanging && input.score < 75)) ||
+    (!isRanging && input.score >= 75)
+  ) {
+    return "A";
+  }
+  return "B";
 }
 
 function computeRiskTier(
@@ -256,6 +325,7 @@ function computePositionR(setup: MutableSetup, exitPrice: number): number {
 function toImmutableSetup(s: MutableSetup): TradeSetup {
   return {
     id: s.id,
+    ...(s.family !== undefined ? { family: s.family } : {}),
     direction: s.direction,
     poiKind: s.poiKind,
     poiId: s.poiId,
@@ -290,6 +360,7 @@ function toImmutableSetup(s: MutableSetup): TradeSetup {
     hasAbsorption: s.hasAbsorption,
     ...(s.zone2Entry !== undefined ? { zone2Entry: s.zone2Entry } : {}),
     ...(s.atrValue !== undefined ? { atrValue: s.atrValue } : {}),
+    ...(s.regimeState !== undefined ? { regimeState: s.regimeState } : {}),
     formedAt: s.formedAt,
     formIndex: s.formIndex,
     status: s.status,
@@ -299,6 +370,7 @@ function toImmutableSetup(s: MutableSetup): TradeSetup {
     ...(s.stoppedAt !== undefined ? { stoppedAt: s.stoppedAt } : {}),
     ...(s.expiredAt !== undefined ? { expiredAt: s.expiredAt } : {}),
     ...(s.resolvedAt !== undefined ? { resolvedAt: s.resolvedAt } : {}),
+    ...(s.isRunnerOpen ? { isRunnerOpen: true } : {}),
     realizedR: s.realizedR,
   };
 }
@@ -464,6 +536,8 @@ function buildScoreAndReasons(params: {
   readonly hasVpConfluence?: boolean;
   readonly hasSrConfluence?: boolean;
   readonly hasAbsorption?: boolean;
+  readonly ifvgConfluenceScore?: number;
+  readonly vpPocHvnBonus?: number;
 }): {
   readonly score: number;
   readonly reasons: string[];
@@ -514,12 +588,42 @@ function buildScoreAndReasons(params: {
     score += SCORE_ABS;
     reasons.push("ABS");
   }
+  if (params.ifvgConfluenceScore && params.ifvgConfluenceScore > 0) {
+    score += params.ifvgConfluenceScore;
+    reasons.push("IFVG");
+  }
+  if (params.vpPocHvnBonus && params.vpPocHvnBonus > 0) {
+    score += params.vpPocHvnBonus;
+    reasons.push("VP POC/HVN");
+  }
 
   return {
     score: Math.min(100, score),
     reasons,
     reasonsLine: reasons.join(" · "),
   };
+}
+
+function doesPoiOverlapPocOrHvn(
+  poiLow: number,
+  poiHigh: number,
+  atrVal: number,
+  vp: ReturnType<typeof computeVolumeProfileWindow>,
+  hvnZones: readonly VolumeProfileHvnZone[]
+): boolean {
+  if (!vp || vp.totalVolume <= 0) return false;
+  const tol = 0.5 * atrVal;
+  const lo = poiLow - tol;
+  const hi = poiHigh + tol;
+  if (vp.poc >= lo && vp.poc <= hi) {
+    return true;
+  }
+  for (const hvn of hvnZones) {
+    if (hvn.low <= hi && hvn.high >= lo) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isRejectionCandle(
@@ -653,9 +757,19 @@ function evaluateStopAndTargets(
   tpTradeThroughAtr = 0,
   tpTradeThroughTick = 0,
   internalSwingsAtBar: readonly SwingPoint[] = [],
-  trailRunnerOnSwing = false
+  trailRunnerOnSwing = false,
+  exitOpts: {
+    readonly partial1rBe?: boolean;
+    readonly trailStructureAfterTp1?: boolean;
+    readonly timeStopBars?: number;
+    readonly barIndex?: number;
+  } = {}
 ): boolean {
   const dir = setup.direction;
+  const partial1rBe = exitOpts.partial1rBe ?? false;
+  const trailStructureAfterTp1 = exitOpts.trailStructureAfterTp1 ?? false;
+  const timeStopBars = exitOpts.timeStopBars ?? 0;
+  const barIndex = exitOpts.barIndex ?? setup.formIndex;
   const wantedDir: "bullish" | "bearish" =
     dir === "long" ? "bullish" : "bearish";
   const hasAlignedBosAfterFill = internalBosList.some(
@@ -686,6 +800,37 @@ function evaluateStopAndTargets(
       : null;
 
   if (setup.status === "active") {
+    if (setup.partial1rBooked) {
+      const beLevel = setup.effectiveEntry;
+      const oneRPrice =
+        dir === "long"
+          ? setup.effectiveEntry + setup.risk
+          : setup.effectiveEntry - setup.risk;
+      const hitBe = dir === "long" ? candle.low <= beLevel : candle.high >= beLevel;
+      if (hitBe) {
+        const beFill =
+          dir === "long"
+            ? Math.min(beLevel, candle.open)
+            : Math.max(beLevel, candle.open);
+        setup.realizedR =
+          0.5 * computePositionR(setup, oneRPrice) +
+          0.5 * computePositionR(setup, beFill);
+        setup.status = "tp1";
+        setup.resolvedAt = candle.time;
+        return true;
+      }
+      if (hitTp1) {
+        setup.status = "tp1";
+        setup.tp1At = candle.time;
+        setup.resolvedAt = candle.time;
+        setup.realizedR =
+          0.5 * computePositionR(setup, oneRPrice) +
+          0.5 * computePositionR(setup, setup.tp1);
+        return true;
+      }
+      return false;
+    }
+
     if (hitOriginalSl) {
       // Gap-through stop realism: fill at the worse of stopLoss and candle.open
       const stopFill =
@@ -713,13 +858,25 @@ function evaluateStopAndTargets(
     if (hitTp1) {
       setup.status = "tp1";
       setup.tp1At = candle.time;
+      setup.reachedHalfR = true;
       const r1 = computePositionR(setup, setup.tp1);
-      if (setup.tp2 === null) {
+      if (partial1rBe) {
+        const oneRPrice =
+          dir === "long"
+            ? setup.effectiveEntry + setup.risk
+            : setup.effectiveEntry - setup.risk;
+        const rPartial = computePositionR(setup, oneRPrice);
+        setup.partial1rBooked = true;
+        setup.realizedR = 0.5 * rPartial + 0.5 * r1;
+        setup.resolvedAt = candle.time;
+        return true;
+      }
+      if (setup.tp2 === null && !trailStructureAfterTp1) {
         setup.realizedR = r1;
         setup.resolvedAt = candle.time;
         return true;
       }
-      if (setup.exitMode === "partialBe") {
+      if (trailStructureAfterTp1 || setup.exitMode === "partialBe") {
         setup.runnerBeArmed = true;
       } else if (setup.exitMode === "structureBe") {
         const closeBeyondTp1 =
@@ -728,8 +885,28 @@ function evaluateStopAndTargets(
           setup.runnerBeArmed = true;
         }
       }
+      if (setup.tp2 === null && trailStructureAfterTp1) {
+        setup.isRunnerOpen = true;
+      }
       setup.realizedR = 0.5 * r1;
       return false;
+    }
+
+    if (partial1rBe) {
+      const oneRPrice =
+        dir === "long"
+          ? setup.effectiveEntry + setup.risk
+          : setup.effectiveEntry - setup.risk;
+      const hitOneR =
+        dir === "long" ? candle.high >= oneRPrice : candle.low <= oneRPrice;
+      if (hitOneR) {
+        setup.partial1rBooked = true;
+        setup.runnerBeArmed = true;
+        setup.reachedHalfR = true;
+        setup.tp1At ??= candle.time;
+        setup.realizedR = 0.5 * computePositionR(setup, oneRPrice);
+        return false;
+      }
     }
 
     if (setup.zone2Entry !== undefined && setup.dcaAdds.length === 0) {
@@ -747,14 +924,35 @@ function evaluateStopAndTargets(
         updateEffectiveEntry(setup);
       }
     }
+
+    if (timeStopBars > 0 && setup.filledIndex !== undefined) {
+      const favDist =
+        dir === "long"
+          ? candle.high - setup.effectiveEntry
+          : setup.effectiveEntry - candle.low;
+      if (setup.risk > 0 && favDist / setup.risk >= 0.5) {
+        setup.reachedHalfR = true;
+      }
+      if (!setup.reachedHalfR && barIndex - setup.filledIndex >= timeStopBars) {
+        setup.status = "stopped";
+        setup.stoppedAt = candle.time;
+        setup.resolvedAt = candle.time;
+        setup.realizedR = computePositionR(setup, candle.close);
+        return true;
+      }
+    }
     return false;
   }
 
   if (setup.status === "tp1") {
-    const useBeStop = setup.exitMode !== "structureBe" || setup.runnerBeArmed;
+    const trailActive = trailRunnerOnSwing || trailStructureAfterTp1;
+    const useBeStop =
+      trailStructureAfterTp1 ||
+      setup.exitMode !== "structureBe" ||
+      setup.runnerBeArmed;
     const baseRunnerSl = useBeStop ? setup.effectiveEntry : setup.stopLoss;
     const runnerSl =
-      trailRunnerOnSwing && setup.trailingStopLoss !== undefined
+      trailActive && setup.trailingStopLoss !== undefined
         ? dir === "long"
           ? Math.max(baseRunnerSl, setup.trailingStopLoss)
           : Math.min(baseRunnerSl, setup.trailingStopLoss)
@@ -770,12 +968,14 @@ function evaluateStopAndTargets(
         0.5 * computePositionR(setup, setup.tp1) +
         0.5 * computePositionR(setup, runnerStopFill);
       setup.resolvedAt = candle.time;
+      setup.isRunnerOpen = undefined;
       return true;
     }
     if (hitTp2Price !== null) {
       setup.status = "tp2";
       setup.tp2At = candle.time;
       setup.resolvedAt = candle.time;
+      setup.isRunnerOpen = undefined;
       const r1 = computePositionR(setup, setup.tp1);
       const r2 = computePositionR(setup, hitTp2Price);
       setup.realizedR = 0.5 * r1 + 0.5 * r2;
@@ -788,7 +988,7 @@ function evaluateStopAndTargets(
         setup.runnerBeArmed = true;
       }
     }
-    if (trailRunnerOnSwing) {
+    if (trailActive) {
       for (const sw of internalSwingsAtBar) {
         if (setup.filledAt !== undefined && sw.pivotTime <= setup.filledAt) {
           continue;
@@ -822,6 +1022,7 @@ export interface TradeSetupEngineInputs {
   readonly majorSweeps: readonly LiquiditySweepRecord[];
   readonly internalSweeps: readonly LiquiditySweepRecord[];
   readonly fvgs: readonly FvgZone[];
+  readonly ifvgs?: readonly IfvgZone[];
   readonly orderBlocks: readonly OrderBlock[];
   readonly breakers: readonly BreakerBlock[];
   readonly liquidityLevels: readonly LiquidityLevel[];
@@ -983,9 +1184,134 @@ export function detectTradeSetupsWithDiagnostics(
     0,
     config.setupDailyLossLimitR ?? DEFAULT_ENGINE_CONFIG.setupDailyLossLimitR
   );
+  const regimeFilter: TradeRegimeFilterMode =
+    config.setupRegimeFilter ?? DEFAULT_ENGINE_CONFIG.setupRegimeFilter;
+  const regimeAdxPeriod = Math.max(
+    2,
+    Math.floor(
+      config.setupRegimeAdxPeriod ?? DEFAULT_ENGINE_CONFIG.setupRegimeAdxPeriod
+    )
+  );
+  const regimeAdxMin = Math.max(
+    0,
+    config.setupRegimeAdxMin ?? DEFAULT_ENGINE_CONFIG.setupRegimeAdxMin
+  );
+  const regimeAtrWindow = Math.max(
+    1,
+    Math.floor(
+      config.setupRegimeAtrWindow ?? DEFAULT_ENGINE_CONFIG.setupRegimeAtrWindow
+    )
+  );
+  const regimeAtrMinPct = Math.max(
+    0,
+    config.setupRegimeAtrMinPct ?? DEFAULT_ENGINE_CONFIG.setupRegimeAtrMinPct
+  );
+  const regimeAdxSeries =
+    regimeFilter !== "off"
+      ? computeAdxSeries(candles, regimeAdxPeriod)
+      : undefined;
+  const rawFamilies =
+    config.setupFamilies && config.setupFamilies.length > 0
+      ? config.setupFamilies
+      : DEFAULT_ENGINE_CONFIG.setupFamilies;
+  const enabledFamilies: TradeSetupFamily[] = [];
+  for (const f of rawFamilies) {
+    if (!enabledFamilies.includes(f)) {
+      enabledFamilies.push(f);
+    }
+  }
+  if (enabledFamilies.length === 0) {
+    enabledFamilies.push("poi_rejection");
+  }
+  const hasPoiRejectionFamily = enabledFamilies.includes("poi_rejection");
+  const hasTrendPullbackFamily = enabledFamilies.includes("trend_pullback");
+  const hasBreakoutRetestFamily = enabledFamilies.includes("breakout_retest");
+  const isDefaultFamilyOnly =
+    enabledFamilies.length === 1 && enabledFamilies[0] === "poi_rejection";
+  const useIfvgPoi =
+    config.setupUseIfvgPoi ?? DEFAULT_ENGINE_CONFIG.setupUseIfvgPoi;
+  const ifvgConfluenceScore = Math.max(
+    0,
+    config.setupIfvgConfluenceScore ??
+      DEFAULT_ENGINE_CONFIG.setupIfvgConfluenceScore
+  );
+  const minRelVolume = Math.max(
+    0,
+    config.setupMinRelVolume ?? DEFAULT_ENGINE_CONFIG.setupMinRelVolume
+  );
+  const vpConfluence =
+    config.setupVpConfluence ?? DEFAULT_ENGINE_CONFIG.setupVpConfluence;
+  const vpConfluenceScore = Math.max(
+    0,
+    config.setupVpConfluenceScore ?? DEFAULT_ENGINE_CONFIG.setupVpConfluenceScore
+  );
+  const effectiveVpBonus = vpConfluence
+    ? vpConfluenceScore > 0
+      ? vpConfluenceScore
+      : 10
+    : vpConfluenceScore;
+  const avoidLowVolumeNodeTp =
+    config.setupAvoidLowVolumeNodeTp ??
+    DEFAULT_ENGINE_CONFIG.setupAvoidLowVolumeNodeTp;
+  const partial1rBe =
+    config.setupPartial1rBe ?? DEFAULT_ENGINE_CONFIG.setupPartial1rBe;
+  const trailStructureAfterTp1 =
+    config.setupTrailStructureAfterTp1 ??
+    DEFAULT_ENGINE_CONFIG.setupTrailStructureAfterTp1;
+  const timeStopBars = Math.max(
+    0,
+    Math.floor(
+      config.setupTimeStopBars ?? DEFAULT_ENGINE_CONFIG.setupTimeStopBars
+    )
+  );
+  const shockBlackoutAtrMult = Math.max(
+    0,
+    config.setupShockBlackoutAtrMult ??
+      DEFAULT_ENGINE_CONFIG.setupShockBlackoutAtrMult
+  );
+  const shockBlackoutBars = Math.max(
+    0,
+    Math.floor(
+      config.setupShockBlackoutBars ??
+        DEFAULT_ENGINE_CONFIG.setupShockBlackoutBars
+    )
+  );
+  const newsBlackoutWindowsUtc =
+    config.newsBlackoutWindowsUtc ??
+    DEFAULT_ENGINE_CONFIG.newsBlackoutWindowsUtc;
+  const newsBlackoutMinutes = Math.max(
+    0,
+    config.newsBlackoutMinutes ?? DEFAULT_ENGINE_CONFIG.newsBlackoutMinutes
+  );
+  const newsBlackoutHalfSec =
+    newsBlackoutWindowsUtc.length > 0
+      ? (newsBlackoutMinutes > 0 ? newsBlackoutMinutes : 60) * 60
+      : 0;
+  let lastCausalBlackoutShockIdx = -1;
   const vpLookbackCandles =
     config.vpLookbackCandles ?? DEFAULT_ENGINE_CONFIG.vpLookbackCandles;
   const vpBins = config.vpBins ?? DEFAULT_ENGINE_CONFIG.vpBins;
+
+  const volSma20: number[] = [];
+  if (minRelVolume > 0) {
+    let runningVol = 0;
+    for (let idx = 0; idx < candles.length; idx++) {
+      const curVol = Math.max(0, candles[idx]?.volume ?? 0);
+      runningVol += curVol;
+      if (idx >= 20) {
+        runningVol -= Math.max(0, candles[idx - 20]?.volume ?? 0);
+      }
+      const count = Math.min(idx + 1, 20);
+      volSma20.push(count > 0 ? runningVol / count : 0);
+    }
+  }
+  const passesMinRelVolume = (barIdx: number): boolean => {
+    if (minRelVolume <= 0) return true;
+    const bar = candles[barIdx];
+    const avg = volSma20[barIdx] ?? 0;
+    if (!bar || avg <= 0) return false;
+    return Math.max(0, bar.volume) >= minRelVolume * avg;
+  };
   const maxConcurrentTrades = Math.max(
     1,
     Math.floor(config.setupMaxConcurrentTrades ?? 1)
@@ -1147,6 +1473,48 @@ export function detectTradeSetupsWithDiagnostics(
       originTime: fvg.startTime - barStep,
     });
   }
+  const ifvgConfluenceTimeline: PoiCandidate[] = [];
+  if ((useIfvgPoi || ifvgConfluenceScore > 0) && inputs.ifvgs) {
+    for (const z of inputs.ifvgs) {
+      const formBarIdx = timeToIndex.get(z.formedAt) ?? z.formIndex;
+      const originStartTime =
+        candles[Math.max(0, formBarIdx - 2)]?.time ?? z.startTime;
+      const legExt = computeLegExtremes(
+        originStartTime,
+        z.formedAt,
+        z.low,
+        z.high
+      );
+      const ifvgAtr = atr[formBarIdx] ?? 0;
+      const initialAtrRatio =
+        ifvgAtr > 0 ? (z.high - z.low) / ifvgAtr : Number.POSITIVE_INFINITY;
+      const makeIfvgCandidate = (): PoiCandidate => ({
+        kind: "ifvg",
+        id: z.id,
+        direction: z.direction,
+        initialLow: z.low,
+        initialHigh: z.high,
+        low: z.low,
+        high: z.high,
+        legOriginLow: legExt.low,
+        legOriginHigh: legExt.high,
+        formedAt: z.formedAt,
+        formBarIdx,
+        initialAtrRatio,
+        ...(z.invalidatedAt !== undefined ? { goneAt: z.invalidatedAt } : {}),
+        hasValidBonus: false,
+        hasDisplacementOrigin: false,
+        originTime: originStartTime,
+      });
+      if (useIfvgPoi) {
+        pois.push(makeIfvgCandidate());
+      }
+      if (ifvgConfluenceScore > 0) {
+        ifvgConfluenceTimeline.push(makeIfvgCandidate());
+      }
+    }
+    ifvgConfluenceTimeline.sort((a, b) => a.formedAt - b.formedAt);
+  }
   pois.sort((a, b) => a.formedAt - b.formedAt);
 
   // Build sweep & CHoCH prerequisite timeline sorted by formedAt
@@ -1206,9 +1574,9 @@ export function detectTradeSetupsWithDiagnostics(
   }
   triggers.sort((a, b) => a.index - b.index || a.time - b.time);
 
-  // Index internal swings by confirmIndex for H5 trailing runner stop
+  // Index internal swings by confirmIndex for H5 / H18 trailing runner stop
   const internalSwingsByConfirmIdx = new Map<number, SwingPoint[]>();
-  if (trailRunnerOnSwing) {
+  if (trailRunnerOnSwing || trailStructureAfterTp1) {
     for (const sw of inputs.internalSwings) {
       const idx = timeToIndex.get(sw.formedAt) ?? sw.confirmIndex;
       const list = internalSwingsByConfirmIdx.get(idx);
@@ -1286,11 +1654,32 @@ export function detectTradeSetupsWithDiagnostics(
   const allSetups: MutableSetup[] = [];
   const openSetups: MutableSetup[] = [];
   const activePois: PoiCandidate[] = [];
+  const activeIfvgConfluence: PoiCandidate[] = [];
   const activeTargets: TargetCandidate[] = [];
   const activeSrZones: SrZone[] = [];
   const triggeredPoiIds = new Set<string>();
+  const triggeredPullbackPoiIds = new Set<string>();
+  const triggeredOteIds = new Set<string>();
+  interface SrBreakoutWatcher {
+    readonly key: string;
+    readonly zoneId: string;
+    readonly direction: TradeDirection;
+    readonly zoneLow: number;
+    readonly zoneHigh: number;
+    readonly breakBarIdx: number;
+    readonly breakTime: number;
+    readonly breakAtr: number;
+    readonly breakClose: number;
+    readonly zoneStrength: number;
+    readonly expiresBarIdx: number;
+    used: boolean;
+    invalidated: boolean;
+  }
+  const srWatchers: SrBreakoutWatcher[] = [];
+  const srWatcherKeys = new Set<string>();
 
   let poiPtr = 0;
+  let ifvgConfPtr = 0;
   let targetPtr = 0;
   let srPtr = 0;
   let triggerPtr = 0;
@@ -1299,6 +1688,7 @@ export function detectTradeSetupsWithDiagnostics(
   let absStartPtr = 0;
 
   let currentMajorBreak: StructureBreak | null = null;
+  let latestMajorBos: StructureBreak | null = null;
   let currentPd: PremiumDiscountRange | null = null;
   let lastBullTriggerIdx = -1;
   let lastBearTriggerIdx = -1;
@@ -1354,6 +1744,18 @@ export function detectTradeSetupsWithDiagnostics(
   for (let i = 0; i < candles.length; i++) {
     const candle = candles[i];
     if (!candle) continue;
+    if (shockBlackoutAtrMult > 0 && shockBlackoutBars > 0) {
+      const atrNow = atr[i] ?? 0;
+      if (atrNow > 0) {
+        const trNow = candleTrueRange(
+          candle,
+          i > 0 ? candles[i - 1] : undefined
+        );
+        if (trNow >= shockBlackoutAtrMult * atrNow) {
+          lastCausalBlackoutShockIdx = i;
+        }
+      }
+    }
     const barDay = Math.floor(candle.time / 86400);
     if (barDay !== circuit.currentUtcDay) {
       circuit.currentUtcDay = barDay;
@@ -1455,7 +1857,13 @@ export function detectTradeSetupsWithDiagnostics(
             tpTradeThroughAtr,
             tpTradeThroughTick,
             internalSwingsByConfirmIdx.get(i) ?? [],
-            trailRunnerOnSwing
+            trailRunnerOnSwing,
+            {
+              partial1rBe,
+              trailStructureAfterTp1,
+              timeStopBars,
+              barIndex: i,
+            }
           );
           if (done) {
             recordClosedOutcome(setup, i, candle.time);
@@ -1539,7 +1947,13 @@ export function detectTradeSetupsWithDiagnostics(
         tpTradeThroughAtr,
         tpTradeThroughTick,
         internalSwingsByConfirmIdx.get(i) ?? [],
-        trailRunnerOnSwing
+        trailRunnerOnSwing,
+        {
+          partial1rBe,
+          trailStructureAfterTp1,
+          timeStopBars,
+          barIndex: i,
+        }
       );
       if (done) {
         recordClosedOutcome(setup, i, candle.time);
@@ -1553,7 +1967,13 @@ export function detectTradeSetupsWithDiagnostics(
       (sortedMajorBreaks[breakPtr]?.formedAt ?? Number.POSITIVE_INFINITY) <=
         candle.time
     ) {
-      currentMajorBreak = sortedMajorBreaks[breakPtr] ?? currentMajorBreak;
+      const brk = sortedMajorBreaks[breakPtr];
+      if (brk) {
+        currentMajorBreak = brk;
+        if (brk.type === "BOS") {
+          latestMajorBos = brk;
+        }
+      }
       breakPtr += 1;
     }
 
@@ -1637,6 +2057,25 @@ export function detectTradeSetupsWithDiagnostics(
       }
     }
 
+    if (ifvgConfluenceScore > 0) {
+      while (
+        ifvgConfPtr < ifvgConfluenceTimeline.length &&
+        (ifvgConfluenceTimeline[ifvgConfPtr]?.formedAt ??
+          Number.POSITIVE_INFINITY) < candle.time
+      ) {
+        const z = ifvgConfluenceTimeline[ifvgConfPtr];
+        if (z) activeIfvgConfluence.push(z);
+        ifvgConfPtr += 1;
+      }
+      for (let idx = activeIfvgConfluence.length - 1; idx >= 0; idx--) {
+        const z = activeIfvgConfluence[idx];
+        if (!z) continue;
+        if (z.goneAt !== undefined && z.goneAt <= candle.time) {
+          activeIfvgConfluence.splice(idx, 1);
+        }
+      }
+    }
+
     while (
       srPtr < sortedSrZones.length &&
       (sortedSrZones[srPtr]?.formIndex ?? Number.POSITIVE_INFINITY) <= i
@@ -1667,6 +2106,81 @@ export function detectTradeSetupsWithDiagnostics(
       (absorptions[absStartPtr]?.candleIndex ?? Number.POSITIVE_INFINITY) < i - 2
     ) {
       absStartPtr += 1;
+    }
+
+    if (hasBreakoutRetestFamily) {
+      const curAtr = atr[i] ?? 0;
+      const prevBar = i > 0 ? candles[i - 1] : undefined;
+      for (const w of srWatchers) {
+        if (w.used || w.invalidated) continue;
+        if (i > w.expiresBarIdx) {
+          w.invalidated = true;
+          continue;
+        }
+        const failDist = curAtr > 0 ? 0.35 * curAtr : 0;
+        if (
+          (w.direction === "long" && candle.close < w.zoneLow - failDist) ||
+          (w.direction === "short" && candle.close > w.zoneHigh + failDist)
+        ) {
+          w.invalidated = true;
+        }
+      }
+      if (prevBar && curAtr > 0) {
+        const breakPad = 0.35 * curAtr;
+        const nearPad = 0.1 * curAtr;
+        for (const z of activeSrZones) {
+          if (z.formedAt >= candle.time) continue;
+          if (
+            prevBar.close <= z.high + nearPad &&
+            candle.close > z.high + breakPad &&
+            candle.close > candle.open
+          ) {
+            const key = `${z.id}:long`;
+            if (!srWatcherKeys.has(key)) {
+              srWatcherKeys.add(key);
+              srWatchers.push({
+                key,
+                zoneId: z.id,
+                direction: "long",
+                zoneLow: z.low,
+                zoneHigh: z.high,
+                breakBarIdx: i,
+                breakTime: candle.time,
+                breakAtr: curAtr,
+                breakClose: candle.close,
+                zoneStrength: z.strength,
+                expiresBarIdx: i + 30,
+                used: false,
+                invalidated: false,
+              });
+            }
+          } else if (
+            prevBar.close >= z.low - nearPad &&
+            candle.close < z.low - breakPad &&
+            candle.close < candle.open
+          ) {
+            const key = `${z.id}:short`;
+            if (!srWatcherKeys.has(key)) {
+              srWatcherKeys.add(key);
+              srWatchers.push({
+                key,
+                zoneId: z.id,
+                direction: "short",
+                zoneLow: z.low,
+                zoneHigh: z.high,
+                breakBarIdx: i,
+                breakTime: candle.time,
+                breakAtr: curAtr,
+                breakClose: candle.close,
+                zoneStrength: z.strength,
+                expiresBarIdx: i + 30,
+                used: false,
+                invalidated: false,
+              });
+            }
+          }
+        }
+      }
     }
 
     // 3. Evaluate DCA triggers on active trades (Strict: internal CHoCH in drawdown -> next open; Legacy: deeper POI)
@@ -1782,6 +2296,30 @@ export function detectTradeSetupsWithDiagnostics(
       continue;
     }
 
+    if (
+      shockBlackoutAtrMult > 0 &&
+      shockBlackoutBars > 0 &&
+      lastCausalBlackoutShockIdx >= 0 &&
+      i - lastCausalBlackoutShockIdx <= shockBlackoutBars
+    ) {
+      funnel.blockedByShock += 1;
+      continue;
+    }
+
+    if (newsBlackoutHalfSec > 0 && newsBlackoutWindowsUtc.length > 0) {
+      let inNewsBlackout = false;
+      for (const evtSec of newsBlackoutWindowsUtc) {
+        if (Math.abs(candle.time - evtSec) <= newsBlackoutHalfSec) {
+          inNewsBlackout = true;
+          break;
+        }
+      }
+      if (inNewsBlackout) {
+        funnel.blockedByShock += 1;
+        continue;
+      }
+    }
+
     if (minAtrPct > 0 || maxAtrPct > 0 || maxBarRangeAtr > 0) {
       const regAtr = atr[i] ?? 0;
       const atrPct = candle.close > 0 ? regAtr / candle.close : 0;
@@ -1797,13 +2335,200 @@ export function detectTradeSetupsWithDiagnostics(
       }
     }
 
+    let barRegime: MarketRegimeSnapshot | null = null;
+    if (regimeFilter !== "off") {
+      barRegime = classifyMarketRegimeAt({
+        candles,
+        atr,
+        index: i,
+        adxSeries: regimeAdxSeries,
+        activeHtfOverlays,
+        ltfLabels: inputs.structureLabels,
+        ltfMajorBreaks: inputs.majorBreaks,
+        config: {
+          adxPeriod: regimeAdxPeriod,
+          adxMin: regimeAdxMin,
+          atrWindow: regimeAtrWindow,
+          atrMinPct: regimeAtrMinPct,
+        },
+      });
+      if (regimeFilter === "trend_only" && barRegime.state !== "trending") {
+        funnel.blockedByShock += 1;
+        continue;
+      }
+      if (regimeFilter === "range_only" && barRegime.state !== "ranging") {
+        funnel.blockedByShock += 1;
+        continue;
+      }
+    }
+
+    const countOpenSlots = (): number => {
+      let c = 0;
+      for (const s of openSetups) {
+        if (s.status === "pending" || s.status === "active") c += 1;
+      }
+      return c;
+    };
+
+    const isAdaptiveRanging =
+      regimeFilter === "adaptive" && barRegime?.state === "ranging";
+    const effectiveMinRr = isAdaptiveRanging
+      ? Math.max(minRr + 0.5, 2.5)
+      : minRr;
+    const effectiveMinScore = isAdaptiveRanging
+      ? Math.max(minScore + 15, 75)
+      : minScore;
+    const DEDUPE_BAR_WINDOW = 10;
+
+    const hasDuplicateSetupInWindow = (
+      dir: TradeDirection,
+      zoneLow: number,
+      zoneHigh: number,
+      poiId: string,
+      atrValForTol: number,
+      currentFam: TradeSetupFamily
+    ): boolean => {
+      const tol = Math.max(atrValForTol * 0.5, zoneLow * 0.002);
+      for (let idx = allSetups.length - 1; idx >= 0; idx--) {
+        const prev = allSetups[idx];
+        if (!prev) continue;
+        const prevFam = prev.family ?? "poi_rejection";
+        if (prevFam === currentFam && prev.poiId !== poiId) {
+          continue;
+        }
+        const activeOrRecent =
+          i - prev.formIndex <= DEDUPE_BAR_WINDOW ||
+          prev.status === "pending" ||
+          prev.status === "active";
+        if (!activeOrRecent) continue;
+        if (prev.direction !== dir) continue;
+        if (
+          prev.poiId === poiId ||
+          (zoneLow <= prev.poiHigh + tol && zoneHigh >= prev.poiLow - tol)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const selectTpTargetsForCandidate = (
+      tradeDir: TradeDirection,
+      entry: number,
+      risk: number,
+      vp: ReturnType<typeof computeVolumeProfileWindow>,
+      hvnZones: readonly VolumeProfileHvnZone[]
+    ): { readonly tp1: number; readonly tp2: number | null } | null => {
+      const targetSide = tradeDir === "long" ? "high" : "low";
+      const structuralPrices: number[] = [];
+      for (const tgt of activeTargets) {
+        if (tgt.side !== targetSide) continue;
+        const dist = tradeDir === "long" ? tgt.price - entry : entry - tgt.price;
+        if (dist >= risk) {
+          structuralPrices.push(tgt.price);
+        }
+      }
+      const vpMagnetPrices: number[] = [];
+      if (useHybridConfluence && vp !== null) {
+        const vpTargets =
+          tradeDir === "long" ? [vp.poc, vp.vah] : [vp.poc, vp.val];
+        for (const p of vpTargets) {
+          const untouched =
+            tradeDir === "long" ? p > candle.high : p < candle.low;
+          const dist = tradeDir === "long" ? p - entry : entry - p;
+          if (untouched && dist >= risk) {
+            vpMagnetPrices.push(p);
+          }
+        }
+      }
+      if (structuralPrices.length === 0 && vpMagnetPrices.length === 0) {
+        return null;
+      }
+
+      structuralPrices.sort((a, b) => (tradeDir === "long" ? a - b : b - a));
+      vpMagnetPrices.sort((a, b) => (tradeDir === "long" ? a - b : b - a));
+
+      let finalTp1: number;
+      let finalTp2: number | null;
+      if (exitMode === "singleTp") {
+        const tp1 =
+          structuralPrices.find(
+            (p) => Math.abs(p - entry) / risk >= effectiveMinRr
+          ) ??
+          vpMagnetPrices.find(
+            (p) => Math.abs(p - entry) / risk >= effectiveMinRr
+          );
+        if (tp1 === undefined) return null;
+        finalTp1 = tp1;
+        finalTp2 = null;
+      } else {
+        const structTp1 = structuralPrices.find(
+          (p) => Math.abs(p - entry) / risk >= 1.5
+        );
+        const tp1 =
+          structTp1 ??
+          vpMagnetPrices.find((p) => Math.abs(p - entry) / risk >= 1.5);
+        if (tp1 === undefined) return null;
+        finalTp1 = tp1;
+
+        const firstRr = Math.abs(finalTp1 - entry) / risk;
+        const tp1Dist = Math.abs(finalTp1 - entry);
+        const minTp2Rr = Math.max(effectiveMinRr, firstRr + 0.75);
+        const combinedTargets = [...structuralPrices, ...vpMagnetPrices].sort(
+          (a, b) => (tradeDir === "long" ? a - b : b - a)
+        );
+        finalTp2 = null;
+        for (const p of combinedTargets) {
+          const pDist = Math.abs(p - entry);
+          if (pDist > tp1Dist + 1e-9 && pDist / risk >= minTp2Rr) {
+            finalTp2 = p;
+            break;
+          }
+        }
+        if (finalTp2 === null && firstRr < effectiveMinRr) {
+          return null;
+        }
+      }
+
+      if (avoidLowVolumeNodeTp && vp !== null && hvnZones.length > 0) {
+        const blockingHvns = hvnZones
+          .filter((z) =>
+            tradeDir === "long"
+              ? z.low > entry && z.high < finalTp1 - 1e-9
+              : z.high < entry && z.low > finalTp1 + 1e-9
+          )
+          .sort((a, b) =>
+            tradeDir === "long" ? a.low - b.low : b.high - a.high
+          );
+        const firstWall = blockingHvns[0];
+        if (firstWall) {
+          const preHvnPrice =
+            tradeDir === "long" ? firstWall.low : firstWall.high;
+          const preHvnRr = Math.abs(preHvnPrice - entry) / risk;
+          if (preHvnRr < effectiveMinRr) {
+            return null;
+          }
+          finalTp1 = preHvnPrice;
+          if (finalTp2 !== null) {
+            const minTp2AfterSnap = Math.max(effectiveMinRr, preHvnRr + 0.75);
+            if (Math.abs(finalTp2 - entry) / risk < minTp2AfterSnap) {
+              finalTp2 = null;
+            }
+          }
+        }
+      }
+
+      return { tp1: finalTp1, tp2: finalTp2 };
+    };
+
+    const runPoiRejection = (): void => {
     if (majorTrend !== "bullish" && majorTrend !== "bearish") {
       funnel.noMajorTrend += 1;
-      continue;
+      return;
     }
     if (!currentPd) {
       funnel.notInPdZone += 1;
-      continue;
+      return;
     }
 
     const tradeDir: TradeDirection =
@@ -1814,14 +2539,14 @@ export function detectTradeSetupsWithDiagnostics(
         : candle.close > currentPd.equilibrium;
     if (!inPdZone) {
       funnel.notInPdZone += 1;
-      continue;
+      return;
     }
 
     const lastTrigIdx =
       majorTrend === "bullish" ? lastBullTriggerIdx : lastBearTriggerIdx;
     if (lastTrigIdx < 0 || i - lastTrigIdx > triggerLookbackBars) {
       funnel.noRecentTrigger += 1;
-      continue;
+      return;
     }
 
     const lastSwpIdx =
@@ -1831,9 +2556,10 @@ export function detectTradeSetupsWithDiagnostics(
 
     // Pick best matching active POI touched (and in strict mode, confirmed by rejection candle)
     const poiPriority: Record<TradePoiKind, number> = {
-      ob: 3,
-      breaker: 2,
-      fvg: 1,
+      ob: 4,
+      breaker: 3,
+      fvg: 2,
+      ifvg: 1,
     };
     let touchedAnyPoi = false;
     let chosenPoi: PoiCandidate | null = null;
@@ -1879,11 +2605,15 @@ export function detectTradeSetupsWithDiagnostics(
     }
     if (!touchedAnyPoi) {
       funnel.noTouchedPoi += 1;
-      continue;
+      return;
     }
     if (!chosenPoi) {
       funnel.failedRejection += 1;
-      continue;
+      return;
+    }
+    if (!passesMinRelVolume(i)) {
+      funnel.failedRejection += 1;
+      return;
     }
 
     const atrVal = atr[i] ?? 0;
@@ -1911,27 +2641,43 @@ export function detectTradeSetupsWithDiagnostics(
     const risk = tradeDir === "long" ? entry - stopLoss : stopLoss - entry;
     if (risk <= 0 || !Number.isFinite(risk) || risk < minRiskPct * entry) {
       funnel.riskTooSmall += 1;
-      continue;
+      return;
     }
     if (strictMode && (atrVal <= 0 || risk > maxRiskAtr * atrVal)) {
       funnel.riskTooLarge += 1;
-      continue;
+      return;
     }
 
     // Lazy hybrid confluences (computed only after cheap filters pass, strictly up to bar i)
-    const vp = useHybridConfluence
+    const needVp =
+      useHybridConfluence || effectiveVpBonus > 0 || avoidLowVolumeNodeTp;
+    const vp = needVp
       ? computeVolumeProfileWindow(candles, i, vpLookbackCandles, vpBins)
       : null;
+    const hvnZones =
+      vp !== null && (effectiveVpBonus > 0 || avoidLowVolumeNodeTp)
+        ? extractVolumeProfileHvnZones(vp)
+        : [];
 
-    let hasVpConfluence = false;
+    let hasLegacyVpConfluence = false;
     if (useHybridConfluence && vp !== null) {
       const vpTol = 0.5 * atrVal;
       const nearPoi = (price: number) =>
         price >= chosenPoi.low - vpTol && price <= chosenPoi.high + vpTol;
-      hasVpConfluence =
+      hasLegacyVpConfluence =
         nearPoi(vp.poc) ||
         (tradeDir === "long" ? nearPoi(vp.val) : nearPoi(vp.vah));
     }
+    const hasPocOrHvnOverlap =
+      effectiveVpBonus > 0 &&
+      doesPoiOverlapPocOrHvn(
+        chosenPoi.low,
+        chosenPoi.high,
+        atrVal,
+        vp,
+        hvnZones
+      );
+    const hasVpConfluence = hasLegacyVpConfluence || hasPocOrHvnOverlap;
 
     let hasSrConfluence = false;
     if (useHybridConfluence) {
@@ -1959,78 +2705,18 @@ export function detectTradeSetupsWithDiagnostics(
       }
     }
 
-    // Find unconsumed opposing structural targets first; keep untouched causal VP magnets
-    // strictly as fallback TP1 (when no structural TP1 qualifies) or extended TP2 beyond TP1.
-    const targetSide = tradeDir === "long" ? "high" : "low";
-    const structuralPrices: number[] = [];
-    for (const tgt of activeTargets) {
-      if (tgt.side !== targetSide) continue;
-      const dist = tradeDir === "long" ? tgt.price - entry : entry - tgt.price;
-      if (dist >= risk) {
-        structuralPrices.push(tgt.price);
-      }
-    }
-    const vpMagnetPrices: number[] = [];
-    if (useHybridConfluence && vp !== null) {
-      const vpTargets =
-        tradeDir === "long" ? [vp.poc, vp.vah] : [vp.poc, vp.val];
-      for (const p of vpTargets) {
-        const untouched =
-          tradeDir === "long" ? p > candle.high : p < candle.low;
-        const dist = tradeDir === "long" ? p - entry : entry - p;
-        if (untouched && dist >= risk) {
-          vpMagnetPrices.push(p);
-        }
-      }
-    }
-    if (structuralPrices.length === 0 && vpMagnetPrices.length === 0) {
+    const pickedTp = selectTpTargetsForCandidate(
+      tradeDir,
+      entry,
+      risk,
+      vp,
+      hvnZones
+    );
+    if (!pickedTp) {
       funnel.noTargetOrLowRr += 1;
-      continue;
+      return;
     }
-
-    structuralPrices.sort((a, b) => (tradeDir === "long" ? a - b : b - a));
-    vpMagnetPrices.sort((a, b) => (tradeDir === "long" ? a - b : b - a));
-
-    let tp1: number | undefined;
-    let tp2: number | null = null;
-
-    if (exitMode === "singleTp") {
-      tp1 =
-        structuralPrices.find((p) => Math.abs(p - entry) / risk >= minRr) ??
-        vpMagnetPrices.find((p) => Math.abs(p - entry) / risk >= minRr);
-      if (tp1 === undefined) {
-        funnel.noTargetOrLowRr += 1;
-        continue;
-      }
-    } else {
-      const structTp1 = structuralPrices.find(
-        (p) => Math.abs(p - entry) / risk >= 1.5
-      );
-      tp1 =
-        structTp1 ??
-        vpMagnetPrices.find((p) => Math.abs(p - entry) / risk >= 1.5);
-      if (tp1 === undefined) {
-        funnel.noTargetOrLowRr += 1;
-        continue;
-      }
-      const firstRr = Math.abs(tp1 - entry) / risk;
-      const tp1Dist = Math.abs(tp1 - entry);
-      const minTp2Rr = Math.max(minRr, firstRr + 0.75);
-      const combinedTargets = [...structuralPrices, ...vpMagnetPrices].sort(
-        (a, b) => (tradeDir === "long" ? a - b : b - a)
-      );
-      for (const p of combinedTargets) {
-        const pDist = Math.abs(p - entry);
-        if (pDist > tp1Dist + 1e-9 && pDist / risk >= minTp2Rr) {
-          tp2 = p;
-          break;
-        }
-      }
-      if (tp2 === null && firstRr < minRr) {
-        funnel.noTargetOrLowRr += 1;
-        continue;
-      }
-    }
+    const { tp1, tp2 } = pickedTp;
 
     const tp1Rr = Math.abs(tp1 - entry) / risk;
     const tp2Rr = tp2 !== null ? Math.abs(tp2 - entry) / risk : null;
@@ -2040,14 +2726,14 @@ export function detectTradeSetupsWithDiagnostics(
       const estWinCost = computeEstimatedWinCostR(entry, risk, costRatePerSide);
       if (tp1Rr - estWinCost < minNetRr) {
         funnel.noTargetOrLowRr += 1;
-        continue;
+        return;
       }
     }
 
     const inKillZone = isInsideKillZone(inputs.killZones, candle.time);
     if (requireKillZone && !inKillZone) {
       funnel.failedKillZone += 1;
-      continue;
+      return;
     }
 
     const htfEval = htfContext
@@ -2064,7 +2750,7 @@ export function detectTradeSetupsWithDiagnostics(
       : { passed: true, htfAligned: false };
     if (!htfEval.passed) {
       funnel.failedHtf += 1;
-      continue;
+      return;
     }
 
     const inOteZone =
@@ -2082,6 +2768,21 @@ export function detectTradeSetupsWithDiagnostics(
         dispWindowSec
       );
 
+    let hasIfvgConfluence = false;
+    if (ifvgConfluenceScore > 0) {
+      for (const z of activeIfvgConfluence) {
+        if (z.direction !== majorTrend) continue;
+        if (!isPoiEligibleForSetup(z, fvgMaxMitigationPct)) continue;
+        if (poiMaxAgeBars > 0 && z.formBarIdx >= 0 && i - z.formBarIdx > poiMaxAgeBars) {
+          continue;
+        }
+        if (chosenPoi.low <= z.high && chosenPoi.high >= z.low) {
+          hasIfvgConfluence = true;
+          break;
+        }
+      }
+    }
+
     const scored = buildScoreAndReasons({
       direction: tradeDir,
       poiKind: chosenPoi.kind,
@@ -2092,17 +2793,29 @@ export function detectTradeSetupsWithDiagnostics(
       inOteZone,
       inKillZone,
       hasDisplacement,
-      hasVpConfluence,
+      hasVpConfluence: hasLegacyVpConfluence,
       hasSrConfluence,
       hasAbsorption,
+      ...(hasIfvgConfluence ? { ifvgConfluenceScore } : {}),
+      ...(hasPocOrHvnOverlap ? { vpPocHvnBonus: effectiveVpBonus } : {}),
     });
 
     const potentialMaxScore = htfContext
       ? scored.score
       : Math.min(100, scored.score + SCORE_HTF);
-    if (minScore > 0 && potentialMaxScore < minScore) {
+    const adaptiveConfluenceOk =
+      !isAdaptiveRanging ||
+      (hasSweep &&
+        (useHybridConfluence
+          ? hasVpConfluence || hasSrConfluence || hasAbsorption
+          : chosenPoi.hasValidBonus));
+    if (!adaptiveConfluenceOk) {
       funnel.lowScore += 1;
-      continue;
+      return;
+    }
+    if (effectiveMinScore > 0 && potentialMaxScore < effectiveMinScore) {
+      funnel.lowScore += 1;
+      return;
     }
 
     let zone2Entry: number | undefined;
@@ -2148,6 +2861,7 @@ export function detectTradeSetupsWithDiagnostics(
     triggeredPoiIds.add(chosenPoi.id);
     const setup: MutableSetup = {
       id: `setup:${tradeDir}:${chosenPoi.id}:${String(candle.time)}`,
+      ...(!isDefaultFamilyOnly ? { family: "poi_rejection" as const } : {}),
       direction: tradeDir,
       poiKind: chosenPoi.kind,
       poiId: chosenPoi.id,
@@ -2185,6 +2899,7 @@ export function detectTradeSetupsWithDiagnostics(
       hasAbsorption,
       ...(zone2Entry !== undefined ? { zone2Entry } : {}),
       atrValue: atrVal,
+      ...(barRegime !== null ? { regimeState: barRegime.state } : {}),
       runnerBeArmed: false,
       formedAt: candle.time,
       formIndex: i,
@@ -2193,8 +2908,535 @@ export function detectTradeSetupsWithDiagnostics(
     };
     allSetups.push(setup);
     openSetups.push(setup);
+    };
+
+    const runTrendPullback = (): void => {
+      if (majorTrend !== "bullish" && majorTrend !== "bearish") return;
+      if (!latestMajorBos || latestMajorBos.direction !== majorTrend) return;
+      if (candle.time <= latestMajorBos.formedAt) return;
+      const bosBarIdx = timeToIndex.get(latestMajorBos.formedAt) ?? -1;
+      if (bosBarIdx < 0 || i - bosBarIdx > 60) return;
+
+      const tradeDir: TradeDirection =
+        majorTrend === "bullish" ? "long" : "short";
+      const htfEval = htfContext
+        ? evaluateCausalHtfAlignment(
+            tradeDir,
+            candle.time,
+            activeHtfOverlays,
+            htfContext.enabled,
+            htfContext.overlays.length > 0,
+            htfContext.mode,
+            htfEmaPeriod,
+            htfEmaTimelines
+          )
+        : { passed: true, htfAligned: true };
+      if (htfContext && htfContext.enabled && htfContext.overlays.length > 0 && !htfEval.htfAligned) {
+        return;
+      }
+
+      if (tradeDir === "long" ? candle.close <= candle.open : candle.close >= candle.open) {
+        return;
+      }
+
+      const atrVal = atr[i] ?? 0;
+      const pbPriority: Record<TradePoiKind, number> = {
+        ob: 3,
+        fvg: 2,
+        breaker: 1,
+        ifvg: 0,
+      };
+      let chosenKind: TradePoiKind = "fvg";
+      let chosenId = "";
+      let zoneLow = 0;
+      let zoneHigh = 0;
+      let chosenHasValidBonus = false;
+      let bestPrio = -1;
+      let bestFormedAt = -1;
+      let isOteZonePick = false;
+
+      for (const p of activePois) {
+        if (p.kind !== "ob" && p.kind !== "fvg") continue;
+        if (p.direction !== majorTrend) continue;
+        if (!isPoiEligibleForSetup(p, fvgMaxMitigationPct)) continue;
+        if (p.formedAt < latestMajorBos.pivotTime) continue;
+        if (triggeredPullbackPoiIds.has(p.id) || triggeredPoiIds.has(p.id)) continue;
+        if (candle.low > p.high || candle.high < p.low) continue;
+        const holdsZone =
+          tradeDir === "long" ? candle.close >= p.low : candle.close <= p.high;
+        if (!holdsZone) continue;
+        if (
+          hasDuplicateSetupInWindow(
+            tradeDir,
+            p.low,
+            p.high,
+            p.id,
+            atrVal,
+            "trend_pullback"
+          )
+        ) {
+          continue;
+        }
+        const prio = pbPriority[p.kind];
+        if (
+          chosenId === "" ||
+          prio > bestPrio ||
+          (prio === bestPrio && p.formedAt > bestFormedAt)
+        ) {
+          chosenId = p.id;
+          chosenKind = p.kind;
+          zoneLow = p.low;
+          zoneHigh = p.high;
+          chosenHasValidBonus = p.hasValidBonus;
+          bestPrio = prio;
+          bestFormedAt = p.formedAt;
+        }
+      }
+
+      // Check causal OTE (0.618-0.786) retracement band if no OB/FVG matched
+      let ote618 = 0;
+      let ote786 = 0;
+      let hasOteOverlap = false;
+      if (currentPd && currentPd.high > currentPd.low) {
+        const span = currentPd.high - currentPd.low;
+        if (tradeDir === "long") {
+          ote786 = currentPd.high - 0.786 * span;
+          ote618 = currentPd.high - 0.618 * span;
+        } else {
+          ote618 = currentPd.low + 0.618 * span;
+          ote786 = currentPd.low + 0.786 * span;
+        }
+        const oteBandLow = Math.min(ote618, ote786);
+        const oteBandHigh = Math.max(ote618, ote786);
+        if (chosenId !== "") {
+          hasOteOverlap = zoneLow <= oteBandHigh && zoneHigh >= oteBandLow;
+        } else if (
+          currentPd.legDirection === majorTrend &&
+          !triggeredOteIds.has(currentPd.id) &&
+          candle.low <= oteBandHigh &&
+          candle.high >= oteBandLow &&
+          (tradeDir === "long"
+            ? candle.close >= oteBandLow
+            : candle.close <= oteBandHigh) &&
+          !hasDuplicateSetupInWindow(
+            tradeDir,
+            oteBandLow,
+            oteBandHigh,
+            `ote:${currentPd.id}`,
+            atrVal,
+            "trend_pullback"
+          )
+        ) {
+          chosenId = `ote:${currentPd.id}`;
+          chosenKind = "ob";
+          zoneLow = oteBandLow;
+          zoneHigh = oteBandHigh;
+          chosenHasValidBonus = false;
+          isOteZonePick = true;
+          hasOteOverlap = true;
+        }
+      }
+
+      if (chosenId === "") return;
+      if (!passesMinRelVolume(i)) return;
+
+      const entry = candle.close;
+      let pbExtreme = tradeDir === "long" ? zoneLow : zoneHigh;
+      const startScan = Math.max(0, i - 4);
+      for (let k = startScan; k <= i; k++) {
+        const b = candles[k];
+        if (!b) continue;
+        pbExtreme =
+          tradeDir === "long"
+            ? Math.min(pbExtreme, b.low)
+            : Math.max(pbExtreme, b.high);
+      }
+      const stopLoss =
+        tradeDir === "long"
+          ? pbExtreme - slAtrBuffer * atrVal
+          : pbExtreme + slAtrBuffer * atrVal;
+      const risk = tradeDir === "long" ? entry - stopLoss : stopLoss - entry;
+      if (risk <= 0 || !Number.isFinite(risk) || risk < minRiskPct * entry) {
+        return;
+      }
+      if (strictMode && (atrVal <= 0 || risk > maxRiskAtr * atrVal)) {
+        return;
+      }
+
+      const needVp =
+        useHybridConfluence || effectiveVpBonus > 0 || avoidLowVolumeNodeTp;
+      const vp = needVp
+        ? computeVolumeProfileWindow(candles, i, vpLookbackCandles, vpBins)
+        : null;
+      const hvnZones =
+        vp !== null && (effectiveVpBonus > 0 || avoidLowVolumeNodeTp)
+          ? extractVolumeProfileHvnZones(vp)
+          : [];
+      const pickedTp = selectTpTargetsForCandidate(
+        tradeDir,
+        entry,
+        risk,
+        vp,
+        hvnZones
+      );
+      if (!pickedTp) return;
+      const { tp1, tp2 } = pickedTp;
+
+      const tp1Rr = Math.abs(tp1 - entry) / risk;
+      const tp2Rr = tp2 !== null ? Math.abs(tp2 - entry) / risk : null;
+      const rewardRisk = tp2Rr ?? tp1Rr;
+      if (minNetRr > 0) {
+        const estWinCost = computeEstimatedWinCostR(entry, risk, costRatePerSide);
+        if (tp1Rr - estWinCost < minNetRr) return;
+      }
+
+      const inKillZone = isInsideKillZone(inputs.killZones, candle.time);
+      if (requireKillZone && !inKillZone) return;
+
+      let hasLegacyVpConfluence = false;
+      if (useHybridConfluence && vp !== null) {
+        const vpTol = 0.5 * atrVal;
+        const nearZ = (px: number) => px >= zoneLow - vpTol && px <= zoneHigh + vpTol;
+        hasLegacyVpConfluence =
+          nearZ(vp.poc) || (tradeDir === "long" ? nearZ(vp.val) : nearZ(vp.vah));
+      }
+      const hasPocOrHvnOverlap =
+        effectiveVpBonus > 0 &&
+        doesPoiOverlapPocOrHvn(zoneLow, zoneHigh, atrVal, vp, hvnZones);
+      const hasVpConfluence = hasLegacyVpConfluence || hasPocOrHvnOverlap;
+      let hasSrConfluence = false;
+      for (const z of activeSrZones) {
+        if (zoneLow <= z.high && zoneHigh >= z.low) {
+          hasSrConfluence = true;
+          break;
+        }
+      }
+
+      const candleRange = candle.high - candle.low;
+      const strongBody =
+        candleRange > 0 && Math.abs(candle.close - candle.open) >= 0.5 * candleRange;
+      let pbScore = 20; // Causal BOS origin
+      const pbReasons: string[] = ["Trend pullback post-BOS"];
+      if (htfEval.htfAligned) {
+        pbScore += 25;
+        pbReasons.push("HTF aligned");
+      }
+      if (!isOteZonePick) {
+        pbScore += chosenKind === "ob" ? 20 : 15;
+        pbReasons.push(chosenKind === "ob" ? "Pullback OB" : "Pullback FVG");
+      }
+      if (hasOteOverlap) {
+        pbScore += 15;
+        pbReasons.push("OTE 0.618-0.786");
+      }
+      if (strongBody) {
+        pbScore += 10;
+        pbReasons.push("Strong close");
+      }
+      if (hasLegacyVpConfluence || hasSrConfluence || inKillZone) {
+        pbScore += 10;
+        pbReasons.push(
+          hasLegacyVpConfluence
+            ? "VP level"
+            : hasSrConfluence
+              ? "S/R confluence"
+              : "Kill zone"
+        );
+      }
+      if (hasPocOrHvnOverlap) {
+        pbScore += effectiveVpBonus;
+        pbReasons.push("VP POC/HVN");
+      }
+      pbScore = Math.min(100, pbScore);
+
+      if (
+        isAdaptiveRanging &&
+        !(hasVpConfluence || hasSrConfluence || chosenHasValidBonus)
+      ) {
+        return;
+      }
+      if (effectiveMinScore > 0 && pbScore < effectiveMinScore) return;
+
+      if (isOteZonePick && currentPd) {
+        triggeredOteIds.add(currentPd.id);
+      } else {
+        triggeredPullbackPoiIds.add(chosenId);
+      }
+
+      const riskTierInfo = computeRiskTier(htfEval.htfAligned, pbScore, atrVal, entry);
+      const setup: MutableSetup = {
+        id: `setup:pb:${tradeDir}:${chosenId}:${String(candle.time)}`,
+        family: "trend_pullback",
+        direction: tradeDir,
+        poiKind: chosenKind,
+        poiId: chosenId,
+        poiLow: zoneLow,
+        poiHigh: zoneHigh,
+        entry,
+        effectiveEntry: entry,
+        stopLoss,
+        tp1,
+        tp2,
+        risk,
+        tp1Rr,
+        tp2Rr,
+        rewardRisk,
+        score: pbScore,
+        reasons: pbReasons,
+        reasonsLine: pbReasons.join(" · "),
+        exitMode,
+        strictMode,
+        htfAligned: htfEval.htfAligned,
+        hasSweep: false,
+        hasValidPoiBonus: chosenHasValidBonus,
+        inPdZone: true,
+        inOteZone: hasOteOverlap,
+        inKillZone,
+        hasDisplacement: false,
+        dcaEnabled: false,
+        dcaAdds: [],
+        usedDcaTriggerIds: new Set([chosenId]),
+        pendingDcaTriggerId: null,
+        riskTier: riskTierInfo.riskTier,
+        riskMultiplier: riskTierInfo.riskMultiplier,
+        hasVpConfluence,
+        hasSrConfluence,
+        hasAbsorption: false,
+        atrValue: atrVal,
+        ...(barRegime !== null ? { regimeState: barRegime.state } : {}),
+        runnerBeArmed: false,
+        formedAt: candle.time,
+        formIndex: i,
+        status: "pending",
+        realizedR: null,
+      };
+      allSetups.push(setup);
+      openSetups.push(setup);
+    };
+
+    const runBreakoutRetest = (): void => {
+      if (srWatchers.length === 0) return;
+      const atrVal = atr[i] ?? 0;
+
+      let chosenWatcher: SrBreakoutWatcher | null = null;
+      for (let wIdx = srWatchers.length - 1; wIdx >= 0; wIdx--) {
+        const w = srWatchers[wIdx];
+        if (!w || w.used || w.invalidated) continue;
+        if (w.breakBarIdx >= i || i > w.expiresBarIdx) continue;
+        if (candle.low > w.zoneHigh || candle.high < w.zoneLow) continue;
+
+        const confirmed =
+          w.direction === "long"
+            ? candle.close > candle.open && candle.close > w.zoneHigh
+            : candle.close < candle.open && candle.close < w.zoneLow;
+        if (!confirmed) continue;
+
+        if (
+          hasDuplicateSetupInWindow(
+            w.direction,
+            w.zoneLow,
+            w.zoneHigh,
+            w.zoneId,
+            atrVal,
+            "breakout_retest"
+          )
+        ) {
+          continue;
+        }
+        chosenWatcher = w;
+        break;
+      }
+      if (!chosenWatcher) return;
+      if (!passesMinRelVolume(i)) return;
+
+      const tradeDir = chosenWatcher.direction;
+      const htfEval = htfContext
+        ? evaluateCausalHtfAlignment(
+            tradeDir,
+            candle.time,
+            activeHtfOverlays,
+            htfContext.enabled,
+            htfContext.overlays.length > 0,
+            htfContext.mode,
+            htfEmaPeriod,
+            htfEmaTimelines
+          )
+        : { passed: true, htfAligned: false };
+      if (!htfEval.passed) return;
+
+      const entry = candle.close;
+      const stopAnchor =
+        tradeDir === "long"
+          ? Math.min(chosenWatcher.zoneLow, candle.low)
+          : Math.max(chosenWatcher.zoneHigh, candle.high);
+      const stopLoss =
+        tradeDir === "long"
+          ? stopAnchor - slAtrBuffer * atrVal
+          : stopAnchor + slAtrBuffer * atrVal;
+      const risk = tradeDir === "long" ? entry - stopLoss : stopLoss - entry;
+      if (risk <= 0 || !Number.isFinite(risk) || risk < minRiskPct * entry) {
+        return;
+      }
+      if (strictMode && (atrVal <= 0 || risk > maxRiskAtr * atrVal)) {
+        return;
+      }
+
+      const needVp =
+        useHybridConfluence || effectiveVpBonus > 0 || avoidLowVolumeNodeTp;
+      const vp = needVp
+        ? computeVolumeProfileWindow(candles, i, vpLookbackCandles, vpBins)
+        : null;
+      const hvnZones =
+        vp !== null && (effectiveVpBonus > 0 || avoidLowVolumeNodeTp)
+          ? extractVolumeProfileHvnZones(vp)
+          : [];
+      const pickedTp = selectTpTargetsForCandidate(
+        tradeDir,
+        entry,
+        risk,
+        vp,
+        hvnZones
+      );
+      if (!pickedTp) return;
+      const { tp1, tp2 } = pickedTp;
+
+      const tp1Rr = Math.abs(tp1 - entry) / risk;
+      const tp2Rr = tp2 !== null ? Math.abs(tp2 - entry) / risk : null;
+      const rewardRisk = tp2Rr ?? tp1Rr;
+      if (minNetRr > 0) {
+        const estWinCost = computeEstimatedWinCostR(entry, risk, costRatePerSide);
+        if (tp1Rr - estWinCost < minNetRr) return;
+      }
+
+      const inKillZone = isInsideKillZone(inputs.killZones, candle.time);
+      if (requireKillZone && !inKillZone) return;
+
+      let hasLegacyVpConfluence = false;
+      if (useHybridConfluence && vp !== null) {
+        const vpTol = 0.5 * atrVal;
+        const nearZ = (px: number) =>
+          px >= chosenWatcher.zoneLow - vpTol &&
+          px <= chosenWatcher.zoneHigh + vpTol;
+        hasLegacyVpConfluence =
+          nearZ(vp.poc) || (tradeDir === "long" ? nearZ(vp.val) : nearZ(vp.vah));
+      }
+      const hasPocOrHvnOverlap =
+        effectiveVpBonus > 0 &&
+        doesPoiOverlapPocOrHvn(
+          chosenWatcher.zoneLow,
+          chosenWatcher.zoneHigh,
+          atrVal,
+          vp,
+          hvnZones
+        );
+      const hasVpConfluence = hasLegacyVpConfluence || hasPocOrHvnOverlap;
+
+      const breakEdge =
+        tradeDir === "long" ? chosenWatcher.zoneHigh : chosenWatcher.zoneLow;
+      const strongBreakout =
+        chosenWatcher.breakAtr > 0 &&
+        Math.abs(chosenWatcher.breakClose - breakEdge) >=
+          0.5 * chosenWatcher.breakAtr;
+      const candleRange = candle.high - candle.low;
+      const strongRetestClose =
+        candleRange > 0 && Math.abs(candle.close - candle.open) >= 0.45 * candleRange;
+
+      let brScore = strongBreakout ? 25 : 15;
+      const brReasons: string[] = ["S/R breakout retest"];
+      brScore += chosenWatcher.zoneStrength >= 4 ? 20 : 10;
+      if (htfEval.htfAligned) {
+        brScore += 20;
+        brReasons.push("HTF aligned");
+      }
+      if (strongRetestClose) {
+        brScore += 15;
+        brReasons.push("Retest rejection");
+      }
+      if (hasLegacyVpConfluence) {
+        brScore += 10;
+        brReasons.push("VP confluence");
+      }
+      if (hasPocOrHvnOverlap) {
+        brScore += effectiveVpBonus;
+        brReasons.push("VP POC/HVN");
+      }
+      if (inKillZone) {
+        brScore += 10;
+        brReasons.push("Kill zone");
+      }
+      brScore = Math.min(100, brScore);
+
+      if (isAdaptiveRanging && !hasVpConfluence && chosenWatcher.zoneStrength < 4) {
+        return;
+      }
+      if (effectiveMinScore > 0 && brScore < effectiveMinScore) return;
+
+      chosenWatcher.used = true;
+      const riskTierInfo = computeRiskTier(htfEval.htfAligned, brScore, atrVal, entry);
+      const setup: MutableSetup = {
+        id: `setup:br:${tradeDir}:${chosenWatcher.zoneId}:${String(candle.time)}`,
+        family: "breakout_retest",
+        direction: tradeDir,
+        poiKind: "ob",
+        poiId: chosenWatcher.zoneId,
+        poiLow: chosenWatcher.zoneLow,
+        poiHigh: chosenWatcher.zoneHigh,
+        entry,
+        effectiveEntry: entry,
+        stopLoss,
+        tp1,
+        tp2,
+        risk,
+        tp1Rr,
+        tp2Rr,
+        rewardRisk,
+        score: brScore,
+        reasons: brReasons,
+        reasonsLine: brReasons.join(" · "),
+        exitMode,
+        strictMode,
+        htfAligned: htfEval.htfAligned,
+        hasSweep: false,
+        hasValidPoiBonus: false,
+        inPdZone: false,
+        inOteZone: false,
+        inKillZone,
+        hasDisplacement: false,
+        dcaEnabled: false,
+        dcaAdds: [],
+        usedDcaTriggerIds: new Set([chosenWatcher.zoneId]),
+        pendingDcaTriggerId: null,
+        riskTier: riskTierInfo.riskTier,
+        riskMultiplier: riskTierInfo.riskMultiplier,
+        hasVpConfluence,
+        hasSrConfluence: true,
+        hasAbsorption: false,
+        atrValue: atrVal,
+        ...(barRegime !== null ? { regimeState: barRegime.state } : {}),
+        runnerBeArmed: false,
+        formedAt: candle.time,
+        formIndex: i,
+        status: "pending",
+        realizedR: null,
+      };
+      allSetups.push(setup);
+      openSetups.push(setup);
+    };
+
+    if (hasPoiRejectionFamily) {
+      runPoiRejection();
+    }
+    if (hasTrendPullbackFamily && countOpenSlots() < maxConcurrentTrades) {
+      runTrendPullback();
+    }
+    if (hasBreakoutRetestFamily && countOpenSlots() < maxConcurrentTrades) {
+      runBreakoutRetest();
+    }
     } finally {
       shrinkActiveFvgPois(activePois, candle);
+      if (ifvgConfluenceScore > 0) {
+        shrinkActiveFvgPois(activeIfvgConfluence, candle);
+      }
     }
   }
 

@@ -275,10 +275,11 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
             : url.includes("interval=1w")
               ? 604800
               : 2592000;
+        const barCount = step === 14400 ? 550 : 120;
         return Promise.resolve({
           ok: true,
           status: 200,
-          json: () => Promise.resolve(makeRawKlines(120, step, nowSec)),
+          json: () => Promise.resolve(makeRawKlines(barCount, step, nowSec)),
         });
       }
       return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });

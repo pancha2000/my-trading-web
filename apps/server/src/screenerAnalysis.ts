@@ -15,6 +15,7 @@ import {
   type PreEntryWatchPlan,
   type ScenarioMapResult,
   type StrategyProfileName,
+  type TradeSetupFamily,
   type TrendDirection,
 } from "@trading-app/engine";
 import type { DerivativesSnapshot } from "./types.js";
@@ -38,6 +39,7 @@ export interface ScreenerCoinRow {
   readonly hasLiveSetup: boolean;
   readonly bestSetupDirection: "long" | "short" | null;
   readonly bestSetupScore: number | null;
+  readonly bestSetupFamily?: TradeSetupFamily | null;
   readonly watchPlanCount: number;
   readonly nearestWatchDirection: "long" | "short" | null;
   readonly nearestWatchDistancePct: number | null;
@@ -90,6 +92,7 @@ export interface CoinDetailComputed {
   readonly watchPlans: readonly PreEntryWatchPlan[];
   readonly scenarioMap: ScenarioMapResult;
   readonly aiSnapshot: string;
+  readonly familyCounts?: Readonly<Record<TradeSetupFamily, number>>;
 }
 
 function computePoiProximityAtr(
@@ -275,6 +278,7 @@ export function computeScreenerCoinRowPure(
     hasLiveSetup: Boolean(topSetup),
     bestSetupDirection: topSetup ? topSetup.direction : null,
     bestSetupScore: topSetup ? topSetup.score : null,
+    bestSetupFamily: topSetup ? (topSetup.family ?? "poi_rejection") : null,
     watchPlanCount: watchPlans.length,
     nearestWatchDirection: nearestWatch ? nearestWatch.direction : null,
     nearestWatchDistancePct: nearestWatch ? nearestWatch.distancePct : null,
@@ -393,6 +397,16 @@ export function computeCoinDetailPure(
     scenarioMap,
   });
 
+  const familyCounts: Record<TradeSetupFamily, number> = {
+    poi_rejection: 0,
+    trend_pullback: 0,
+    breakout_retest: 0,
+  };
+  for (const e of liveEntries) {
+    const fam = e.setup.family ?? "poi_rejection";
+    familyCounts[fam] += 1;
+  }
+
   return {
     lastPrice,
     mtfTrends,
@@ -400,5 +414,6 @@ export function computeCoinDetailPure(
     watchPlans,
     scenarioMap,
     aiSnapshot,
+    familyCounts,
   };
 }

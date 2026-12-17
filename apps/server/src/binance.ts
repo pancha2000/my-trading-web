@@ -330,3 +330,34 @@ export function parsePremiumIndexAll(raw: unknown): PremiumIndexRow[] {
   }
   return out;
 }
+
+export interface BookTickerRow {
+  readonly symbol: string;
+  readonly bidPrice: number;
+  readonly askPrice: number;
+}
+
+export function parseBookTickers(raw: unknown): BookTickerRow[] {
+  if (!Array.isArray(raw)) {
+    throw new Error("Invalid bookTicker payload");
+  }
+  const out: BookTickerRow[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const symbol = typeof r["symbol"] === "string" ? r["symbol"].trim() : "";
+    const bidPrice = Number(r["bidPrice"]);
+    const askPrice = Number(r["askPrice"]);
+    if (
+      !symbol ||
+      !Number.isFinite(bidPrice) ||
+      !Number.isFinite(askPrice) ||
+      bidPrice <= 0 ||
+      askPrice <= 0
+    ) {
+      continue;
+    }
+    out.push({ symbol, bidPrice, askPrice });
+  }
+  return out;
+}

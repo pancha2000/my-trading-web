@@ -1,6 +1,18 @@
 import type { Candle } from "./types.js";
 
 /**
+ * Computes single-bar True Range causally against the preceding closed candle.
+ */
+export function candleTrueRange(candle: Candle, prev?: Candle): number {
+  if (!prev) return candle.high - candle.low;
+  return Math.max(
+    candle.high - candle.low,
+    Math.abs(candle.high - prev.close),
+    Math.abs(candle.low - prev.close)
+  );
+}
+
+/**
  * Computes causal Wilder's ATR series (default period 14).
  * At index i, atr[i] depends exclusively on candles[0..i].
  */
@@ -18,13 +30,7 @@ export function computeAtr(
     const c = candles[i];
     if (!c) continue;
     const prev = i > 0 ? candles[i - 1] : undefined;
-    const tr = prev
-      ? Math.max(
-          c.high - c.low,
-          Math.abs(c.high - prev.close),
-          Math.abs(c.low - prev.close)
-        )
-      : c.high - c.low;
+    const tr = candleTrueRange(c, prev);
 
     if (i < safePeriod) {
       trSum += tr;

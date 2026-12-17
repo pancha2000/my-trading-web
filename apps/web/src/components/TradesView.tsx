@@ -407,6 +407,45 @@ export function TradesView({ onBackToChart, onOpenGuide }: TradesViewProps) {
             {stats ? `${stats.maxDrawdown.toFixed(2)}R` : "0.00R"}
           </strong>
         </div>
+        {stats && (
+          <div
+            style={{
+              display: "flex",
+              gap: "8px",
+              flexWrap: "wrap",
+              alignItems: "center",
+              marginLeft: "auto",
+            }}
+          >
+            {(["A+", "A", "B"] as const).map((grade) => {
+              const g = stats.byGrade[grade];
+              const pfLabel =
+                g.profitFactor === null
+                  ? "n/a"
+                  : Number.isFinite(g.profitFactor)
+                    ? g.profitFactor.toFixed(2)
+                    : "0.00";
+              return (
+                <div
+                  key={grade}
+                  style={{
+                    fontSize: "11px",
+                    padding: "4px 8px",
+                    borderRadius: "4px",
+                    background: "rgba(42, 46, 57, 0.7)",
+                    border: "1px solid #2a2e39",
+                  }}
+                >
+                  <strong>
+                    {grade === "B" ? "B (lower confidence)" : `Grade ${grade}`}
+                  </strong>
+                  : {String(g.count)} | {(g.winRate * 100).toFixed(0)}% |{" "}
+                  {fmtR(g.netExpectancy)} | PF {pfLabel}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {errorMsg && (

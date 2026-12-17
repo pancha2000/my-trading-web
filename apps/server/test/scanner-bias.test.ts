@@ -314,10 +314,11 @@ describe("Daily BTC Bias, 2-Stage Screener, and Deep Coin routes", () => {
                   ? 604800
                   : 2592000;
         const base = url.includes("ETHUSDT") ? 3500 : 65000;
+        const barCount = step === 14400 ? 550 : 120;
         return Promise.resolve({
           ok: true,
           status: 200,
-          json: () => Promise.resolve(makeRawKlines(120, step, nowSec, base)),
+          json: () => Promise.resolve(makeRawKlines(barCount, step, nowSec, base)),
         });
       }
       return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });
@@ -451,12 +452,13 @@ describe("Daily BTC Bias, 2-Stage Screener, and Deep Coin routes", () => {
               ? 604800
               : 2592000;
         const isBtc = url.includes("BTCUSDT");
+        const barCount = step === 14400 ? 550 : 120;
         return Promise.resolve({
           ok: true,
           status: 200,
           json: () =>
             Promise.resolve(
-              makeRawKlines(120, step, nowSec, isBtc ? 75000 : 10, isBtc ? "down" : "up")
+              makeRawKlines(barCount, step, nowSec, isBtc ? 75000 : 10, isBtc ? "down" : "up")
             ),
         });
       }

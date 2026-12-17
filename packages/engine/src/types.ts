@@ -255,6 +255,25 @@ export interface EngineConfig {
   readonly setupMaxConsecutiveLosses: number;
   readonly setupLossCooldownBars: number;
   readonly setupDailyLossLimitR: number;
+  readonly setupRegimeFilter: TradeRegimeFilterMode;
+  readonly setupRegimeAdxPeriod: number;
+  readonly setupRegimeAdxMin: number;
+  readonly setupRegimeAtrWindow: number;
+  readonly setupRegimeAtrMinPct: number;
+  readonly setupFamilies: readonly TradeSetupFamily[];
+  readonly setupUseIfvgPoi: boolean;
+  readonly setupIfvgConfluenceScore: number;
+  readonly setupMinRelVolume: number;
+  readonly setupVpConfluence: boolean;
+  readonly setupVpConfluenceScore: number;
+  readonly setupAvoidLowVolumeNodeTp: boolean;
+  readonly setupPartial1rBe: boolean;
+  readonly setupTrailStructureAfterTp1: boolean;
+  readonly setupTimeStopBars: number;
+  readonly setupShockBlackoutAtrMult: number;
+  readonly setupShockBlackoutBars: number;
+  readonly newsBlackoutWindowsUtc: readonly number[];
+  readonly newsBlackoutMinutes: number;
   readonly vpLookbackCandles: number;
   readonly vpBins: number;
   readonly shockAtrMultiple: number;
@@ -311,6 +330,25 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   setupMaxConsecutiveLosses: 0,
   setupLossCooldownBars: 0,
   setupDailyLossLimitR: 0,
+  setupRegimeFilter: "off",
+  setupRegimeAdxPeriod: 14,
+  setupRegimeAdxMin: 20,
+  setupRegimeAtrWindow: 100,
+  setupRegimeAtrMinPct: 0,
+  setupFamilies: ["poi_rejection"],
+  setupUseIfvgPoi: false,
+  setupIfvgConfluenceScore: 0,
+  setupMinRelVolume: 0,
+  setupVpConfluence: false,
+  setupVpConfluenceScore: 0,
+  setupAvoidLowVolumeNodeTp: false,
+  setupPartial1rBe: false,
+  setupTrailStructureAfterTp1: false,
+  setupTimeStopBars: 0,
+  setupShockBlackoutAtrMult: 0,
+  setupShockBlackoutBars: 0,
+  newsBlackoutWindowsUtc: [],
+  newsBlackoutMinutes: 0,
   vpLookbackCandles: 200,
   vpBins: 48,
   shockAtrMultiple: 3.5,
@@ -453,11 +491,22 @@ export type ObInvalidateMode = "wick" | "body";
 export type TradeHtfMode = "required" | "score";
 export type TradeExitMode = "singleTp" | "partialBe" | "structureBe";
 export type TradeRiskTier = "full" | "half";
+export type SetupGrade = "A+" | "A" | "B";
 export type TradeDirection = "long" | "short";
 export type TradeEntryMode = "midpoint" | "nearEdge";
 export type TradeConfirmEntryMode = "none" | "engulfing" | "micro_bos";
 export type TradeTriggerScope = "all" | "external";
-export type TradePoiKind = "ob" | "fvg" | "breaker";
+export type TradeRegimeFilterMode =
+  | "off"
+  | "trend_only"
+  | "range_only"
+  | "adaptive";
+export type MarketRegimeState = "trending" | "ranging";
+export type TradeSetupFamily =
+  | "poi_rejection"
+  | "trend_pullback"
+  | "breakout_retest";
+export type TradePoiKind = "ob" | "fvg" | "breaker" | "ifvg";
 export type TradeSetupStatus =
   | "pending"
   | "active"
@@ -476,6 +525,7 @@ export interface TradeDcaAdd {
 
 export interface TradeSetup {
   readonly id: string;
+  readonly family?: TradeSetupFamily;
   readonly direction: TradeDirection;
   readonly poiKind: TradePoiKind;
   readonly poiId: string;
@@ -510,6 +560,7 @@ export interface TradeSetup {
   readonly hasAbsorption: boolean;
   readonly zone2Entry?: number;
   readonly atrValue?: number;
+  readonly regimeState?: MarketRegimeState;
   readonly formedAt: number;
   readonly formIndex: number;
   readonly status: TradeSetupStatus;
@@ -520,6 +571,7 @@ export interface TradeSetup {
   readonly expiredAt?: number;
   readonly resolvedAt?: number;
   readonly realizedR: number | null;
+  readonly isRunnerOpen?: boolean;
 }
 
 export interface TradeSetupStats {
@@ -783,7 +835,7 @@ export interface MtfInspectArtifacts {
   readonly srZone?: SrZone;
   readonly trendline?: Trendline;
   readonly poi?: {
-    readonly kind: "ob" | "fvg" | "breaker";
+    readonly kind: TradePoiKind;
     readonly low: number;
     readonly high: number;
     readonly startTime: number;
@@ -812,6 +864,7 @@ export interface MtfLiveEntry {
   readonly progressToTp1Pct: number;
   readonly riskTier: TradeRiskTier;
   readonly riskMultiplier: 1 | 0.5;
+  readonly grade?: SetupGrade;
   readonly warnings: readonly string[];
   readonly inspectArtifacts: MtfInspectArtifacts;
 }
@@ -835,6 +888,7 @@ export interface PreEntryWatchPlan {
   readonly score: number;
   readonly riskTier: TradeRiskTier;
   readonly riskMultiplier: 1 | 0.5;
+  readonly grade?: SetupGrade;
   readonly reasons: readonly string[];
   readonly warnings: readonly string[];
   readonly cancelRules: readonly string[];

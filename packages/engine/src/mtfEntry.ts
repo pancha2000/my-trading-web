@@ -5,7 +5,10 @@ import {
   getStrategyProfile,
   type StrategyProfileName,
 } from "./profiles.js";
-import { applyHtfAlignmentToTradeSetups } from "./tradeSetup.js";
+import {
+  applyHtfAlignmentToTradeSetups,
+  classifySetupGrade,
+} from "./tradeSetup.js";
 import { projectTrendlinePriceAtTime, selectTopTrendlines } from "./trendlines.js";
 import { TIMEFRAME_SECONDS, type Timeframe } from "./index.js";
 import {
@@ -273,6 +276,9 @@ function buildInspectArtifacts(
   } else if (setup.poiKind === "fvg") {
     const fvg = analysis.fvgs.find((f) => f.id === setup.poiId);
     if (fvg) poiStartTime = fvg.startTime;
+  } else if (setup.poiKind === "ifvg") {
+    const ifvg = analysis.ifvgs.find((z) => z.id === setup.poiId);
+    if (ifvg) poiStartTime = ifvg.startTime;
   } else {
     const brk = [...analysis.breakers.major, ...analysis.breakers.internal].find(
       (b) => b.id === setup.poiId
@@ -459,6 +465,7 @@ function buildEntryRecord(
     progressToTp1Pct: chase.progressToTp1Pct,
     riskTier,
     riskMultiplier,
+    grade: classifySetupGrade(setup),
     warnings,
     inspectArtifacts: buildInspectArtifacts(setup, analysis),
   };
@@ -1100,6 +1107,11 @@ export function detectPreEntryWatchPlans(
       score,
       riskTier,
       riskMultiplier,
+      grade: classifySetupGrade({
+        score,
+        htfAligned: alignedTrends,
+        family: "poi_rejection",
+      }),
       reasons,
       warnings,
       cancelRules,
@@ -1185,6 +1197,7 @@ export function watchPlanToInspectEntry(plan: PreEntryWatchPlan): MtfLiveEntry {
     progressToTp1Pct: 0,
     riskTier: plan.riskTier,
     riskMultiplier: plan.riskMultiplier,
+    grade: plan.grade ?? classifySetupGrade(setup),
     warnings: plan.warnings,
     inspectArtifacts: plan.inspectArtifacts,
   };

@@ -10,6 +10,68 @@ export interface VolumeProfileConfig {
   readonly vpBins?: number;
 }
 
+export interface VolumeProfileHvnZone {
+  readonly low: number;
+  readonly high: number;
+  readonly mid: number;
+  readonly peakVolume: number;
+  readonly totalVolume: number;
+}
+
+/**
+ * Extracts contiguous High Volume Node (HVN) zones from a causal VolumeProfileResult
+ * where each included bin meets `minVolMultiple * (totalVolume / bins.length)` (default `1.5x`).
+ */
+export function extractVolumeProfileHvnZones(
+  vp: VolumeProfileResult | null | undefined,
+  minVolMultiple = 1.5
+): VolumeProfileHvnZone[] {
+  if (!vp || vp.bins.length === 0 || vp.totalVolume <= 0) return [];
+  const avgBinVol = vp.totalVolume / vp.bins.length;
+  const threshold = minVolMultiple * avgBinVol;
+  const zones: VolumeProfileHvnZone[] = [];
+  let curLow = 0;
+  let curHigh = 0;
+  let curPeak = 0;
+  let curVol = 0;
+  let inRun = false;
+
+  for (const bin of vp.bins) {
+    if (bin.volume >= threshold) {
+      if (!inRun) {
+        inRun = true;
+        curLow = bin.low;
+        curHigh = bin.high;
+        curPeak = bin.volume;
+        curVol = bin.volume;
+      } else {
+        curHigh = bin.high;
+        curPeak = Math.max(curPeak, bin.volume);
+        curVol += bin.volume;
+      }
+    } else if (inRun) {
+      zones.push({
+        low: curLow,
+        high: curHigh,
+        mid: (curLow + curHigh) / 2,
+        peakVolume: curPeak,
+        totalVolume: curVol,
+      });
+      inRun = false;
+    }
+  }
+  if (inRun) {
+    zones.push({
+      low: curLow,
+      high: curHigh,
+      mid: (curLow + curHigh) / 2,
+      peakVolume: curPeak,
+      totalVolume: curVol,
+    });
+  }
+  return zones;
+}
+
 /**
  * Computes a causal Volume Profile strictly over `candles[max(0, endIndex - lookbackCandles + 1) .. endIndex]`.
  */

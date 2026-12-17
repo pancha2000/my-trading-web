@@ -438,7 +438,29 @@ export class IncrementalEngineSession {
       config.setupFvgPoiMinAtr !== prev.setupFvgPoiMinAtr ||
       config.setupMaxConsecutiveLosses !== prev.setupMaxConsecutiveLosses ||
       config.setupLossCooldownBars !== prev.setupLossCooldownBars ||
-      config.setupDailyLossLimitR !== prev.setupDailyLossLimitR;
+      config.setupDailyLossLimitR !== prev.setupDailyLossLimitR ||
+      config.setupRegimeFilter !== prev.setupRegimeFilter ||
+      config.setupRegimeAdxPeriod !== prev.setupRegimeAdxPeriod ||
+      config.setupRegimeAdxMin !== prev.setupRegimeAdxMin ||
+      config.setupRegimeAtrWindow !== prev.setupRegimeAtrWindow ||
+      config.setupRegimeAtrMinPct !== prev.setupRegimeAtrMinPct ||
+      !setupFamiliesEqual(config.setupFamilies, prev.setupFamilies) ||
+      config.setupUseIfvgPoi !== prev.setupUseIfvgPoi ||
+      config.setupIfvgConfluenceScore !== prev.setupIfvgConfluenceScore ||
+      config.setupMinRelVolume !== prev.setupMinRelVolume ||
+      config.setupVpConfluence !== prev.setupVpConfluence ||
+      config.setupVpConfluenceScore !== prev.setupVpConfluenceScore ||
+      config.setupAvoidLowVolumeNodeTp !== prev.setupAvoidLowVolumeNodeTp ||
+      config.setupPartial1rBe !== prev.setupPartial1rBe ||
+      config.setupTrailStructureAfterTp1 !== prev.setupTrailStructureAfterTp1 ||
+      config.setupTimeStopBars !== prev.setupTimeStopBars ||
+      config.setupShockBlackoutAtrMult !== prev.setupShockBlackoutAtrMult ||
+      config.setupShockBlackoutBars !== prev.setupShockBlackoutBars ||
+      !numberArraysEqual(
+        config.newsBlackoutWindowsUtc,
+        prev.newsBlackoutWindowsUtc
+      ) ||
+      config.newsBlackoutMinutes !== prev.newsBlackoutMinutes;
     if (
       internalSwingChanged ||
       majorSwingChanged ||
@@ -636,6 +658,7 @@ export class IncrementalEngineSession {
         majorSweeps: this.majorBreaks.sweeps,
         internalSweeps: this.internalBreaks.sweeps,
         fvgs: this.fvgs,
+        ifvgs: this.ifvgs,
         orderBlocks: [...this.internalObs, ...this.majorObs],
         breakers: [...this.internalBreakers, ...this.majorBreakers],
         liquidityLevels: this.liquidity.levels,
@@ -705,6 +728,31 @@ export class IncrementalEngineSession {
   }
 }
 
+function numberArraysEqual(
+  left: readonly number[],
+  right: readonly number[]
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+function setupFamiliesEqual(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined
+): boolean {
+  const left = a && a.length > 0 ? a : ["poi_rejection"];
+  const right = b && b.length > 0 ? b : ["poi_rejection"];
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
 function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
   return (
     a.internalSwingN === b.internalSwingN &&
@@ -754,6 +802,25 @@ function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
     a.setupMaxConsecutiveLosses === b.setupMaxConsecutiveLosses &&
     a.setupLossCooldownBars === b.setupLossCooldownBars &&
     a.setupDailyLossLimitR === b.setupDailyLossLimitR &&
+    a.setupRegimeFilter === b.setupRegimeFilter &&
+    a.setupRegimeAdxPeriod === b.setupRegimeAdxPeriod &&
+    a.setupRegimeAdxMin === b.setupRegimeAdxMin &&
+    a.setupRegimeAtrWindow === b.setupRegimeAtrWindow &&
+    a.setupRegimeAtrMinPct === b.setupRegimeAtrMinPct &&
+    setupFamiliesEqual(a.setupFamilies, b.setupFamilies) &&
+    a.setupUseIfvgPoi === b.setupUseIfvgPoi &&
+    a.setupIfvgConfluenceScore === b.setupIfvgConfluenceScore &&
+    a.setupMinRelVolume === b.setupMinRelVolume &&
+    a.setupVpConfluence === b.setupVpConfluence &&
+    a.setupVpConfluenceScore === b.setupVpConfluenceScore &&
+    a.setupAvoidLowVolumeNodeTp === b.setupAvoidLowVolumeNodeTp &&
+    a.setupPartial1rBe === b.setupPartial1rBe &&
+    a.setupTrailStructureAfterTp1 === b.setupTrailStructureAfterTp1 &&
+    a.setupTimeStopBars === b.setupTimeStopBars &&
+    a.setupShockBlackoutAtrMult === b.setupShockBlackoutAtrMult &&
+    a.setupShockBlackoutBars === b.setupShockBlackoutBars &&
+    numberArraysEqual(a.newsBlackoutWindowsUtc, b.newsBlackoutWindowsUtc) &&
+    a.newsBlackoutMinutes === b.newsBlackoutMinutes &&
     a.vpLookbackCandles === b.vpLookbackCandles &&
     a.vpBins === b.vpBins &&
     a.shockAtrMultiple === b.shockAtrMultiple &&

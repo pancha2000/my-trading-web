@@ -1,17 +1,21 @@
 import {
   formatTradeSignalMessage,
+  validateCandleSeriesQuality,
   watchPlanToInspectEntry,
   type DailyBtcBiasResult,
   type MtfLiveEntry,
   type PreEntryWatchPlan,
   type ScenarioMapResult,
   type StrategyProfileName,
+  type TradeSetupFamily,
   type TrendDirection,
 } from "@trading-app/engine";
 import {
   BINANCE_FAPI_BASE,
+  parseBookTickers,
   parsePremiumIndexAll,
   parseTickers24h,
+  type BookTickerRow,
   type PremiumIndexRow,
   type Ticker24hRow,
 } from "./binance.js";
@@ -127,10 +131,16 @@ export interface UniverseSelectionItem {
   readonly buckets: readonly ScannerBucket[];
 }
 
+export interface UniverseQualityRejection {
+  readonly symbol: string;
+  readonly reason: string;
+}
+
 export interface UniverseSelectionResult {
   readonly selected: readonly UniverseSelectionItem[];
   readonly eligibleCount: number;
   readonly bucketCounts: UniverseBucketCounts;
+  readonly skippedQuality?: readonly UniverseQualityRejection[];
 }
 
 export interface UniverseSelectorOptions {
@@ -142,6 +152,9 @@ export interface UniverseSelectorOptions {
   readonly maxAbsChangePct?: number;
   readonly watchlistSymbols?: readonly string[];
   readonly maxTotal?: number;
+  readonly tradingSymbols?: ReadonlySet<string>;
+  readonly bookTickers?: ReadonlyMap<string, BookTickerRow>;
+  readonly maxSpreadPct?: number;
 }
 
 function readEnvInt(name: string, fallback: number, min: number, max: number): number {
@@ -198,6 +211,7 @@ export function selectScannerUniverse(
       readEnvFloat("SCANNER_MIN_MOVER_VOLUME_USD", DEFAULT_MIN_MOVER_VOLUME_USD, 0)
   );
   const maxAbsChangePct = Math.max(5, options.maxAbsChangePct ?? 35);
+  const maxSpreadPct = Math.max(0.05, options.maxSpreadPct ?? 0.5);
   const maxTotal = Math.max(
     1,
     Math.min(
@@ -211,11 +225,46 @@ export function selectScannerUniverse(
 
   const normalizedWatchlist = parseWatchlistSymbols(options.watchlistSymbols ?? []);
   const watchlistSet = new Set<string>(normalizedWatchlist);
+  const tradingSymbols =
+    options.tradingSymbols && options.tradingSymbols.size > 0
+      ? options.tradingSymbols
+      : null;
+  const bookTickers = options.bookTickers;
+  const skippedQuality: UniverseQualityRejection[] = [];
 
   const validTickers = tickers.filter((t) => {
     if (!t.symbol.endsWith("USDT") || !SYMBOL_RE.test(t.symbol)) return false;
     if (cryptoOnly && !isCryptoPerpSymbol(t.symbol)) return false;
-    return t.lastPrice > 0 && Number.isFinite(t.quoteVolume);
+    if (tradingSymbols && !tradingSymbols.has(t.symbol)) {
+      skippedQuality.push({ symbol: t.symbol, reason: "not_trading_status" });
+      return false;
+    }
+    if (
+      t.lastPrice <= 0 ||
+      !Number.isFinite(t.quoteVolume) ||
+      t.quoteVolume <= 0 ||
+      t.highPrice <= 0 ||
+      t.lowPrice <= 0 ||
+      t.highPrice <= t.lowPrice
+    ) {
+      skippedQuality.push({ symbol: t.symbol, reason: "halted_or_flat_24h" });
+      return false;
+    }
+    if (bookTickers) {
+      const bt = bookTickers.get(t.symbol);
+      if (bt && bt.bidPrice > 0 && bt.askPrice >= bt.bidPrice) {
+        const mid = (bt.bidPrice + bt.askPrice) / 2;
+        const spreadPct = mid > 0 ? ((bt.askPrice - bt.bidPrice) / mid) * 100 : 0;
+        if (spreadPct > maxSpreadPct) {
+          skippedQuality.push({
+            symbol: t.symbol,
+            reason: `extreme_spread(${spreadPct.toFixed(2)}%)`,
+          });
+          return false;
+        }
+      }
+    }
+    return true;
   });
 
   const tickerMap = new Map<string, Ticker24hRow>();
@@ -319,7 +368,41 @@ export function selectScannerUniverse(
       deduplicatedTotal: allDeduplicated.length,
       cappedTotal: capped.length,
     },
+    ...(skippedQuality.length > 0 ? { skippedQuality } : {}),
   };
+}
+
+/**
+ * Parses `NEWS_BLACKOUT_WINDOWS_UTC` (comma-separated ISO timestamps or Unix seconds)
+ * and `NEWS_BLACKOUT_MINUTES` from environment/input. Both default to OFF (`[]`, `0`).
+ */
+export function parseNewsBlackoutEnv(
+  rawWindows = process.env["NEWS_BLACKOUT_WINDOWS_UTC"] ?? "",
+  rawMinutes = process.env["NEWS_BLACKOUT_MINUTES"] ?? ""
+): {
+  readonly newsBlackoutWindowsUtc: readonly number[];
+  readonly newsBlackoutMinutes: number;
+} {
+  const windows: number[] = [];
+  for (const token of rawWindows.split(",")) {
+    const trimmed = token.trim();
+    if (!trimmed) continue;
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n) && n > 0) {
+        windows.push(n > 10_000_000_000 ? Math.floor(n / 1000) : Math.floor(n));
+      }
+      continue;
+    }
+    const ms = Date.parse(trimmed);
+    if (Number.isFinite(ms) && ms > 0) {
+      windows.push(Math.floor(ms / 1000));
+    }
+  }
+  const minsNum = Number(rawMinutes);
+  const newsBlackoutMinutes =
+    Number.isFinite(minsNum) && minsNum > 0 ? Math.floor(minsNum) : 0;
+  return { newsBlackoutWindowsUtc: windows, newsBlackoutMinutes };
 }
 
 export interface ScanCycleLog {
@@ -329,6 +412,8 @@ export interface ScanCycleLog {
   readonly scannedCount: number;
   readonly rowsProduced: number;
   readonly failedCount: number;
+  readonly skippedQualityCount?: number;
+  readonly skippedQuality?: readonly UniverseQualityRejection[];
   readonly liveSetupsDetected: number;
   readonly watchPlansDetected: number;
   readonly durationMs: number;
@@ -342,6 +427,7 @@ export interface ScreenerResponse {
   readonly universeSize: number;
   readonly scannedCount: number;
   readonly bucketCounts: UniverseBucketCounts;
+  readonly familyCounts?: Readonly<Record<TradeSetupFamily, number>>;
   readonly watchlist: readonly string[];
   readonly fetchedAt: number;
 }
@@ -363,12 +449,15 @@ export interface ScannerCoinDetailResponse {
   readonly watchPlans: readonly PreEntryWatchPlan[];
   readonly scenarioMap: ScenarioMapResult;
   readonly aiSnapshot: string;
+  readonly familyCounts?: Readonly<Record<TradeSetupFamily, number>>;
   readonly fetchedAt: number;
 }
 
 interface Stage1Bundle {
   readonly tickers: readonly Ticker24hRow[];
   readonly premiumMap: ReadonlyMap<string, PremiumIndexRow>;
+  readonly bookTickerMap: ReadonlyMap<string, BookTickerRow>;
+  readonly tradingSymbols: ReadonlySet<string> | null;
   readonly btcLivePrice: number | null;
   readonly btcChange24h: number;
 }
@@ -383,6 +472,9 @@ interface ScreenerServiceDeps {
   readonly getDailyBtcBias: (forceRefresh?: boolean) => Promise<DailyBtcBiasResult>;
   readonly getDerivatives: (symbol: string) => Promise<DerivativesSnapshot>;
   readonly getWatchlistSymbols?: () => readonly string[];
+  readonly getTradingSymbols?: () => Promise<ReadonlySet<string>>;
+  readonly minHistoryCandles?: number;
+  readonly maxSpreadPct?: number;
   readonly concurrency?: number;
   readonly onScanLog?: (log: ScanCycleLog) => void;
   readonly now: () => number;
@@ -455,9 +547,13 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
     let pending = inFlightStage1.get(key);
     if (!pending) {
       pending = (async () => {
-        const [tickerResp, premResp] = await Promise.all([
+        const [tickerResp, premResp, bookResp, tradingSymbols] = await Promise.all([
           deps.fetcher(`${BINANCE_FAPI_BASE}/fapi/v1/ticker/24hr`),
           deps.fetcher(`${BINANCE_FAPI_BASE}/fapi/v1/premiumIndex`),
+          deps
+            .fetcher(`${BINANCE_FAPI_BASE}/fapi/v1/ticker/bookTicker`)
+            .catch(() => null),
+          deps.getTradingSymbols ? deps.getTradingSymbols().catch(() => null) : Promise.resolve(null),
         ]);
         if (!tickerResp.ok) {
           throw new Error(`Upstream ticker/24hr failed: ${String(tickerResp.status)}`);
@@ -470,6 +566,12 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
         for (const row of premiumRows) {
           premiumMap.set(row.symbol, row);
         }
+        const bookRows =
+          bookResp && bookResp.ok ? parseBookTickers(await bookResp.json()) : [];
+        const bookTickerMap = new Map<string, BookTickerRow>();
+        for (const row of bookRows) {
+          bookTickerMap.set(row.symbol, row);
+        }
         const btcTicker = tickers.find((t) => t.symbol === "BTCUSDT");
         const btcLivePrice = btcTicker ? btcTicker.lastPrice : null;
         const btcChange24h = btcTicker?.priceChangePercent ?? 0;
@@ -477,6 +579,9 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
         const bundle: Stage1Bundle = {
           tickers,
           premiumMap,
+          bookTickerMap,
+          tradingSymbols:
+            tradingSymbols && tradingSymbols.size > 0 ? tradingSymbols : null,
           btcLivePrice,
           btcChange24h,
         };
@@ -563,11 +668,30 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           topMoverCount: options.topMoverCount,
           watchlistSymbols: watchlist,
           maxTotal,
+          ...(stage1.tradingSymbols
+            ? { tradingSymbols: stage1.tradingSymbols }
+            : {}),
+          ...(stage1.bookTickerMap.size > 0
+            ? { bookTickers: stage1.bookTickerMap }
+            : {}),
+          ...(deps.maxSpreadPct !== undefined
+            ? { maxSpreadPct: deps.maxSpreadPct }
+            : {}),
         });
 
         const selected = universe.selected;
         const rows: ScreenerCoinRow[] = [];
+        const skippedQuality: UniverseQualityRejection[] = [
+          ...(universe.skippedQuality ?? []),
+        ];
         let failedCount = 0;
+        const minHistoryCandles = Math.max(
+          20,
+          Math.floor(
+            deps.minHistoryCandles ??
+              readEnvInt("SCANNER_MIN_HISTORY_CANDLES", 500, 20, 1500)
+          )
+        );
 
         // Bounded concurrency (default 1 = sequential with 150ms stagger for 1GB-RAM Oracle VPS)
         const concurrency = Math.max(
@@ -592,11 +716,30 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           try {
             const nowMs = deps.now();
             const [d1Raw, h4Raw] = await Promise.all([
-              deps.fetchSeries(ticker.symbol, "1d", 200),
-              deps.fetchSeries(ticker.symbol, "4h", 250),
+              deps.fetchSeries(ticker.symbol, "1d", 250),
+              deps.fetchSeries(ticker.symbol, "4h", 600),
             ]);
             const d1Candles = filterClosedCandles(d1Raw, "1d", nowMs);
             const h4Candles = filterClosedCandles(h4Raw, "4h", nowMs);
+            const h4Quality = validateCandleSeriesQuality(h4Candles, {
+              expectedStepSec: 14400,
+              minCandles: minHistoryCandles,
+            });
+            const d1Quality = validateCandleSeriesQuality(d1Candles, {
+              expectedStepSec: 86400,
+              minCandles: 30,
+            });
+            if (!h4Quality.valid || !d1Quality.valid) {
+              const reason = [
+                ...h4Quality.issues.map((x) => `4h:${x}`),
+                ...d1Quality.issues.map((x) => `1d:${x}`),
+              ].join(",");
+              skippedQuality.push({
+                symbol: ticker.symbol,
+                reason: reason || "kline_quality_failed",
+              });
+              return;
+            }
             const prem = stage1.premiumMap.get(ticker.symbol);
             const fundingRate = prem?.fundingRate ?? 0;
 
@@ -667,6 +810,17 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
 
         const liveSetupsDetected = rows.filter((r) => r.hasLiveSetup).length;
         const watchPlansDetected = rows.reduce((sum, r) => sum + r.watchPlanCount, 0);
+        const familyCounts: Record<TradeSetupFamily, number> = {
+          poi_rejection: 0,
+          trend_pullback: 0,
+          breakout_retest: 0,
+        };
+        for (const r of rows) {
+          if (r.hasLiveSetup) {
+            const fam = r.bestSetupFamily ?? "poi_rejection";
+            familyCounts[fam] += 1;
+          }
+        }
         const endMs = deps.now();
 
         const logEntry: ScanCycleLog = {
@@ -676,6 +830,12 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           scannedCount: selected.length,
           rowsProduced: rows.length,
           failedCount,
+          ...(skippedQuality.length > 0
+            ? {
+                skippedQualityCount: skippedQuality.length,
+                skippedQuality: skippedQuality.slice(0, 10),
+              }
+            : {}),
           liveSetupsDetected,
           watchPlansDetected,
           durationMs: Math.max(0, endMs - startMs),
@@ -694,6 +854,7 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           universeSize: universe.eligibleCount,
           scannedCount: selected.length,
           bucketCounts: universe.bucketCounts,
+          familyCounts,
           watchlist,
           fetchedAt: endMs,
         };

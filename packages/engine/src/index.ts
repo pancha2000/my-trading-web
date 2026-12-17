@@ -35,7 +35,21 @@ export function isTimeframe(value: string): value is Timeframe {
 }
 
 export * from "./types.js";
-export { computeAtr } from "./atr.js";
+export { candleTrueRange, computeAtr } from "./atr.js";
+export {
+  validateCandleSeriesQuality,
+  type CandleQualityOptions,
+  type CandleQualityReport,
+} from "./dataQuality.js";
+export {
+  classifyMarketRegimeAt,
+  computeAdxSeries,
+  computeAtrPercentileAt,
+  evaluateCausalHtfStructureState,
+  type MarketRegimeConfig,
+  type MarketRegimeSnapshot,
+  type RegimeHtfOverlay,
+} from "./regime.js";
 export { detectSwings } from "./swings.js";
 export { detectMarketStructure, getCurrentMarketTrend } from "./structure.js";
 export { detectStructureBreaks, selectStructureBreaks } from "./bosChoch.js";
@@ -60,6 +74,7 @@ export {
 } from "./premiumDiscount.js";
 export {
   applyHtfAlignmentToTradeSetups,
+  classifySetupGrade,
   computeTradeSetupStats,
   detectTradeSetups,
   detectTradeSetupsWithDiagnostics,
@@ -82,6 +97,7 @@ export {
   PHASE_93B_MATRIX_VARIANTS,
   aggregateMatrixRows,
   classifySymbol,
+  computeCausalReturnCorrelation,
   computeTradeFundingR,
   computeTradeNetR,
   evaluateBacktestParams,
@@ -95,6 +111,7 @@ export {
   prepareBacktestContext,
   runBacktest,
   runBacktestSuite,
+  simulatePortfolioRisk,
   type BacktestCostOptions,
   type BacktestMetrics,
   type BacktestParams,
@@ -104,12 +121,18 @@ export {
   type BacktestSweepRow,
   type DirectionMetrics,
   type EquityPoint,
+  type GradeMetrics,
   type HistoricalFundingRate,
   type HtfCandleSeriesInput,
   type MatrixComparisonRow,
   type MatrixVariantAggregate,
   type MatrixVariantSpec,
   type MonthlyMetricsRow,
+  type PortfolioRejectedTrade,
+  type PortfolioRejectionReason,
+  type PortfolioRiskOptions,
+  type PortfolioRiskSimulationResult,
+  type PortfolioRiskTradeInput,
   type PreparedBacktestContext,
   type ProposalCriterionCheck,
   type RollingWalkForwardOptions,
@@ -139,7 +162,9 @@ export {
 export {
   computeVolumeProfileWindow,
   detectVolumeProfile,
+  extractVolumeProfileHvnZones,
   type VolumeProfileConfig,
+  type VolumeProfileHvnZone,
 } from "./volumeProfile.js";
 export {
   detectEstimatedLiquidations,

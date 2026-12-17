@@ -309,40 +309,41 @@ export function createApp(options: ServerOptions = {}) {
     }
   });
 
-  app.get("/api/symbols", async (_req, res) => {
+  const fetchExchangeSymbolsPayload = async (): Promise<SymbolsPayload> => {
     const cacheKey = "exchangeInfo";
     const cached = symbolsCache.get(cacheKey);
-    if (cached) {
-      res.json(cached);
-      return;
+    if (cached) return cached;
+
+    let pending = inFlightSymbols.get(cacheKey);
+    if (!pending) {
+      pending = (async () => {
+        const resp = await fetcher(`${BINANCE_FAPI_BASE}/fapi/v1/exchangeInfo`);
+        if (!resp.ok) {
+          const err = new Error(`Upstream exchangeInfo failed: ${String(resp.status)}`);
+          (err as Error & { statusCode?: number }).statusCode =
+            resp.status === 429 || resp.status === 418 ? 429 : 502;
+          throw err;
+        }
+        const raw = await resp.json();
+        const symbols = parseExchangeInfo(raw);
+        const payload: SymbolsPayload = {
+          symbols,
+          updatedAt: now(),
+        };
+        symbolsCache.set(cacheKey, payload, EXCHANGE_INFO_TTL_MS);
+        return payload;
+      })().finally(() => {
+        inFlightSymbols.delete(cacheKey);
+      });
+      inFlightSymbols.set(cacheKey, pending);
     }
 
-    try {
-      let pending = inFlightSymbols.get(cacheKey);
-      if (!pending) {
-        pending = (async () => {
-          const resp = await fetcher(`${BINANCE_FAPI_BASE}/fapi/v1/exchangeInfo`);
-          if (!resp.ok) {
-            const err = new Error(`Upstream exchangeInfo failed: ${String(resp.status)}`);
-            (err as Error & { statusCode?: number }).statusCode =
-              resp.status === 429 || resp.status === 418 ? 429 : 502;
-            throw err;
-          }
-          const raw = await resp.json();
-          const symbols = parseExchangeInfo(raw);
-          const payload: SymbolsPayload = {
-            symbols,
-            updatedAt: now(),
-          };
-          symbolsCache.set(cacheKey, payload, EXCHANGE_INFO_TTL_MS);
-          return payload;
-        })().finally(() => {
-          inFlightSymbols.delete(cacheKey);
-        });
-        inFlightSymbols.set(cacheKey, pending);
-      }
+    return pending;
+  };
 
-      const payload = await pending;
+  app.get("/api/symbols", async (_req, res) => {
+    try {
+      const payload = await fetchExchangeSymbolsPayload();
       res.json(payload);
     } catch (err) {
       const statusCode =
@@ -1555,6 +1556,10 @@ export function createApp(options: ServerOptions = {}) {
     },
     getDerivatives: getDerivativesSnapshot,
     getWatchlistSymbols: () => watchlistStore.getSymbols(),
+    getTradingSymbols: async () => {
+      const payload = await fetchExchangeSymbolsPayload();
+      return new Set(payload.symbols.map((s) => s.symbol));
+    },
     onScanLog: options.onScanLog,
     now,
     runCpuTask: <T>(task: CpuWorkerTask) => cpuPool.runTask<T>(task),

@@ -1306,6 +1306,40 @@ export function BacktestView({ onExitBacktest }: BacktestViewProps) {
                     })}
                   </tbody>
                 </table>
+                <strong style={{ display: "block", margin: "10px 0 6px" }}>
+                  By Setup Grade (A+ / A / B)
+                </strong>
+                <table className="tv-replay-table">
+                  <thead>
+                    <tr>
+                      <th>Grade</th>
+                      <th>Count</th>
+                      <th>Win %</th>
+                      <th>Avg / Net Exp</th>
+                      <th>PF</th>
+                      <th>Total R</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(["A+", "A", "B"] as const).map((grade) => {
+                      const gm = result.dcaOff.metrics.byGrade[grade];
+                      return (
+                        <tr key={grade}>
+                          <td>
+                            <strong>
+                              {grade === "B" ? "B (lower confidence)" : grade}
+                            </strong>
+                          </td>
+                          <td>{String(gm.count)}</td>
+                          <td>{(gm.winRate * 100).toFixed(1)}%</td>
+                          <td>{gm.netExpectancy >= 0 ? "+" : ""}{gm.netExpectancy.toFixed(2)}R</td>
+                          <td>{formatProfitFactor(gm.profitFactor, gm.count)}</td>
+                          <td>{gm.totalR >= 0 ? "+" : ""}{gm.totalR.toFixed(2)}R</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </section>
 
               <section

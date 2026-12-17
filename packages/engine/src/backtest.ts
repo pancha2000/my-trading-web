@@ -3,6 +3,7 @@ import { detectStructureBreaks } from "./bosChoch.js";
 import { detectBreakers } from "./breaker.js";
 import { detectDisplacements } from "./displacement.js";
 import { detectFvgs } from "./fvg.js";
+import { detectIfvgs } from "./ifvg.js";
 import { filterClosedHtfCandles } from "./htf.js";
 import { detectInducements } from "./inducement.js";
 import type { Timeframe } from "./index.js";
@@ -19,6 +20,7 @@ import { detectSrZones } from "./sr.js";
 import { detectMarketStructure } from "./structure.js";
 import { detectSwings } from "./swings.js";
 import {
+  classifySetupGrade,
   detectTradeSetupsWithDiagnostics,
   type TradeSetupEngineInputs,
   type TradeSetupHtfInput,
@@ -28,12 +30,15 @@ import {
   type AnalysisResult,
   type Candle,
   type EngineConfig,
+  type SetupGrade,
   type TradeConfirmEntryMode,
   type TradeDirection,
   type TradeEntryMode,
   type TradeExitMode,
   type TradeHtfMode,
+  type TradeRegimeFilterMode,
   type TradeSetup,
+  type TradeSetupFamily,
   type TradeSetupFunnel,
   type TradeSetupStatus,
   type TradeTriggerScope,
@@ -119,6 +124,25 @@ export interface BacktestParams {
   readonly maxConsecutiveLosses?: number;
   readonly lossCooldownBars?: number;
   readonly dailyLossLimitR?: number;
+  readonly regimeFilter?: TradeRegimeFilterMode;
+  readonly regimeAdxPeriod?: number;
+  readonly regimeAdxMin?: number;
+  readonly regimeAtrWindow?: number;
+  readonly regimeAtrMinPct?: number;
+  readonly families?: readonly TradeSetupFamily[];
+  readonly useIfvgPoi?: boolean;
+  readonly ifvgConfluenceScore?: number;
+  readonly minRelVolume?: number;
+  readonly vpConfluence?: boolean;
+  readonly vpConfluenceScore?: number;
+  readonly avoidLowVolumeNodeTp?: boolean;
+  readonly partial1rBe?: boolean;
+  readonly trailStructureAfterTp1?: boolean;
+  readonly timeStopBars?: number;
+  readonly shockBlackoutAtrMult?: number;
+  readonly shockBlackoutBars?: number;
+  readonly newsBlackoutWindowsUtc?: readonly number[];
+  readonly newsBlackoutMinutes?: number;
   readonly feeRatePerSide?: number;
   readonly slippageRatePerSide?: number;
   readonly stopSlippageMultiplier?: number;
@@ -142,6 +166,18 @@ export interface DirectionMetrics {
   readonly winRate: number;
   readonly totalR: number;
   readonly avgR: number;
+  readonly profitFactor: number | null;
+}
+
+export interface GradeMetrics {
+  readonly count: number;
+  readonly trades: number;
+  readonly wins: number;
+  readonly losses: number;
+  readonly winRate: number;
+  readonly totalR: number;
+  readonly avgR: number;
+  readonly netExpectancy: number;
   readonly profitFactor: number | null;
 }
 
@@ -186,6 +222,8 @@ export interface BacktestMetrics {
     readonly long: DirectionMetrics;
     readonly short: DirectionMetrics;
   };
+  readonly byFamily: Readonly<Record<TradeSetupFamily, DirectionMetrics>>;
+  readonly byGrade: Readonly<Record<SetupGrade, GradeMetrics>>;
   readonly byMonth: readonly MonthlyMetricsRow[];
 }
 
@@ -364,6 +402,7 @@ export function prepareBacktestContext(
   );
   const majorBreaks = detectStructureBreaks(candles, majorSwings, "major");
   const fvgs = detectFvgs(candles, atr, baseConfig);
+  const ifvgs = detectIfvgs(candles, fvgs);
   const internalObs = detectOrderBlocks(
     candles,
     internalBreaks.breaks,
@@ -433,6 +472,7 @@ export function prepareBacktestContext(
       majorSweeps: majorBreaks.sweeps,
       internalSweeps: internalBreaks.sweeps,
       fvgs,
+      ifvgs,
       orderBlocks: [...internalObs, ...majorObs],
       breakers: [...internalBreakers, ...majorBreakers],
       liquidityLevels: liquidity.levels,
@@ -451,6 +491,7 @@ export function prepareBacktestContext(
 }
 
 function isSetupClosedForMetrics(s: TradeSetup): boolean {
+  if (s.isRunnerOpen) return false;
   if (s.status === "stopped" || s.status === "tp2") return true;
   if (s.status === "tp1") {
     return s.tp2 === null || s.resolvedAt !== undefined;
@@ -589,8 +630,12 @@ export function computeTradeNetR(
   let exitSlippageRate = baseSlippage;
   if (setup.status === "stopped") {
     exitSlippageRate = baseSlippage * stopMult;
-  } else if (setup.status === "tp1" && setup.tp2 !== null) {
-    // 50% TP1 limit exit + 50% BE/structural runner stop exit
+  } else if (
+    setup.status === "tp1" &&
+    (setup.tp2 !== null ||
+      (setup.resolvedAt !== undefined && setup.resolvedAt !== setup.tp1At))
+  ) {
+    // 50% TP/1R limit exit + 50% BE/structural runner stop exit
     exitSlippageRate = 0.5 * baseSlippage + 0.5 * (baseSlippage * stopMult);
   }
   const exitCostRate = feeRatePerSide + exitSlippageRate;
@@ -642,6 +687,17 @@ function summarizeDirectionStats(
   };
 }
 
+function summarizeGradeStats(
+  items: readonly { readonly r: number }[]
+): GradeMetrics {
+  const base = summarizeDirectionStats(items);
+  return {
+    ...base,
+    count: base.trades,
+    netExpectancy: base.avgR,
+  };
+}
+
 /**
  * Computes full backtest metrics and cumulative-R equity curve from closed trade setups,
  * keeping unresolved TP1 runners separate and deducting costs + optional funding.
@@ -666,9 +722,13 @@ export function evaluateSetupsMetrics(
     readonly r: number;
     readonly status: TradeSetupStatus;
     readonly direction: TradeDirection;
+    readonly family: TradeSetupFamily;
+    readonly grade: SetupGrade;
   }[] = [];
 
   for (const s of setups) {
+    const fam: TradeSetupFamily = s.family ?? "poi_rejection";
+    const grade = classifySetupGrade(s);
     const resolvedCosts = costs.resolveSetupCosts
       ? { ...costs, ...costs.resolveSetupCosts(s) }
       : costs;
@@ -686,6 +746,8 @@ export function evaluateSetupsMetrics(
           r: computeTradeNetR(s, resolvedCosts) ?? 0,
           status: s.status,
           direction: s.direction,
+          family: fam,
+          grade,
         });
       }
     } else if (s.status === "tp2") {
@@ -695,6 +757,8 @@ export function evaluateSetupsMetrics(
         r: computeTradeNetR(s, resolvedCosts) ?? 0,
         status: s.status,
         direction: s.direction,
+        family: fam,
+        grade,
       });
     } else if (s.status === "stopped") {
       stopped += 1;
@@ -703,6 +767,8 @@ export function evaluateSetupsMetrics(
         r: computeTradeNetR(s, resolvedCosts) ?? -1,
         status: s.status,
         direction: s.direction,
+        family: fam,
+        grade,
       });
     } else {
       expired += 1;
@@ -723,6 +789,12 @@ export function evaluateSetupsMetrics(
   const positiveRs: number[] = [];
   const longItems: { readonly r: number }[] = [];
   const shortItems: { readonly r: number }[] = [];
+  const poiRejectionItems: { readonly r: number }[] = [];
+  const trendPullbackItems: { readonly r: number }[] = [];
+  const breakoutRetestItems: { readonly r: number }[] = [];
+  const gradeAPlusItems: { readonly r: number }[] = [];
+  const gradeAItems: { readonly r: number }[] = [];
+  const gradeBItems: { readonly r: number }[] = [];
   const monthMap = new Map<string, { readonly r: number }[]>();
   const equityCurve: EquityPoint[] = [];
 
@@ -743,6 +815,14 @@ export function evaluateSetupsMetrics(
 
     if (item.direction === "long") longItems.push(item);
     else shortItems.push(item);
+
+    if (item.family === "trend_pullback") trendPullbackItems.push(item);
+    else if (item.family === "breakout_retest") breakoutRetestItems.push(item);
+    else poiRejectionItems.push(item);
+
+    if (item.grade === "A+") gradeAPlusItems.push(item);
+    else if (item.grade === "A") gradeAItems.push(item);
+    else gradeBItems.push(item);
 
     const monthKey = new Date(item.time * 1000).toISOString().slice(0, 7);
     const mBucket = monthMap.get(monthKey);
@@ -837,6 +917,16 @@ export function evaluateSetupsMetrics(
         long: summarizeDirectionStats(longItems),
         short: summarizeDirectionStats(shortItems),
       },
+      byFamily: {
+        poi_rejection: summarizeDirectionStats(poiRejectionItems),
+        trend_pullback: summarizeDirectionStats(trendPullbackItems),
+        breakout_retest: summarizeDirectionStats(breakoutRetestItems),
+      },
+      byGrade: {
+        "A+": summarizeGradeStats(gradeAPlusItems),
+        A: summarizeGradeStats(gradeAItems),
+        B: summarizeGradeStats(gradeBItems),
+      },
       byMonth,
     },
     equityCurve,
@@ -886,6 +976,25 @@ export function evaluateBacktestParams(
     setupMaxConsecutiveLosses: params.maxConsecutiveLosses,
     setupLossCooldownBars: params.lossCooldownBars,
     setupDailyLossLimitR: params.dailyLossLimitR,
+    setupRegimeFilter: params.regimeFilter,
+    setupRegimeAdxPeriod: params.regimeAdxPeriod,
+    setupRegimeAdxMin: params.regimeAdxMin,
+    setupRegimeAtrWindow: params.regimeAtrWindow,
+    setupRegimeAtrMinPct: params.regimeAtrMinPct,
+    setupFamilies: params.families,
+    setupUseIfvgPoi: params.useIfvgPoi,
+    setupIfvgConfluenceScore: params.ifvgConfluenceScore,
+    setupMinRelVolume: params.minRelVolume,
+    setupVpConfluence: params.vpConfluence,
+    setupVpConfluenceScore: params.vpConfluenceScore,
+    setupAvoidLowVolumeNodeTp: params.avoidLowVolumeNodeTp,
+    setupPartial1rBe: params.partial1rBe,
+    setupTrailStructureAfterTp1: params.trailStructureAfterTp1,
+    setupTimeStopBars: params.timeStopBars,
+    setupShockBlackoutAtrMult: params.shockBlackoutAtrMult,
+    setupShockBlackoutBars: params.shockBlackoutBars,
+    newsBlackoutWindowsUtc: params.newsBlackoutWindowsUtc,
+    newsBlackoutMinutes: params.newsBlackoutMinutes,
     htfContext: {
       overlays: context.htfInputs,
       enabled: context.htfInputs.length > 0,
@@ -976,6 +1085,36 @@ export function runBacktest(
       params.lossCooldownBars ?? baseConfig.setupLossCooldownBars,
     dailyLossLimitR:
       params.dailyLossLimitR ?? baseConfig.setupDailyLossLimitR,
+    regimeFilter: params.regimeFilter ?? baseConfig.setupRegimeFilter,
+    regimeAdxPeriod:
+      params.regimeAdxPeriod ?? baseConfig.setupRegimeAdxPeriod,
+    regimeAdxMin: params.regimeAdxMin ?? baseConfig.setupRegimeAdxMin,
+    regimeAtrWindow:
+      params.regimeAtrWindow ?? baseConfig.setupRegimeAtrWindow,
+    regimeAtrMinPct:
+      params.regimeAtrMinPct ?? baseConfig.setupRegimeAtrMinPct,
+    families: params.families ?? baseConfig.setupFamilies,
+    useIfvgPoi: params.useIfvgPoi ?? baseConfig.setupUseIfvgPoi,
+    ifvgConfluenceScore:
+      params.ifvgConfluenceScore ?? baseConfig.setupIfvgConfluenceScore,
+    minRelVolume: params.minRelVolume ?? baseConfig.setupMinRelVolume,
+    vpConfluence: params.vpConfluence ?? baseConfig.setupVpConfluence,
+    vpConfluenceScore:
+      params.vpConfluenceScore ?? baseConfig.setupVpConfluenceScore,
+    avoidLowVolumeNodeTp:
+      params.avoidLowVolumeNodeTp ?? baseConfig.setupAvoidLowVolumeNodeTp,
+    partial1rBe: params.partial1rBe ?? baseConfig.setupPartial1rBe,
+    trailStructureAfterTp1:
+      params.trailStructureAfterTp1 ?? baseConfig.setupTrailStructureAfterTp1,
+    timeStopBars: params.timeStopBars ?? baseConfig.setupTimeStopBars,
+    shockBlackoutAtrMult:
+      params.shockBlackoutAtrMult ?? baseConfig.setupShockBlackoutAtrMult,
+    shockBlackoutBars:
+      params.shockBlackoutBars ?? baseConfig.setupShockBlackoutBars,
+    newsBlackoutWindowsUtc:
+      params.newsBlackoutWindowsUtc ?? baseConfig.newsBlackoutWindowsUtc,
+    newsBlackoutMinutes:
+      params.newsBlackoutMinutes ?? baseConfig.newsBlackoutMinutes,
     feeRatePerSide: params.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE,
     slippageRatePerSide:
       params.slippageRatePerSide ?? getDefaultSlippageForSymbol(params.symbol),
@@ -1098,6 +1237,35 @@ function buildSweepGrid(
   const dailyLossLimitR =
     options.baselineParams?.dailyLossLimitR ??
     baseConfig.setupDailyLossLimitR;
+  const minRelVolume =
+    options.baselineParams?.minRelVolume ?? baseConfig.setupMinRelVolume;
+  const vpConfluence =
+    options.baselineParams?.vpConfluence ?? baseConfig.setupVpConfluence;
+  const vpConfluenceScore =
+    options.baselineParams?.vpConfluenceScore ??
+    baseConfig.setupVpConfluenceScore;
+  const avoidLowVolumeNodeTp =
+    options.baselineParams?.avoidLowVolumeNodeTp ??
+    baseConfig.setupAvoidLowVolumeNodeTp;
+  const partial1rBe =
+    options.baselineParams?.partial1rBe ?? baseConfig.setupPartial1rBe;
+  const trailStructureAfterTp1 =
+    options.baselineParams?.trailStructureAfterTp1 ??
+    baseConfig.setupTrailStructureAfterTp1;
+  const timeStopBars =
+    options.baselineParams?.timeStopBars ?? baseConfig.setupTimeStopBars;
+  const shockBlackoutAtrMult =
+    options.baselineParams?.shockBlackoutAtrMult ??
+    baseConfig.setupShockBlackoutAtrMult;
+  const shockBlackoutBars =
+    options.baselineParams?.shockBlackoutBars ??
+    baseConfig.setupShockBlackoutBars;
+  const newsBlackoutWindowsUtc =
+    options.baselineParams?.newsBlackoutWindowsUtc ??
+    baseConfig.newsBlackoutWindowsUtc;
+  const newsBlackoutMinutes =
+    options.baselineParams?.newsBlackoutMinutes ??
+    baseConfig.newsBlackoutMinutes;
   const feeRatePerSide =
     options.baselineParams?.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE;
   const slippageRatePerSide =
@@ -1156,6 +1324,17 @@ function buildSweepGrid(
                 maxConsecutiveLosses,
                 lossCooldownBars,
                 dailyLossLimitR,
+                minRelVolume,
+                vpConfluence,
+                vpConfluenceScore,
+                avoidLowVolumeNodeTp,
+                partial1rBe,
+                trailStructureAfterTp1,
+                timeStopBars,
+                shockBlackoutAtrMult,
+                shockBlackoutBars,
+                newsBlackoutWindowsUtc,
+                newsBlackoutMinutes,
                 feeRatePerSide,
                 slippageRatePerSide,
                 stopSlippageMultiplier,
@@ -2199,4 +2378,384 @@ export function evaluateWalkForwardComparisonMatrix(
           testRes.metrics.profitFactor > 1),
     };
   });
+}
+
+export interface PortfolioRiskTradeInput {
+  readonly symbol: string;
+  readonly timeframe?: string;
+  readonly setup: TradeSetup;
+  readonly candles?: readonly Candle[];
+  readonly fundingRates?: readonly HistoricalFundingRate[];
+  readonly feeRatePerSide?: number;
+  readonly slippageRatePerSide?: number;
+  readonly stopSlippageMultiplier?: number;
+  readonly costMultiplier?: number;
+  readonly fundingCostEnabled?: boolean;
+}
+
+export interface PortfolioRiskOptions {
+  readonly maxSimultaneousOpenTrades?: number;
+  readonly maxCorrelatedSameDirTrades?: number;
+  readonly correlationThreshold?: number;
+  readonly correlationLookbackDays?: number;
+  readonly dailyLossLimitR?: number;
+  readonly btcCandles?: readonly Candle[];
+  readonly btcCandlesByTimeframe?: Readonly<Record<string, readonly Candle[]>>;
+}
+
+export type PortfolioRejectionReason =
+  | "max_open"
+  | "correlated_same_dir"
+  | "daily_loss_limit";
+
+export interface PortfolioRejectedTrade {
+  readonly trade: PortfolioRiskTradeInput;
+  readonly reason: PortfolioRejectionReason;
+  readonly entryTime: number;
+}
+
+export interface PortfolioRiskSimulationResult {
+  readonly accepted: readonly PortfolioRiskTradeInput[];
+  readonly rejected: readonly PortfolioRejectedTrade[];
+  readonly metrics: BacktestMetrics;
+  readonly equityCurve: readonly EquityPoint[];
+  readonly sharpeRatio: number;
+  readonly returnOverMaxDd: number;
+}
+
+function inferBarStepSeconds(candles: readonly Candle[]): number {
+  if (candles.length < 2) return 3600;
+  let minPos = Number.POSITIVE_INFINITY;
+  const limit = Math.min(candles.length, 20);
+  for (let i = 1; i < limit; i++) {
+    const prev = candles[i - 1];
+    const curr = candles[i];
+    if (prev && curr && curr.time > prev.time) {
+      minPos = Math.min(minPos, curr.time - prev.time);
+    }
+  }
+  return Number.isFinite(minPos) && minPos >= 60 ? minPos : 3600;
+}
+
+/**
+ * Computes strictly causal Pearson correlation of log returns between `symbolCandles`
+ * and `btcCandles` over the trailing `lookbackDays` ending at `asOfTimeSec`, using
+ * only bars whose close timestamp is `<= asOfTimeSec`.
+ */
+export function computeCausalReturnCorrelation(
+  symbolCandles: readonly Candle[],
+  btcCandles: readonly Candle[],
+  asOfTimeSec: number,
+  lookbackDays = 30
+): number | null {
+  if (symbolCandles.length < 5 || btcCandles.length < 5) return null;
+  const symStep = inferBarStepSeconds(symbolCandles);
+  const btcStep = inferBarStepSeconds(btcCandles);
+  const bucketSec = Math.max(symStep, btcStep);
+  const lookbackSec = Math.max(1, lookbackDays) * 86400;
+  const windowStart = asOfTimeSec - lookbackSec;
+
+  const buildBucketCloses = (
+    series: readonly Candle[],
+    stepSec: number
+  ): Map<number, number> => {
+    const out = new Map<number, number>();
+    for (const c of series) {
+      const closeSec =
+        c.closeTime !== undefined && Number.isFinite(c.closeTime)
+          ? Math.floor(c.closeTime / 1000)
+          : c.time + stepSec;
+      if (closeSec > asOfTimeSec) break;
+      if (c.time < windowStart) continue;
+      const bucket = Math.floor(c.time / bucketSec) * bucketSec;
+      out.set(bucket, c.close);
+    }
+    return out;
+  };
+
+  const symMap = buildBucketCloses(symbolCandles, symStep);
+  const btcMap = buildBucketCloses(btcCandles, btcStep);
+  const commonBuckets = [...symMap.keys()]
+    .filter((t) => btcMap.has(t))
+    .sort((a, b) => a - b);
+  if (commonBuckets.length < 5) return null;
+
+  const symRets: number[] = [];
+  const btcRets: number[] = [];
+  for (let i = 1; i < commonBuckets.length; i++) {
+    const tPrev = commonBuckets[i - 1];
+    const tCurr = commonBuckets[i];
+    if (tPrev === undefined || tCurr === undefined) continue;
+    const s0 = symMap.get(tPrev) ?? 0;
+    const s1 = symMap.get(tCurr) ?? 0;
+    const b0 = btcMap.get(tPrev) ?? 0;
+    const b1 = btcMap.get(tCurr) ?? 0;
+    if (s0 > 0 && s1 > 0 && b0 > 0 && b1 > 0) {
+      symRets.push(Math.log(s1 / s0));
+      btcRets.push(Math.log(b1 / b0));
+    }
+  }
+  if (symRets.length < 4) return null;
+
+  let sumX = 0;
+  let sumY = 0;
+  for (let i = 0; i < symRets.length; i++) {
+    sumX += symRets[i] ?? 0;
+    sumY += btcRets[i] ?? 0;
+  }
+  const meanX = sumX / symRets.length;
+  const meanY = sumY / btcRets.length;
+  let num = 0;
+  let varX = 0;
+  let varY = 0;
+  for (let i = 0; i < symRets.length; i++) {
+    const dx = (symRets[i] ?? 0) - meanX;
+    const dy = (btcRets[i] ?? 0) - meanY;
+    num += dx * dy;
+    varX += dx * dx;
+    varY += dy * dy;
+  }
+  const denom = Math.sqrt(varX * varY);
+  if (denom <= 1e-12 || !Number.isFinite(denom)) return null;
+  return Math.max(-1, Math.min(1, num / denom));
+}
+
+function utcDayKeyFromSec(timeSec: number): string {
+  return new Date(timeSec * 1000).toISOString().slice(0, 10);
+}
+
+/**
+ * Chronologically simulates multi-symbol portfolio risk caps (`maxSimultaneousOpenTrades`,
+ * causal 30d BTC-correlated same-direction cap `maxCorrelatedSameDirTrades`, and
+ * UTC-day realized loss cutoff `dailyLossLimitR`). Zero future data is read at entry.
+ */
+export function simulatePortfolioRisk(
+  trades: readonly PortfolioRiskTradeInput[],
+  options: PortfolioRiskOptions = {}
+): PortfolioRiskSimulationResult {
+  const maxOpen = Math.max(
+    0,
+    Math.floor(options.maxSimultaneousOpenTrades ?? 0)
+  );
+  const maxCorrSameDir = Math.max(
+    0,
+    Math.floor(options.maxCorrelatedSameDirTrades ?? 0)
+  );
+  const corrThreshold = options.correlationThreshold ?? 0.8;
+  const corrLookbackDays = Math.max(1, options.correlationLookbackDays ?? 30);
+  const absDailyLimit = Math.abs(options.dailyLossLimitR ?? 0);
+
+  interface ChronologicalCandidate {
+    readonly trade: PortfolioRiskTradeInput;
+    readonly entryTime: number;
+    readonly exitTime: number;
+    readonly netR: number;
+    readonly costs: BacktestCostOptions;
+  }
+
+  const candidates: ChronologicalCandidate[] = [];
+  for (const t of trades) {
+    const costs: BacktestCostOptions = {
+      symbol: t.symbol,
+      ...(t.feeRatePerSide !== undefined
+        ? { feeRatePerSide: t.feeRatePerSide }
+        : {}),
+      ...(t.slippageRatePerSide !== undefined
+        ? { slippageRatePerSide: t.slippageRatePerSide }
+        : {}),
+      ...(t.stopSlippageMultiplier !== undefined
+        ? { stopSlippageMultiplier: t.stopSlippageMultiplier }
+        : {}),
+      ...(t.costMultiplier !== undefined
+        ? { costMultiplier: t.costMultiplier }
+        : {}),
+      ...(t.fundingCostEnabled !== undefined
+        ? { fundingCostEnabled: t.fundingCostEnabled }
+        : {}),
+      ...(t.fundingRates !== undefined ? { fundingRates: t.fundingRates } : {}),
+    };
+    const netR = computeTradeNetR(t.setup, costs);
+    if (netR === null) continue;
+    const entryTime = t.setup.filledAt ?? t.setup.formedAt;
+    const exitTime =
+      t.setup.resolvedAt ??
+      t.setup.stoppedAt ??
+      t.setup.tp2At ??
+      t.setup.tp1At ??
+      entryTime;
+    candidates.push({
+      trade: t,
+      entryTime,
+      exitTime: Math.max(entryTime, exitTime),
+      netR,
+      costs,
+    });
+  }
+
+  candidates.sort((a, b) => {
+    if (a.entryTime !== b.entryTime) return a.entryTime - b.entryTime;
+    if (a.exitTime !== b.exitTime) return a.exitTime - b.exitTime;
+    if (a.trade.symbol !== b.trade.symbol) {
+      return a.trade.symbol.localeCompare(b.trade.symbol);
+    }
+    return a.trade.setup.id.localeCompare(b.trade.setup.id);
+  });
+
+  const active: {
+    readonly symbol: string;
+    readonly direction: TradeDirection;
+    readonly exitTime: number;
+    readonly netR: number;
+    readonly highBtcCorr: boolean;
+  }[] = [];
+  const dailyRealizedR = new Map<string, number>();
+  const corrCache = new Map<string, number | null>();
+
+  const accepted: PortfolioRiskTradeInput[] = [];
+  const acceptedCandidates: ChronologicalCandidate[] = [];
+  const rejected: PortfolioRejectedTrade[] = [];
+
+  for (const cand of candidates) {
+    // 1. Causally settle positions closed at or before current entryTime
+    for (let idx = active.length - 1; idx >= 0; idx--) {
+      const pos = active[idx];
+      if (!pos || pos.exitTime > cand.entryTime) continue;
+      const dayKey = utcDayKeyFromSec(pos.exitTime);
+      dailyRealizedR.set(dayKey, (dailyRealizedR.get(dayKey) ?? 0) + pos.netR);
+      active.splice(idx, 1);
+    }
+
+    // 2. Daily realized loss limit check (strictly from already closed trades)
+    if (absDailyLimit > 0) {
+      const entryDay = utcDayKeyFromSec(cand.entryTime);
+      const dayPnl = dailyRealizedR.get(entryDay) ?? 0;
+      if (dayPnl <= -absDailyLimit + 1e-9) {
+        rejected.push({
+          trade: cand.trade,
+          reason: "daily_loss_limit",
+          entryTime: cand.entryTime,
+        });
+        continue;
+      }
+    }
+
+    // 3. Max simultaneous open trades across pooled symbols
+    if (maxOpen > 0 && active.length >= maxOpen) {
+      rejected.push({
+        trade: cand.trade,
+        reason: "max_open",
+        entryTime: cand.entryTime,
+      });
+      continue;
+    }
+
+    // 4. Causal 30-day rolling BTC correlation limit for same-direction alts
+    const symUpper = cand.trade.symbol.toUpperCase();
+    const isAlt = symUpper !== "BTCUSDT";
+    let highBtcCorr = false;
+    if (maxCorrSameDir > 0 && isAlt) {
+      const btcSeries =
+        (cand.trade.timeframe
+          ? options.btcCandlesByTimeframe?.[cand.trade.timeframe]
+          : undefined) ?? options.btcCandles;
+      if (cand.trade.candles && btcSeries) {
+        const cacheKey = `${symUpper}:${cand.trade.timeframe ?? ""}:${String(cand.entryTime)}`;
+        let corr = corrCache.get(cacheKey);
+        if (corr === undefined) {
+          corr = computeCausalReturnCorrelation(
+            cand.trade.candles,
+            btcSeries,
+            cand.entryTime,
+            corrLookbackDays
+          );
+          corrCache.set(cacheKey, corr);
+        }
+        if (corr !== null && corr > corrThreshold) {
+          highBtcCorr = true;
+          let openCorrSameDir = 0;
+          for (const pos of active) {
+            if (
+              pos.symbol.toUpperCase() !== "BTCUSDT" &&
+              pos.highBtcCorr &&
+              pos.direction === cand.trade.setup.direction
+            ) {
+              openCorrSameDir += 1;
+            }
+          }
+          if (openCorrSameDir >= maxCorrSameDir) {
+            rejected.push({
+              trade: cand.trade,
+              reason: "correlated_same_dir",
+              entryTime: cand.entryTime,
+            });
+            continue;
+          }
+        }
+      }
+    }
+
+    active.push({
+      symbol: cand.trade.symbol,
+      direction: cand.trade.setup.direction,
+      exitTime: cand.exitTime,
+      netR: cand.netR,
+      highBtcCorr,
+    });
+    accepted.push(cand.trade);
+    acceptedCandidates.push(cand);
+  }
+
+  const setupCostMap = new Map<TradeSetup, BacktestCostOptions>();
+  for (const ac of acceptedCandidates) {
+    setupCostMap.set(ac.trade.setup, ac.costs);
+  }
+  const { metrics, equityCurve } = evaluateSetupsMetrics(
+    accepted.map((a) => a.setup),
+    {
+      resolveSetupCosts: (s) => setupCostMap.get(s) ?? {},
+    }
+  );
+
+  let sharpeRatio = 0;
+  if (acceptedCandidates.length >= 2) {
+    const dayRets = new Map<string, number>();
+    let minDayMs = Number.POSITIVE_INFINITY;
+    let maxDayMs = Number.NEGATIVE_INFINITY;
+    for (const ac of acceptedCandidates) {
+      const dStr = utcDayKeyFromSec(ac.exitTime);
+      const dMs = Date.parse(`${dStr}T00:00:00Z`);
+      if (dMs < minDayMs) minDayMs = dMs;
+      if (dMs > maxDayMs) maxDayMs = dMs;
+      dayRets.set(dStr, (dayRets.get(dStr) ?? 0) + ac.netR);
+    }
+    const dayValues: number[] = [];
+    for (let ms = minDayMs; ms <= maxDayMs; ms += 86_400_000) {
+      const key = new Date(ms).toISOString().slice(0, 10);
+      dayValues.push(dayRets.get(key) ?? 0);
+    }
+    if (dayValues.length >= 2) {
+      const n = dayValues.length;
+      const mean = dayValues.reduce((s, v) => s + v, 0) / n;
+      const variance =
+        dayValues.reduce((s, v) => s + (v - mean) * (v - mean), 0) / (n - 1);
+      const std = Math.sqrt(Math.max(0, variance));
+      sharpeRatio = std > 1e-12 ? (mean / std) * Math.sqrt(365) : 0;
+    }
+  }
+
+  const returnOverMaxDd =
+    metrics.maxDrawdown > 0
+      ? metrics.totalR / metrics.maxDrawdown
+      : metrics.totalR > 0
+        ? Number.POSITIVE_INFINITY
+        : 0;
+
+  return {
+    accepted,
+    rejected,
+    metrics,
+    equityCurve,
+    sharpeRatio,
+    returnOverMaxDd,
+  };
 }
