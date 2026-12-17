@@ -18,6 +18,7 @@ export interface FormatTradeSignalInput {
   readonly tp2: number | null;
   readonly riskMultiplier: 1 | 0.5;
   readonly riskTier?: TradeRiskTier;
+  readonly category?: string;
   readonly tradeId?: string;
   readonly timeframe?: string;
   readonly score?: number;
@@ -116,6 +117,7 @@ export function formatTradeSignalMessage(
     tp2,
     riskMultiplier,
     riskTier,
+    category,
     tradeId,
     timeframe,
     score,
@@ -123,6 +125,9 @@ export function formatTradeSignalMessage(
     options,
   } = input;
 
+  const isWatchPlan =
+    category === "Watch Plan" ||
+    Boolean(tradeId && tradeId.startsWith("watch:"));
   const isHalfRisk = riskTier === "half" || riskMultiplier < 1;
   const effectiveMultiplier = isHalfRisk ? 0.5 : riskMultiplier;
   const maxLeverage =
@@ -147,6 +152,7 @@ export function formatTradeSignalMessage(
 
   const lines: string[] = [
     `*${symbol} ${dirHeader}*${tfTag}${scoreTag}`,
+    ...(isWatchPlan ? ["⚠️ UNCONFIRMED WATCH LIMIT (Pre-Entry)"] : []),
     `Leverage ${String(leverage)}x (${marginMode})`,
     "",
     `Entry (${entryMode.toUpperCase()}): ${formatSignalPrice(entry1)}`,

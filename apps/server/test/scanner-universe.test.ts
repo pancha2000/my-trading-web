@@ -9,6 +9,7 @@ import {
   selectScannerUniverse,
   type AlertCycleLog,
   type ScanCycleLog,
+  type ScannerCoinDetailResponse,
   type ScreenerResponse,
 } from "../src/screener.js";
 import {
@@ -690,7 +691,7 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     expect(log6.gateRejections).toHaveLength(2);
     const pepeRej = log6.gateRejections?.find((r) => r.symbol === "1000PEPEUSDT");
     expect(pepeRej?.reasons).toEqual([
-      "riskTier=half(score<80)",
+      "score<80",
       "rr<2.2(1.85)",
     ]);
     const bnbRej = log6.gateRejections?.find((r) => r.symbol === "BNBUSDT");
@@ -802,7 +803,7 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
       "riskTier=half(counterTrend)",
     ]);
     expect(log8.gateRejections?.find((r) => r.symbol === "SHIBUSDT")?.reasons).toEqual([
-      "riskTier=half(score<80)",
+      "score<80",
     ]);
 
     // 9. full candidate still outranks higher-score half candidate in the same cycle
@@ -814,7 +815,7 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
       },
       coins: [
         { ...solCoin, symbol: "HALFCOIN", bestSetupScore: 92 },
-        { ...solCoin, symbol: "FULLCOIN", bestSetupScore: 76 },
+        { ...solCoin, symbol: "FULLCOIN", bestSetupScore: 82 },
       ],
       scannedCount: 2,
     };
@@ -839,7 +840,7 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
                     effectiveEntry: 148,
                     stopLoss: 154,
                     tp1: 134,
-                    score: 76,
+                    score: 82,
                     rewardRisk: 2.3,
                   },
                   riskTier: "full",
@@ -902,7 +903,7 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     );
     expect(log10.gateRejections).toBeDefined();
     expect(log10.gateRejections?.find((r) => r.symbol === "WIFUSDT")?.reasons).toEqual([
-      "score<75(70)",
+      "score<80",
     ]);
 
     // A genuinely new setup ID on the same symbol & timeframe emits cleanly
@@ -1277,6 +1278,7 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
 
     const cooldownWatch = await runAutoScanAlertCycle({
       scanRes: makeScan([baseCoinRow]),
+      allowWatchPlans: true,
       getCoinDetail: (sym) =>
         Promise.resolve(
           makeDetail(sym, 0.01, [], [watchPlanCooldownTarget])
@@ -1422,5 +1424,255 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
       expect(row.hasLiveSetup).toBe(false);
     }
     expect(typeof analyze([], DEFAULT_ENGINE_CONFIG)).toBe("object");
+  });
+
+  it("blocks Watch Plans from auto-alerts by default, allows when enabled with score>=80, and rejects full-risk score=75", async () => {
+    const db = createAppDatabase(":memory:");
+    const clockMs = Date.UTC(2026, 8, 1, 12, 0, 0);
+    const nowSec = Math.floor(clockMs / 1000);
+    const botEvents = createBotEventService(db, {
+      maxDailySignals: 10,
+      now: () => clockMs,
+    });
+
+    const scanCoin = {
+      symbol: "LINKUSDT",
+      bucket: "volume" as const,
+      buckets: ["volume" as const],
+      lastPrice: 15.0,
+      priceChangePercent: 2.0,
+      quoteVolume: 200_000_000,
+      rangePct: 4.5,
+      rsVsBtc: 1.1,
+      fundingRate: 0.0001,
+      fundingExtreme: false,
+      d1Trend: "bullish" as const,
+      h4Trend: "bullish" as const,
+      screenerScore: 84,
+      hasLiveSetup: true,
+      bestSetupDirection: "long" as const,
+      bestSetupScore: 75,
+      watchPlanCount: 1,
+      nearestWatchDirection: "long" as const,
+      nearestWatchDistancePct: 0.5,
+      poiProximityAtr: 0.3,
+      reasons: [],
+    };
+
+    const scanRes: ScreenerResponse = {
+      profile: "quality93b",
+      dailyBtcBias: {
+        dayKey: "2026-09-01",
+        bias: "BUY",
+        btcPrice: 65000,
+        d1Trend: "bullish",
+        h4Trend: "bullish",
+        inDiscount: true,
+        inPremium: false,
+        pdhSwept: false,
+        pdlSwept: false,
+        prevWeekHigh: null,
+        prevWeekLow: null,
+        prevMonthHigh: null,
+        prevMonthLow: null,
+        keyLevels: [],
+        reasons: [],
+        computedAt: clockMs,
+      },
+      btcIntradayWarning: {
+        active: false,
+        btcLivePrice: 65000,
+        intradayMovePct: 0,
+        btc24hPct: 0,
+        message: null,
+      },
+      coins: [scanCoin],
+      universeSize: 1,
+      scannedCount: 1,
+      bucketCounts: {
+        volume: 1,
+        mover: 0,
+        watchlist: 0,
+        volumeQualified: 1,
+        moverQualified: 0,
+        watchlistMatched: 0,
+        deduplicatedTotal: 1,
+        cappedTotal: 1,
+      },
+      watchlist: [],
+      fetchedAt: clockMs,
+    };
+
+    const makeWatch = (id: string, score: number): PreEntryWatchPlan => ({
+      id,
+      direction: "long",
+      sourceTf: "4h",
+      zoneKind: "ob",
+      zoneLabel: "4h Bullish OB",
+      zoneLow: 14.8,
+      zoneHigh: 15.0,
+      entry1: 14.9,
+      zone2Entry: 14.7,
+      stopLoss: 14.5, // 2.68% SL
+      tp1: 16.0, // 2.75R
+      tp2: null,
+      rewardRisk: 2.75,
+      distancePct: 0.5,
+      status: "approaching",
+      score,
+      riskTier: "full",
+      riskMultiplier: 1,
+      reasons: ["1D+4h bullish"],
+      warnings: [],
+      cancelRules: [],
+      inspectArtifacts: {
+        confirmations: [{ id: "htf", label: "1D + 4h Trend Aligned", passed: true }],
+        poi: {
+          kind: "ob",
+          low: 14.8,
+          high: 15.0,
+          startTime: nowSec - 14_400,
+          formedAt: nowSec - 14_400,
+          direction: "bullish",
+          label: "4h Bullish OB",
+        },
+      },
+    });
+
+    const fullScore75Entry: MtfLiveEntry = {
+      id: "4h:setup:long:link:75",
+      category: "Swing",
+      sourceTf: "4h",
+      htfAlignedWith: ["1d"],
+      setup: {
+        id: "setup:long:link:75",
+        direction: "long",
+        poiKind: "ob",
+        poiId: "ob:link:1",
+        poiLow: 14.8,
+        poiHigh: 15.1,
+        entry: 15.0,
+        effectiveEntry: 15.0,
+        stopLoss: 14.6, // 2.67% SL
+        tp1: 16.1, // 2.75R
+        tp2: null,
+        risk: 0.4,
+        tp1Rr: 2.75,
+        tp2Rr: null,
+        rewardRisk: 2.75,
+        score: 75,
+        reasons: ["HTF aligned"],
+        reasonsLine: "HTF aligned",
+        strictMode: true,
+        htfAligned: true,
+        hasSweep: true,
+        hasValidPoiBonus: true,
+        inPdZone: true,
+        inOteZone: false,
+        inKillZone: false,
+        hasDisplacement: false,
+        dcaEnabled: false,
+        dcaAdds: [],
+        riskTier: "full",
+        riskMultiplier: 1,
+        hasVpConfluence: false,
+        hasSrConfluence: false,
+        hasAbsorption: false,
+        formedAt: nowSec - 3600,
+        formIndex: 100,
+        status: "pending",
+        realizedR: null,
+      },
+      chaseStatus: "fresh",
+      progressToTp1Pct: 0,
+      riskTier: "full",
+      riskMultiplier: 1,
+      warnings: [],
+      inspectArtifacts: { confirmations: [] },
+    };
+
+    const makeDetailObj = (
+      liveEntries: MtfLiveEntry[],
+      watchPlans: PreEntryWatchPlan[]
+    ): ScannerCoinDetailResponse => ({
+      profile: "quality93b",
+      symbol: "LINKUSDT",
+      lastPrice: 15.0,
+      dailyBtcBias: scanRes.dailyBtcBias,
+      btcIntradayWarning: scanRes.btcIntradayWarning,
+      derivatives: null,
+      mtfTrends: { d1: "bullish", h4: "bullish", h1: "bullish", m15: "bullish" },
+      liveEntries,
+      watchPlans,
+      scenarioMap: {
+        symbol: "LINKUSDT",
+        currentPrice: 15.0,
+        upsideMagnets: [],
+        downsideMagnets: [],
+        bullishScenario: null,
+        bearishScenario: null,
+        invalidationLevel: null,
+        summaryLines: [],
+      },
+      aiSnapshot: "LINKUSDT",
+      fetchedAt: clockMs,
+    });
+
+    // 1. Both full-risk score=75 Swing and score=86 Watch Plan are rejected by default
+    const blockedLog = await runAutoScanAlertCycle({
+      scanRes,
+      getCoinDetail: () =>
+        Promise.resolve(
+          makeDetailObj([fullScore75Entry], [makeWatch("watch:4h:link:86", 86)])
+        ),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      nowMs: clockMs,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+    });
+    expect(blockedLog.outcome).toBe("skipped");
+    expect(blockedLog.reason).toBe("failed_aplus_quality_gate");
+    // Watch Plan score 86 sorts first in diagnoseAPlusRejections and shows watch_plan_disabled_for_auto_alert
+    expect(blockedLog.gateRejections?.[0]?.reasons).toContain(
+      "watch_plan_disabled_for_auto_alert"
+    );
+
+    // 2. Specifically confirm full-risk score=75 setup is rejected with "score<80"
+    const score75Log = await runAutoScanAlertCycle({
+      scanRes,
+      allowWatchPlans: true,
+      getCoinDetail: () =>
+        Promise.resolve(
+          makeDetailObj([fullScore75Entry], [makeWatch("watch:4h:link:75", 75)])
+        ),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      nowMs: clockMs,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+    });
+    expect(score75Log.outcome).toBe("skipped");
+    expect(score75Log.reason).toBe("failed_aplus_quality_gate");
+    expect(score75Log.gateRejections?.[0]?.reasons).toEqual(["score<80"]);
+
+    // 3. When allowWatchPlans: true and score >= 80, Watch Plan emits with UNCONFIRMED WATCH LIMIT label
+    const allowedLog = await runAutoScanAlertCycle({
+      scanRes,
+      allowWatchPlans: true,
+      getCoinDetail: () =>
+        Promise.resolve(
+          makeDetailObj([], [makeWatch("watch:4h:link:86", 86)])
+        ),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      nowMs: clockMs,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+    });
+    expect(allowedLog.outcome).toBe("emitted");
+    const watchEv = botEvents
+      .listEvents({ afterId: 0, limit: 10 })
+      .events.find((e) => e.eventType === "signal" && e.symbol === "LINKUSDT");
+    expect(watchEv?.textMessage).toContain(
+      "⚠️ UNCONFIRMED WATCH LIMIT (Pre-Entry)"
+    );
   });
 });

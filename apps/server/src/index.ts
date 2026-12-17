@@ -19,6 +19,7 @@ import {
   formatTradeSignalMessage,
   formatTradeUpdateMessage,
   getDefaultSlippageForSymbol,
+  isLiveSetupStale,
   isSetupInvalidatedOrCompleted,
   isStrategyProfileName,
   isTimeframe,
@@ -2026,25 +2027,47 @@ export function createApp(options: ServerOptions = {}) {
     }
     try {
       const detail = await screenerService.getCoinDetail(sym);
+      const nowSec = Math.floor(now() / 1000);
       const validLiveEntries = detail.liveEntries.filter(
         (e) =>
           !isSetupInvalidatedOrCompleted(e.setup, {
             currentPrice: detail.lastPrice,
-          })
+          }) && !isLiveSetupStale(e.setup, e.sourceTf, nowSec)
       );
-      const validWatchPlans = detail.watchPlans.filter(
-        (wp) =>
-          !isSetupInvalidatedOrCompleted(
-            {
-              direction: wp.direction,
-              status: "pending",
-              stopLoss: wp.stopLoss,
-              tp1: wp.tp1,
-              formedAt: 0,
-            },
-            { currentPrice: detail.lastPrice }
-          )
-      );
+      const minWatchSlDist = (sourceTf: string): number => {
+        if (sourceTf === "4h") {
+          return sym === "BTCUSDT" || sym === "ETHUSDT" ? 0.006 : 0.01;
+        }
+        return 0.004;
+      };
+      const validWatchPlans = detail.watchPlans.filter((wp) => {
+        if (
+          !Number.isFinite(wp.entry1) ||
+          wp.entry1 <= 0 ||
+          !Number.isFinite(wp.stopLoss) ||
+          wp.stopLoss <= 0 ||
+          !Number.isFinite(wp.tp1) ||
+          wp.tp1 <= 0 ||
+          wp.rewardRisk < 1.8 ||
+          wp.distancePct > 12
+        ) {
+          return false;
+        }
+        const slDistPct = Math.abs(wp.entry1 - wp.stopLoss) / wp.entry1;
+        if (!Number.isFinite(slDistPct) || slDistPct < minWatchSlDist(wp.sourceTf)) {
+          return false;
+        }
+        return !isSetupInvalidatedOrCompleted(
+          {
+            direction: wp.direction,
+            status: "pending",
+            stopLoss: wp.stopLoss,
+            tp1: wp.tp1,
+            formedAt: wp.inspectArtifacts.poi?.formedAt ?? 0,
+          },
+          { currentPrice: detail.lastPrice }
+        );
+      });
       const topLive = validLiveEntries[0];
       const topWatch = validWatchPlans[0];
       const card = topLive
@@ -2059,6 +2082,7 @@ export function createApp(options: ServerOptions = {}) {
             tp2: topLive.setup.tp2,
             riskTier: topLive.riskTier,
             riskMultiplier: topLive.riskTier === "half" ? 0.5 : topLive.riskMultiplier,
+            category: topLive.category,
             tradeId: topLive.setup.id,
             timeframe: topLive.sourceTf,
             score: topLive.setup.score,
@@ -2076,6 +2100,7 @@ export function createApp(options: ServerOptions = {}) {
               tp2: topWatch.tp2,
               riskTier: topWatch.riskTier,
               riskMultiplier: topWatch.riskTier === "half" ? 0.5 : topWatch.riskMultiplier,
+              category: "Watch Plan",
               tradeId: topWatch.id,
               timeframe: topWatch.sourceTf,
               score: topWatch.score,
@@ -2083,11 +2108,16 @@ export function createApp(options: ServerOptions = {}) {
             })
           : null;
 
+      const scenarioFallbackText = [
+        "⚠️ No active setup right now — Watch Scenario Only",
+        ...detail.scenarioMap.summaryLines,
+      ].join("\n");
+
       res.json({
         symbol: sym,
         lastPrice: detail.lastPrice,
         signal: card,
-        text: card?.text ?? detail.scenarioMap.summaryLines.join("\n"),
+        text: card?.text ?? scenarioFallbackText,
         hasLiveEntry: validLiveEntries.length > 0,
         liveEntries: validLiveEntries,
         watchPlans: validWatchPlans,

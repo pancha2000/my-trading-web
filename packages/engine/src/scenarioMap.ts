@@ -1,3 +1,4 @@
+import { formatSignalPrice } from "./signalFormatter.js";
 import { getCurrentMarketTrend } from "./structure.js";
 import type { Timeframe } from "./index.js";
 import type {
@@ -234,6 +235,17 @@ export function buildScenarioMap(
   const firstUp = upsideMagnets[0];
   const firstDown = downsideMagnets[0];
 
+  const latestAtr =
+    h4Analysis.atr[h4Analysis.atr.length - 1] ??
+    d1Analysis.atr[d1Analysis.atr.length - 1] ??
+    0;
+  const computeZoneInvBuffer = (low: number, high: number): number => {
+    const widthBuffer = Math.max(0, (high - low) * 0.25);
+    const atrBuffer = Number.isFinite(latestAtr) && latestAtr > 0 ? latestAtr * 0.25 : 0;
+    const minEdgePct = Math.abs((low + high) / 2) * 0.0025;
+    return Math.max(atrBuffer, widthBuffer, minEdgePct, 1e-8);
+  };
+
   const bullishScenario: IfThenScenario | null = bestBullZone
     ? {
         direction: "bullish",
@@ -243,7 +255,10 @@ export function buildScenarioMap(
         condition: "Pullback into zone + LTF Sweep/CHoCH",
         targetLabel: firstUp?.label ?? "1.5% Upside Extension",
         targetPrice: firstUp?.price ?? currentPrice * 1.015,
-        invalidation: bestBullZone.low,
+        invalidation: Math.max(
+          1e-9,
+          bestBullZone.low - computeZoneInvBuffer(bestBullZone.low, bestBullZone.high)
+        ),
       }
     : null;
 
@@ -256,7 +271,8 @@ export function buildScenarioMap(
         condition: "Sweep/retest into zone + LTF Bearish CHoCH",
         targetLabel: firstDown?.label ?? "1.5% Downside Extension",
         targetPrice: firstDown?.price ?? currentPrice * 0.985,
-        invalidation: bestBearZone.high,
+        invalidation:
+          bestBearZone.high + computeZoneInvBuffer(bestBearZone.low, bestBearZone.high),
       }
     : null;
 
@@ -274,20 +290,20 @@ export function buildScenarioMap(
   }
 
   const summaryLines: string[] = [
-    `${symbol} @ ${currentPrice.toFixed(2)} | 1D Trend: ${d1Trend}`,
+    `${symbol} @ ${formatSignalPrice(currentPrice)} | 1D Trend: ${d1Trend}`,
   ];
   if (bullishScenario) {
     summaryLines.push(
-      `IF ${bullishScenario.condition} @ ${bullishScenario.zoneLabel} (${bullishScenario.zoneLow.toFixed(2)}-${bullishScenario.zoneHigh.toFixed(2)}) -> Target ${bullishScenario.targetLabel} (${bullishScenario.targetPrice.toFixed(2)}), Inv < ${bullishScenario.invalidation.toFixed(2)}`
+      `IF ${bullishScenario.condition} @ ${bullishScenario.zoneLabel} (${formatSignalPrice(bullishScenario.zoneLow)}-${formatSignalPrice(bullishScenario.zoneHigh)}) -> Target ${bullishScenario.targetLabel} (${formatSignalPrice(bullishScenario.targetPrice)}), Inv < ${formatSignalPrice(bullishScenario.invalidation)}`
     );
   }
   if (bearishScenario) {
     summaryLines.push(
-      `IF ${bearishScenario.condition} @ ${bearishScenario.zoneLabel} (${bearishScenario.zoneLow.toFixed(2)}-${bearishScenario.zoneHigh.toFixed(2)}) -> Target ${bearishScenario.targetLabel} (${bearishScenario.targetPrice.toFixed(2)}), Inv > ${bearishScenario.invalidation.toFixed(2)}`
+      `IF ${bearishScenario.condition} @ ${bearishScenario.zoneLabel} (${formatSignalPrice(bearishScenario.zoneLow)}-${formatSignalPrice(bearishScenario.zoneHigh)}) -> Target ${bearishScenario.targetLabel} (${formatSignalPrice(bearishScenario.targetPrice)}), Inv > ${formatSignalPrice(bearishScenario.invalidation)}`
     );
   }
   if (invalidationLevel !== null) {
-    summaryLines.push(`Macro 1D invalidation: ${invalidationLevel.toFixed(2)}`);
+    summaryLines.push(`Macro 1D invalidation: ${formatSignalPrice(invalidationLevel)}`);
   }
 
   return {

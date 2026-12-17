@@ -884,13 +884,27 @@ function isAlignedWithDailyBias(
   );
 }
 
+export function isWatchPlanAlertAllowed(override?: boolean): boolean {
+  if (override !== undefined) return override;
+  return process.env["ALERT_ALLOW_WATCH_PLANS"]?.trim().toLowerCase() === "true";
+}
+
 function getAPlusRejectionReasons(
   candidate: APlusSignalCandidate,
   dailyBtcBias?: DailyBtcBiasResult,
-  nowSec?: number
+  nowSec?: number,
+  allowWatchPlansOverride?: boolean
 ): string[] {
   const { entry } = candidate;
   const reasons: string[] = [];
+
+  const isWatchPlan =
+    entry.category === "Watch Plan" ||
+    entry.setup.id.startsWith("watch:") ||
+    entry.id.startsWith("watch:");
+  if (isWatchPlan && !isWatchPlanAlertAllowed(allowWatchPlansOverride)) {
+    reasons.push("watch_plan_disabled_for_auto_alert");
+  }
 
   if (
     nowSec !== undefined &&
@@ -935,18 +949,16 @@ function getAPlusRejectionReasons(
     if (entry.riskMultiplier !== 1) {
       reasons.push(`riskTier=full(multiplier=${String(entry.riskMultiplier)})`);
     }
-    if (entry.setup.score < 75) {
-      reasons.push(`score<75(${String(entry.setup.score)})`);
-    }
   } else {
     if (!dailyBtcBias || dailyBtcBias.bias === "RANGING") {
       reasons.push("riskTier=half(biasRanging)");
     } else if (!isAlignedWithDailyBias(entry.setup.direction, dailyBtcBias.bias)) {
       reasons.push("riskTier=half(counterTrend)");
     }
-    if (entry.setup.score < 80) {
-      reasons.push("riskTier=half(score<80)");
-    }
+  }
+
+  if (entry.setup.score < 80) {
+    reasons.push("score<80");
   }
 
   if (entry.setup.rewardRisk < 2.2) {
@@ -970,7 +982,8 @@ export function diagnoseAPlusRejections(
   candidates: readonly APlusSignalCandidate[],
   dailyBtcBiasOrLimit?: DailyBtcBiasResult | number,
   maybeLimit = 3,
-  nowSec?: number
+  nowSec?: number,
+  allowWatchPlans?: boolean
 ): GateRejectionSummary[] {
   const dailyBtcBias =
     typeof dailyBtcBiasOrLimit === "number" ? undefined : dailyBtcBiasOrLimit;
@@ -986,7 +999,12 @@ export function diagnoseAPlusRejections(
 
   const bestPerSymbol = new Map<string, GateRejectionSummary>();
   for (const c of sorted) {
-    const reasons = getAPlusRejectionReasons(c, dailyBtcBias, nowSec);
+    const reasons = getAPlusRejectionReasons(
+      c,
+      dailyBtcBias,
+      nowSec,
+      allowWatchPlans
+    );
     if (reasons.length === 0 || bestPerSymbol.has(c.symbol)) continue;
     bestPerSymbol.set(c.symbol, {
       symbol: c.symbol,
@@ -1011,13 +1029,20 @@ export function rankAPlusAutoSignals(input: {
   readonly dailySignalCount: number;
   readonly maxDailySignals: number;
   readonly nowSec?: number;
+  readonly allowWatchPlans?: boolean;
 }): APlusSignalCandidate[] {
   if (input.dailySignalCount >= input.maxDailySignals) return [];
   if (input.dailyBtcBias.bias === "RANGING") return [];
   if (input.btcIntradayWarningActive) return [];
 
   const eligible = input.candidates.filter(
-    (c) => getAPlusRejectionReasons(c, input.dailyBtcBias, input.nowSec).length === 0
+    (c) =>
+      getAPlusRejectionReasons(
+        c,
+        input.dailyBtcBias,
+        input.nowSec,
+        input.allowWatchPlans
+      ).length === 0
   );
 
   eligible.sort((a, b) => {
@@ -1041,6 +1066,7 @@ export function evaluateAPlusAutoSignals(input: {
   readonly btcIntradayWarningActive: boolean;
   readonly dailySignalCount: number;
   readonly maxDailySignals: number;
+  readonly allowWatchPlans?: boolean;
 }): APlusSignalCandidate | null {
   return rankAPlusAutoSignals(input)[0] ?? null;
 }
@@ -1080,6 +1106,7 @@ export async function runAutoScanAlertCycle(input: {
     direction: "long" | "short"
   ) => boolean;
   readonly nowMs?: number;
+  readonly allowWatchPlans?: boolean;
   readonly publishEvent: (ev: {
     readonly dedupeKey: string;
     readonly eventType: "signal" | "daily_bias";
@@ -1246,6 +1273,7 @@ export async function runAutoScanAlertCycle(input: {
     input.nowMs ??
     (scanRes.fetchedAt > 0 ? scanRes.fetchedAt : Date.now());
   const nowSec = Math.floor(refNowMs / 1000);
+  const allowWatchPlans = isWatchPlanAlertAllowed(input.allowWatchPlans);
 
   const ranked = rankAPlusAutoSignals({
     candidates,
@@ -1254,12 +1282,13 @@ export async function runAutoScanAlertCycle(input: {
     dailySignalCount,
     maxDailySignals: input.maxDailySignals,
     nowSec,
+    allowWatchPlans,
   });
 
   if (ranked.length === 0) {
     const gateRejections =
       candidates.length > 0
-        ? diagnoseAPlusRejections(candidates, bias, 3, nowSec)
+        ? diagnoseAPlusRejections(candidates, bias, 3, nowSec, allowWatchPlans)
         : undefined;
     return emitLog({
       outcome: "skipped",
@@ -1310,6 +1339,7 @@ export async function runAutoScanAlertCycle(input: {
       tp2: winner.entry.setup.tp2,
       riskTier: winner.entry.riskTier,
       riskMultiplier: winnerRiskMultiplier,
+      category: winner.entry.category,
       tradeId: winner.entry.setup.id,
       timeframe: winner.entry.sourceTf,
       score: winner.entry.setup.score,
@@ -1350,7 +1380,13 @@ export async function runAutoScanAlertCycle(input: {
   const remainingRejected = candidates.filter((c) => !rankedSet.has(c));
   const gateRejections =
     remainingRejected.length > 0
-      ? diagnoseAPlusRejections(remainingRejected, bias, 3, nowSec)
+      ? diagnoseAPlusRejections(
+          remainingRejected,
+          bias,
+          3,
+          nowSec,
+          allowWatchPlans
+        )
       : undefined;
 
   if (cooldownCount > 0 && dedupedCount === 0) {

@@ -318,7 +318,21 @@ describe("Phase 10 Self-Service Bot Keys, Strict A+ Signal Gate, bot_events & /a
       "x-bot-key": keyBody.plainKey,
     });
     expect(sigRes.status).toBe(200);
-    expect((sigRes.json() as { symbol: string }).symbol).toBe("BTCUSDT");
+    const sigJson = sigRes.json() as {
+      symbol: string;
+      signal: { text: string } | null;
+      text: string;
+      hasLiveEntry: boolean;
+      watchPlans: readonly unknown[];
+    };
+    expect(sigJson.symbol).toBe("BTCUSDT");
+    if (!sigJson.hasLiveEntry && sigJson.watchPlans.length > 0 && sigJson.signal) {
+      expect(sigJson.text).toContain("⚠️ UNCONFIRMED WATCH LIMIT (Pre-Entry)");
+    } else if (!sigJson.signal) {
+      expect(sigJson.text).toContain(
+        "⚠️ No active setup right now — Watch Scenario Only"
+      );
+    }
 
     // /api/bot/track creates tracked trade manually cleanly
     const trackedRes = await invokeApp(

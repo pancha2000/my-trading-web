@@ -282,4 +282,55 @@ describe("Phase 10 signalFormatter", () => {
     });
     expect(slMsg).toContain("-1.00R");
   });
+
+  it("labels Watch Plan cards with UNCONFIRMED WATCH LIMIT while leaving confirmed setups clean", () => {
+    const watchByCategory = formatTradeSignalMessage({
+      symbol: "ETHUSDT",
+      direction: "short",
+      entry1: 3200,
+      entryMode: "limit",
+      zone2Entry: 3250,
+      stopLoss: 3310,
+      tp1: 2950,
+      tp2: 2800,
+      riskTier: "full",
+      riskMultiplier: 1,
+      category: "Watch Plan",
+      tradeId: "custom-watch-1",
+      timeframe: "4h",
+      score: 84,
+    });
+    expect(watchByCategory.text).toContain("⚠️ UNCONFIRMED WATCH LIMIT (Pre-Entry)");
+
+    const watchById = formatTradeSignalMessage({
+      symbol: "SOLUSDT",
+      direction: "long",
+      entry1: 150,
+      entryMode: "limit",
+      zone2Entry: null,
+      stopLoss: 145,
+      tp1: 165,
+      tp2: null,
+      riskTier: "full",
+      riskMultiplier: 1,
+      tradeId: "watch:4h:ob:sol:1",
+    });
+    expect(watchById.text).toContain("⚠️ UNCONFIRMED WATCH LIMIT (Pre-Entry)");
+
+    const confirmedSetup = formatTradeSignalMessage({
+      symbol: "SOLUSDT",
+      direction: "long",
+      entry1: 150,
+      entryMode: "limit",
+      zone2Entry: null,
+      stopLoss: 145,
+      tp1: 165,
+      tp2: null,
+      riskTier: "full",
+      riskMultiplier: 1,
+      category: "Swing",
+      tradeId: "setup:long:sol:1",
+    });
+    expect(confirmedSetup.text).not.toContain("UNCONFIRMED WATCH LIMIT");
+  });
 });

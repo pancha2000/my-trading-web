@@ -141,5 +141,45 @@ describe("buildScenarioMap", () => {
 
     expect(map.invalidationLevel).toBe(92);
     expect(map.summaryLines.length).toBeGreaterThan(0);
+    expect(map.bullishScenario?.invalidation ?? Infinity).toBeLessThan(
+      map.bullishScenario?.zoneLow ?? -Infinity
+    );
+    expect(map.bearishScenario?.invalidation ?? -Infinity).toBeGreaterThan(
+      map.bearishScenario?.zoneHigh ?? Infinity
+    );
+  });
+
+  it("buffers scenario invalidation beyond zero-width sub-penny FVG edges so Inv never matches the zone edge", () => {
+    const empty = analyze([], DEFAULT_ENGINE_CONFIG);
+    const h4WithThinSubPennyFvg: AnalysisResult = {
+      ...empty,
+      fvgs: [
+        {
+          id: "fvg:thin:pepe",
+          direction: "bearish",
+          initialLow: 0.0036125,
+          initialHigh: 0.0036125,
+          low: 0.0036125,
+          high: 0.0036125,
+          formedAt: 2000,
+          formIndex: 10,
+          startTime: 1500,
+          status: "open",
+        },
+      ],
+    };
+    const subPennyMap = buildScenarioMap({
+      symbol: "1000PEPEUSDT",
+      currentPrice: 0.0035,
+      d1Analysis: empty,
+      h4Analysis: h4WithThinSubPennyFvg,
+    });
+    expect(subPennyMap.bearishScenario).not.toBeNull();
+    expect(subPennyMap.bearishScenario?.invalidation ?? 0).toBeGreaterThan(
+      subPennyMap.bearishScenario?.zoneHigh ?? Infinity
+    );
+    const joined = subPennyMap.summaryLines.join("\n");
+    expect(joined).toContain("0.0036125-0.0036125");
+    expect(joined).not.toContain("Inv > 0.0036125");
   });
 });
