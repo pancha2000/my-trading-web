@@ -120,3 +120,31 @@ Scientific log of optional `EngineConfig` strategy hypotheses evaluated under id
 - **Best Train-Selected Variant (`H20_WEEKDAY` — Weekday-only (Mon-Fri NY)):** Train Exp `-0.10R` (735 trades) | OOS Exp `+0.16R` (164 trades, PF 1.34, Max DD 11.17R, 1.5x Stress +0.12R, Symbols Improved: 3/4)
 - **Verdict:** **ADOPT** (passed all Rule 5 criteria). Defaults remain OFF/0 (`setupShockBlackoutAtrMult: 0`, `setupShockBlackoutBars: 0`, `newsBlackoutWindowsUtc: []`, `newsBlackoutMinutes: 0`).
 - **Detailed Breakdown:** See [prompt19-data-quality-time.md](./prompt19-data-quality-time.md).
+
+## H12 — Causal Funding Rate Percentile Crowding Filter (`setupCrowdingFilter: "funding_only"`)
+
+- **Date:** 2026-12-17 (Commit `f3ebf5f (dirty)`)
+- **Hypothesis:** Blocking crowded longs when causal trailing rolling funding percentile exceeds `P_hi` and blocking crowded shorts below `P_lo` avoids mean-reversion squeezes and improves OOS net expectancy.
+- **Parameter Grid:** `setupCrowdingFilter: "funding_only"` × `windowDays` ∈ `{14, 30}` × `(P_hi, P_lo)` ∈ `{(0.80,0.20), (0.85,0.15), (0.90,0.10), (0.95,0.05)}` vs `BASE (off)`.
+- **Number of Variants Tried:** **9** (1 baseline + 8 funding percentile variants).
+- **Baseline (`quality93b`, `off`):** Train Exp `-0.128R` (915 trades) | OOS Exp `+0.097R` (212 trades, PF 1.19, Max DD 15.73R)
+- **Best Train-Selected Variant (`H12_W30_P90` — funding_only (30d, P90/P10)):** Train Exp `-0.099R` (857 trades) | OOS Exp `+0.104R` (204 trades, PF 1.21, 1.5x Stress `+0.059R`, Symbols Improved: 3/4)
+- **Verdict:** **ADOPT** (all crowding defaults remain `"off"` / `0`).
+- **Detailed Breakdown:** See [h12-h13-crowding.md](./h12-h13-crowding.md).
+
+## H13 — Open Interest Change Crowding Filter (`setupCrowdingFilter: "funding_and_oi"`, `setupCrowdingOiMode`)
+
+- **Date:** 2026-12-17 (Commit `f3ebf5f (dirty)`)
+- **Hypothesis:** Requiring rising open interest (`confirm_rising`) or blocking falling open interest (`block_falling`) confirms fresh directional positioning and filters dead-cat / liquidation bounces.
+- **Parameter Grid:** Causal `setupCrowdingOiMode` ∈ `{"off", "confirm_rising", "block_falling"}` with `setupCrowdingOiLookbackBars`.
+- **Data History Limitation:** Binance public `/futures/data/openInterestHist` retains only ~30 days of historical prints on unauthenticated endpoints, preventing multi-year rolling walk-forward evaluation on the 20k dataset. Cached SQLite storage (`/api/derivatives/open-interest`, `/api/derivatives/global-long-short`, `/api/derivatives/top-long-short`) is added to collect history forward.
+- **Verdict:** **DEFERRED / INSUFFICIENT HISTORY — KEEP OFF**.
+- **Detailed Breakdown:** See [h12-h13-crowding.md](./h12-h13-crowding.md).
+
+## Phase 2 Final Universe Showdown (20 Symbols)
+
+- **Date:** 2026-12-18 (Commit `f3ebf5f (dirty)`)
+- **Universe Evaluated:** BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, XRPUSDT, ADAUSDT, DOGEUSDT, AVAXUSDT, LINKUSDT, DOTUSDT, LTCUSDT, ATOMUSDT, NEARUSDT, APTUSDT, ARBUSDT, OPUSDT, SUIUSDT, FILUSDT, INJUSDT, ETCUSDT across `15m`, `1h`, `4h` (360 OOS slices per candidate)
+- **Baseline (`quality93b`):** OOS Exp `-0.062R` (1018 trades, PF 0.89, Max DD 79.50R)
+- **Top Candidate (`H20_KILLZONE` — NY/London Kill Zones):** OOS Exp `+0.016R` (435 trades, PF 1.03, 1.5x Stress `-0.021R`, Symbols Improved: 14/20, Verdict: **ADOPT**)
+- **Detailed Breakdown:** See [phase2-universe-showdown.md](./phase2-universe-showdown.md).

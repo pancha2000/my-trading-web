@@ -119,6 +119,21 @@ export function createAppDatabase(explicitPath?: string): DatabaseSyncType {
 
     INSERT OR IGNORE INTO app_meta (key, value)
       VALUES ('owner_token_version', '1');
+
+    CREATE TABLE IF NOT EXISTS derivatives_series (
+      symbol TEXT NOT NULL,
+      metric TEXT NOT NULL,
+      period TEXT NOT NULL,
+      ts_sec INTEGER NOT NULL,
+      v1 REAL NOT NULL,
+      v2 REAL,
+      v3 REAL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (symbol, metric, period, ts_sec)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_derivatives_series_lookup
+      ON derivatives_series (symbol, metric, period, ts_sec);
   `);
 
   return db;

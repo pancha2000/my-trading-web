@@ -21,6 +21,7 @@ export interface FormatTradeSignalInput {
   readonly category?: string;
   readonly tradeId?: string;
   readonly timeframe?: string;
+  readonly profileTag?: string;
   readonly score?: number;
   readonly warnings?: readonly string[];
   readonly options?: SignalFormatOptions;
@@ -120,6 +121,7 @@ export function formatTradeSignalMessage(
     category,
     tradeId,
     timeframe,
+    profileTag,
     score,
     warnings,
     options,
@@ -147,7 +149,10 @@ export function formatTradeSignalMessage(
   });
 
   const dirHeader = direction === "long" ? "LONG 📈" : "SHORT 📉";
-  const tfTag = timeframe ? ` [${timeframe}]` : "";
+  const tfParts = [timeframe, profileTag].filter(
+    (p): p is string => Boolean(p && p.trim().length > 0)
+  );
+  const tfTag = tfParts.length > 0 ? ` [${tfParts.join(" · ")}]` : "";
   const scoreTag = score !== undefined ? ` · Score ${String(score)}/100` : "";
 
   const lines: string[] = [

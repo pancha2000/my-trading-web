@@ -13,6 +13,8 @@ import {
   type Candle,
   type DisplacementCandle,
   type FvgZone,
+  type HistoricalFundingPoint,
+  type HistoricalOpenInterestPoint,
   type IfvgZone,
   type InducementPoint,
   type KillZoneBand,
@@ -31,6 +33,8 @@ import {
   type StructureLabel,
   type SwingPoint,
   type TradeConfirmEntryMode,
+  type TradeCrowdingFilterMode,
+  type TradeCrowdingOiMode,
   type TradeDcaAdd,
   type TradeDirection,
   type TradeEntryMode,
@@ -40,6 +44,7 @@ import {
   type TradeRegimeFilterMode,
   type TradeRiskTier,
   type TradeSetup,
+  type TradeSetupDerivativesContext,
   type TradeSetupFamily,
   type TradeSetupFunnel,
   type TradeSetupStats,
@@ -120,6 +125,13 @@ export interface TradeSetupConfig {
   readonly setupShockBlackoutBars?: number;
   readonly newsBlackoutWindowsUtc?: readonly number[];
   readonly newsBlackoutMinutes?: number;
+  readonly setupCrowdingFilter?: TradeCrowdingFilterMode;
+  readonly setupCrowdingFundingWindowDays?: number;
+  readonly setupCrowdingFundingHighPct?: number;
+  readonly setupCrowdingFundingLowPct?: number;
+  readonly setupCrowdingOiMode?: TradeCrowdingOiMode;
+  readonly setupCrowdingOiLookbackBars?: number;
+  readonly derivatives?: TradeSetupDerivativesContext;
   readonly vpLookbackCandles?: number;
   readonly vpBins?: number;
   readonly htfContext?: TradeSetupHtfContext;
@@ -1035,6 +1047,157 @@ export interface TradeSetupEngineInputs {
   readonly displacements: readonly DisplacementCandle[];
   readonly srZones?: readonly SrZone[];
   readonly orderFlow?: OrderFlowResult;
+  readonly derivatives?: TradeSetupDerivativesContext;
+}
+
+export interface CausalCrowdingDecision {
+  readonly allowed: boolean;
+  readonly blockedBy: "none" | "funding" | "oi";
+  readonly fundingPct: number | null;
+  readonly oiDeltaPct: number | null;
+}
+
+const MIN_CROWDING_FUNDING_SAMPLES = 6;
+
+function upperBoundFundingPoints(
+  sorted: readonly HistoricalFundingPoint[],
+  timeSec: number
+): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    const item = sorted[mid];
+    if (item && item.fundingTime <= timeSec) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function upperBoundOiPoints(
+  sorted: readonly HistoricalOpenInterestPoint[],
+  timeSec: number
+): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    const item = sorted[mid];
+    if (item && item.time <= timeSec) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/**
+ * Evaluates causal crowding restrictions at `timeSec` using ONLY data points
+ * strictly stamped `<= timeSec` (mid-rank rolling funding percentile + OI lookback change).
+ */
+export function evaluateCausalCrowdingFilter(input: {
+  readonly timeSec: number;
+  readonly direction: TradeDirection;
+  readonly mode: TradeCrowdingFilterMode;
+  readonly sortedFundingRates: readonly HistoricalFundingPoint[];
+  readonly fundingWindowDays: number;
+  readonly fundingHighPct: number;
+  readonly fundingLowPct: number;
+  readonly sortedOpenInterest: readonly HistoricalOpenInterestPoint[];
+  readonly oiMode: TradeCrowdingOiMode;
+  readonly oiLookbackBars: number;
+}): CausalCrowdingDecision {
+  if (input.mode === "off") {
+    return { allowed: true, blockedBy: "none", fundingPct: null, oiDeltaPct: null };
+  }
+
+  let fundingPct: number | null = null;
+  if (input.sortedFundingRates.length > 0) {
+    const endIdx = upperBoundFundingPoints(input.sortedFundingRates, input.timeSec);
+    const windowDays = input.fundingWindowDays > 0 ? input.fundingWindowDays : 30;
+    const windowStartSec = input.timeSec - windowDays * 86400;
+    let startIdx = endIdx;
+    while (startIdx > 0) {
+      const pt = input.sortedFundingRates[startIdx - 1];
+      if (!pt || pt.fundingTime < windowStartSec) break;
+      startIdx -= 1;
+    }
+    const sampleCount = endIdx - startIdx;
+    if (sampleCount >= MIN_CROWDING_FUNDING_SAMPLES) {
+      const latestPt = input.sortedFundingRates[endIdx - 1];
+      if (latestPt) {
+        const latest = latestPt.fundingRate;
+        let countLess = 0;
+        let countEqual = 0;
+        for (let j = startIdx; j < endIdx; j++) {
+          const val = input.sortedFundingRates[j]?.fundingRate ?? 0;
+          if (val < latest) countLess += 1;
+          else if (val === latest) countEqual += 1;
+        }
+        fundingPct =
+          (countLess + 0.5 * (countEqual - 1)) / Math.max(1, sampleCount - 1);
+        if (input.direction === "long" && fundingPct > input.fundingHighPct) {
+          return {
+            allowed: false,
+            blockedBy: "funding",
+            fundingPct,
+            oiDeltaPct: null,
+          };
+        }
+        if (input.direction === "short" && fundingPct < input.fundingLowPct) {
+          return {
+            allowed: false,
+            blockedBy: "funding",
+            fundingPct,
+            oiDeltaPct: null,
+          };
+        }
+      }
+    }
+  }
+
+  let oiDeltaPct: number | null = null;
+  if (
+    input.mode === "funding_and_oi" &&
+    input.oiMode !== "off" &&
+    input.oiLookbackBars > 0 &&
+    input.sortedOpenInterest.length > 0
+  ) {
+    const oiEnd = upperBoundOiPoints(input.sortedOpenInterest, input.timeSec);
+    const lookback = Math.max(1, Math.floor(input.oiLookbackBars));
+    if (oiEnd >= lookback + 1) {
+      const latestOi = input.sortedOpenInterest[oiEnd - 1];
+      const prevOi = input.sortedOpenInterest[oiEnd - 1 - lookback];
+      if (latestOi && prevOi && prevOi.sumOpenInterest > 0) {
+        oiDeltaPct =
+          ((latestOi.sumOpenInterest - prevOi.sumOpenInterest) /
+            prevOi.sumOpenInterest) *
+          100;
+        if (
+          input.oiMode === "confirm_rising" &&
+          latestOi.sumOpenInterest <= prevOi.sumOpenInterest
+        ) {
+          return {
+            allowed: false,
+            blockedBy: "oi",
+            fundingPct,
+            oiDeltaPct,
+          };
+        }
+        if (
+          input.oiMode === "block_falling" &&
+          latestOi.sumOpenInterest < prevOi.sumOpenInterest
+        ) {
+          return {
+            allowed: false,
+            blockedBy: "oi",
+            fundingPct,
+            oiDeltaPct,
+          };
+        }
+      }
+    }
+  }
+
+  return { allowed: true, blockedBy: "none", fundingPct, oiDeltaPct };
 }
 
 /**
@@ -1287,6 +1450,68 @@ export function detectTradeSetupsWithDiagnostics(
     newsBlackoutWindowsUtc.length > 0
       ? (newsBlackoutMinutes > 0 ? newsBlackoutMinutes : 60) * 60
       : 0;
+  const crowdingFilter: TradeCrowdingFilterMode =
+    config.setupCrowdingFilter ?? DEFAULT_ENGINE_CONFIG.setupCrowdingFilter;
+  const crowdingFundingWindowDays =
+    config.setupCrowdingFundingWindowDays ??
+    DEFAULT_ENGINE_CONFIG.setupCrowdingFundingWindowDays;
+  const crowdingFundingHighPct =
+    config.setupCrowdingFundingHighPct ??
+    DEFAULT_ENGINE_CONFIG.setupCrowdingFundingHighPct;
+  const crowdingFundingLowPct =
+    config.setupCrowdingFundingLowPct ??
+    DEFAULT_ENGINE_CONFIG.setupCrowdingFundingLowPct;
+  const crowdingOiMode: TradeCrowdingOiMode =
+    config.setupCrowdingOiMode ?? DEFAULT_ENGINE_CONFIG.setupCrowdingOiMode;
+  const crowdingOiLookbackBars = Math.max(
+    0,
+    Math.floor(
+      config.setupCrowdingOiLookbackBars ??
+        DEFAULT_ENGINE_CONFIG.setupCrowdingOiLookbackBars
+    )
+  );
+  const derivativesCtx = inputs.derivatives ?? config.derivatives;
+  const sortedCrowdingFunding =
+    crowdingFilter !== "off" && derivativesCtx?.fundingRates?.length
+      ? [...derivativesCtx.fundingRates]
+          .filter(
+            (r) =>
+              Number.isFinite(r.fundingTime) && Number.isFinite(r.fundingRate)
+          )
+          .sort((a, b) => a.fundingTime - b.fundingTime)
+      : [];
+  const sortedCrowdingOi =
+    crowdingFilter === "funding_and_oi" &&
+    crowdingOiMode !== "off" &&
+    crowdingOiLookbackBars > 0 &&
+    derivativesCtx?.openInterestHist?.length
+      ? [...derivativesCtx.openInterestHist]
+          .filter(
+            (p) =>
+              Number.isFinite(p.time) &&
+              Number.isFinite(p.sumOpenInterest) &&
+              p.sumOpenInterest > 0
+          )
+          .sort((a, b) => a.time - b.time)
+      : [];
+  const passesCrowdingFilter = (
+    barTime: number,
+    dir: TradeDirection
+  ): boolean => {
+    if (crowdingFilter === "off") return true;
+    return evaluateCausalCrowdingFilter({
+      timeSec: barTime,
+      direction: dir,
+      mode: crowdingFilter,
+      sortedFundingRates: sortedCrowdingFunding,
+      fundingWindowDays: crowdingFundingWindowDays,
+      fundingHighPct: crowdingFundingHighPct,
+      fundingLowPct: crowdingFundingLowPct,
+      sortedOpenInterest: sortedCrowdingOi,
+      oiMode: crowdingOiMode,
+      oiLookbackBars: crowdingOiLookbackBars,
+    }).allowed;
+  };
   let lastCausalBlackoutShockIdx = -1;
   const vpLookbackCandles =
     config.vpLookbackCandles ?? DEFAULT_ENGINE_CONFIG.vpLookbackCandles;
@@ -2615,6 +2840,10 @@ export function detectTradeSetupsWithDiagnostics(
       funnel.failedRejection += 1;
       return;
     }
+    if (!passesCrowdingFilter(candle.time, tradeDir)) {
+      funnel.blockedByShock += 1;
+      return;
+    }
 
     const atrVal = atr[i] ?? 0;
     const entry = strictMode
@@ -3039,6 +3268,10 @@ export function detectTradeSetupsWithDiagnostics(
 
       if (chosenId === "") return;
       if (!passesMinRelVolume(i)) return;
+      if (!passesCrowdingFilter(candle.time, tradeDir)) {
+        funnel.blockedByShock += 1;
+        return;
+      }
 
       const entry = candle.close;
       let pbExtreme = tradeDir === "long" ? zoneLow : zoneHigh;
@@ -3250,6 +3483,10 @@ export function detectTradeSetupsWithDiagnostics(
       if (!passesMinRelVolume(i)) return;
 
       const tradeDir = chosenWatcher.direction;
+      if (!passesCrowdingFilter(candle.time, tradeDir)) {
+        funnel.blockedByShock += 1;
+        return;
+      }
       const htfEval = htfContext
         ? evaluateCausalHtfAlignment(
             tradeDir,

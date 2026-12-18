@@ -274,6 +274,12 @@ export interface EngineConfig {
   readonly setupShockBlackoutBars: number;
   readonly newsBlackoutWindowsUtc: readonly number[];
   readonly newsBlackoutMinutes: number;
+  readonly setupCrowdingFilter: TradeCrowdingFilterMode;
+  readonly setupCrowdingFundingWindowDays: number;
+  readonly setupCrowdingFundingHighPct: number;
+  readonly setupCrowdingFundingLowPct: number;
+  readonly setupCrowdingOiMode: TradeCrowdingOiMode;
+  readonly setupCrowdingOiLookbackBars: number;
   readonly vpLookbackCandles: number;
   readonly vpBins: number;
   readonly shockAtrMultiple: number;
@@ -349,6 +355,12 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   setupShockBlackoutBars: 0,
   newsBlackoutWindowsUtc: [],
   newsBlackoutMinutes: 0,
+  setupCrowdingFilter: "off",
+  setupCrowdingFundingWindowDays: 30,
+  setupCrowdingFundingHighPct: 0.9,
+  setupCrowdingFundingLowPct: 0.1,
+  setupCrowdingOiMode: "off",
+  setupCrowdingOiLookbackBars: 0,
   vpLookbackCandles: 200,
   vpBins: 48,
   shockAtrMultiple: 3.5,
@@ -501,6 +513,27 @@ export type TradeRegimeFilterMode =
   | "trend_only"
   | "range_only"
   | "adaptive";
+export type TradeCrowdingFilterMode =
+  | "off"
+  | "funding_only"
+  | "funding_and_oi";
+export type TradeCrowdingOiMode = "off" | "confirm_rising" | "block_falling";
+
+export interface HistoricalFundingPoint {
+  readonly fundingTime: number; // unix seconds (UTC settlement time)
+  readonly fundingRate: number; // signed decimal rate (e.g. 0.0001 = 0.01%)
+}
+
+export interface HistoricalOpenInterestPoint {
+  readonly time: number; // unix seconds
+  readonly sumOpenInterest: number;
+  readonly sumOpenInterestValue?: number;
+}
+
+export interface TradeSetupDerivativesContext {
+  readonly fundingRates?: readonly HistoricalFundingPoint[];
+  readonly openInterestHist?: readonly HistoricalOpenInterestPoint[];
+}
 export type MarketRegimeState = "trending" | "ranging";
 export type TradeSetupFamily =
   | "poi_rejection"

@@ -1,3 +1,4 @@
+import type { Timeframe } from "./index.js";
 import {
   DEFAULT_ENGINE_CONFIG,
   type EngineConfig,
@@ -8,12 +9,15 @@ export type StrategyProfileName =
   | "default"
   | "quality93b"
   | "confirm_trail"
-  | "trail_atr";
+  | "trail_atr"
+  | "quality1hKillzone";
 
 export interface StrategyProfile {
   readonly name: StrategyProfileName;
   readonly label: string;
   readonly description: string;
+  readonly targetTimeframe?: Timeframe;
+  readonly configHash?: string;
   readonly config: EngineConfig;
 }
 
@@ -22,6 +26,7 @@ export const STRATEGY_PROFILE_NAMES: readonly StrategyProfileName[] = [
   "quality93b",
   "confirm_trail",
   "trail_atr",
+  "quality1hKillzone",
 ];
 
 export const DEFAULT_STRATEGY_CONFIG: EngineConfig = DEFAULT_ENGINE_CONFIG;
@@ -57,6 +62,15 @@ export const TRAIL_ATR_STRATEGY_CONFIG: EngineConfig = {
   setupMaxBarRangeAtr: 2.5,
 };
 
+export const QUALITY1H_KILLZONE_STRATEGY_CONFIG: EngineConfig = {
+  ...QUALITY93B_STRATEGY_CONFIG,
+  setupRequireKillZone: true,
+};
+
+export const QUALITY1H_KILLZONE_CONFIG_HASH: string = computeConfigHash(
+  QUALITY1H_KILLZONE_STRATEGY_CONFIG
+);
+
 export const DEFAULT_STRATEGY_PROFILE: StrategyProfile = {
   name: "default",
   label: "Default",
@@ -89,11 +103,22 @@ export const TRAIL_ATR_STRATEGY_PROFILE: StrategyProfile = {
   config: TRAIL_ATR_STRATEGY_CONFIG,
 };
 
+export const QUALITY1H_KILLZONE_STRATEGY_PROFILE: StrategyProfile = {
+  name: "quality1hKillzone",
+  label: "Quality 1h Kill Zone",
+  description:
+    "Phase 2 1h winner: Quality 9.3b restricted to causal NY/London Kill Zones (setupRequireKillZone=true)",
+  targetTimeframe: "1h",
+  configHash: QUALITY1H_KILLZONE_CONFIG_HASH,
+  config: QUALITY1H_KILLZONE_STRATEGY_CONFIG,
+};
+
 export const STRATEGY_PROFILES: Record<StrategyProfileName, StrategyProfile> = {
   default: DEFAULT_STRATEGY_PROFILE,
   quality93b: QUALITY93B_STRATEGY_PROFILE,
   confirm_trail: CONFIRM_TRAIL_STRATEGY_PROFILE,
   trail_atr: TRAIL_ATR_STRATEGY_PROFILE,
+  quality1hKillzone: QUALITY1H_KILLZONE_STRATEGY_PROFILE,
 };
 
 export function isStrategyProfileName(
@@ -103,7 +128,8 @@ export function isStrategyProfileName(
     val === "default" ||
     val === "quality93b" ||
     val === "confirm_trail" ||
-    val === "trail_atr"
+    val === "trail_atr" ||
+    val === "quality1hKillzone"
   );
 }
 

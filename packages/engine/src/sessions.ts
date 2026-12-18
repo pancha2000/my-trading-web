@@ -115,6 +115,34 @@ export function createIntlNyTimeResolver(): NyTimeResolver {
   };
 }
 
+let sharedNyResolver: NyTimeResolver | null = null;
+
+/**
+ * Checks causally whether a closed candle timestamp falls inside one of the
+ * DST-aware New York kill zones (London 02-05 ET, NY AM 07-10 ET, London Close 10-12 ET).
+ */
+export function isTimestampInKillZone(
+  utcSeconds: number,
+  nyTimeResolver?: NyTimeResolver
+): {
+  readonly inKillZone: boolean;
+  readonly kind: KillZoneKind | null;
+  readonly label: string | null;
+} {
+  if (!Number.isFinite(utcSeconds) || utcSeconds <= 0) {
+    return { inKillZone: false, kind: null, label: null };
+  }
+  const resolver =
+    nyTimeResolver ?? (sharedNyResolver ??= createIntlNyTimeResolver());
+  const ny = resolver(utcSeconds);
+  for (const def of KILL_ZONE_DEFS) {
+    if (ny.minuteOfDay >= def.startMinNy && ny.minuteOfDay < def.endMinNy) {
+      return { inKillZone: true, kind: def.kind, label: def.label };
+    }
+  }
+  return { inKillZone: false, kind: null, label: null };
+}
+
 function getUtcDayKey(utcDayStartSec: number): number {
   const d = new Date(utcDayStartSec * 1000);
   return (

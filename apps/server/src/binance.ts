@@ -361,3 +361,38 @@ export function parseBookTickers(raw: unknown): BookTickerRow[] {
   }
   return out;
 }
+
+export interface LongShortRatioPoint {
+  readonly time: number; // unix seconds
+  readonly longShortRatio: number;
+  readonly longAccount: number;
+  readonly shortAccount: number;
+}
+
+export function parseLongShortRatio(raw: unknown): LongShortRatioPoint[] {
+  if (!Array.isArray(raw)) return [];
+  const points: LongShortRatioPoint[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const tsMs = Number(r["timestamp"]);
+    const longShortRatio = Number(r["longShortRatio"]);
+    const longAccount = Number(r["longAccount"] ?? r["longPosition"]);
+    const shortAccount = Number(r["shortAccount"] ?? r["shortPosition"]);
+    if (
+      !Number.isFinite(tsMs) ||
+      !Number.isFinite(longShortRatio) ||
+      longShortRatio < 0
+    ) {
+      continue;
+    }
+    points.push({
+      time: Math.floor(tsMs / 1000),
+      longShortRatio,
+      longAccount: Number.isFinite(longAccount) ? longAccount : 0,
+      shortAccount: Number.isFinite(shortAccount) ? shortAccount : 0,
+    });
+  }
+  points.sort((a, b) => a.time - b.time);
+  return points;
+}

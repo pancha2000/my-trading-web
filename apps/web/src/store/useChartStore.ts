@@ -1467,6 +1467,16 @@ export function layersToEngineConfig(layers: LayerSettings): EngineConfig {
     setupShockBlackoutBars: DEFAULT_ENGINE_CONFIG.setupShockBlackoutBars,
     newsBlackoutWindowsUtc: DEFAULT_ENGINE_CONFIG.newsBlackoutWindowsUtc,
     newsBlackoutMinutes: DEFAULT_ENGINE_CONFIG.newsBlackoutMinutes,
+    setupCrowdingFilter: DEFAULT_ENGINE_CONFIG.setupCrowdingFilter,
+    setupCrowdingFundingWindowDays:
+      DEFAULT_ENGINE_CONFIG.setupCrowdingFundingWindowDays,
+    setupCrowdingFundingHighPct:
+      DEFAULT_ENGINE_CONFIG.setupCrowdingFundingHighPct,
+    setupCrowdingFundingLowPct:
+      DEFAULT_ENGINE_CONFIG.setupCrowdingFundingLowPct,
+    setupCrowdingOiMode: DEFAULT_ENGINE_CONFIG.setupCrowdingOiMode,
+    setupCrowdingOiLookbackBars:
+      DEFAULT_ENGINE_CONFIG.setupCrowdingOiLookbackBars,
     vpLookbackCandles: layers.volumeProfile.lookbackCandles,
     vpBins: layers.volumeProfile.bins,
     shockAtrMultiple: DEFAULT_ENGINE_CONFIG.shockAtrMultiple,

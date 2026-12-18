@@ -135,6 +135,37 @@ export function createTradesStore(db: DatabaseSync) {
       return out;
     },
 
+    countOpenPaperTrades(): number {
+      return this.listOpenTrades().filter((t) => t.mode === "paper").length;
+    },
+
+    getDailyClosedPaperRealizedR(dayKey: string): number {
+      let sum = 0;
+      for (const t of this.listTrades()) {
+        if (t.mode !== "paper" || t.status !== "closed") continue;
+        if (!Number.isFinite(t.realizedR)) continue;
+        const tsMs = t.closedAt ?? t.updatedAt;
+        if (!Number.isFinite(tsMs) || tsMs <= 0) continue;
+        const closedDayKey = new Date(tsMs).toISOString().slice(0, 10);
+        if (closedDayKey === dayKey) {
+          sum += t.realizedR;
+        }
+      }
+      return Number(sum.toFixed(4));
+    },
+
+    trackAutoSignalIfAbsent(
+      rawInput: Record<string, unknown> & { readonly id: string },
+      nowMs: number
+    ): { readonly created: boolean; readonly trade: TrackedTrade } {
+      const existing = this.getTrade(rawInput.id);
+      if (existing) {
+        return { created: false, trade: existing };
+      }
+      const created = this.createTrade(rawInput, nowMs);
+      return { created: true, trade: created };
+    },
+
     getTrade(id: string): TrackedTrade | null {
       const row = findByIdStmt.get(id) as RawTradeRow | undefined;
       return row ? rowToTrade(row) : null;

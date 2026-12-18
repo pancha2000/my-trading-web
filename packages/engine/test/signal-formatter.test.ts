@@ -32,9 +32,11 @@ describe("Phase 10 signalFormatter", () => {
       riskMultiplier: 0.5, // Half risk -> 1.5% wallet size
       tradeId: "trade:abc12345",
       timeframe: "4h",
+      profileTag: "KZ",
       score: 88,
       warnings: ["BTC Intraday Caution active"],
     });
+    expect(longCard.text).toContain("*BTCUSDT LONG 📈* [4h · KZ] · Score 88/100");
 
     expect(longCard.leverage).toBe(13);
     expect(longCard.walletPct).toBeCloseTo(1.5, 2);

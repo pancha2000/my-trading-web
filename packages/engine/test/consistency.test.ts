@@ -9,6 +9,9 @@ import {
   IncrementalEngineSession,
   isStrategyProfileName,
   migrateLegacyTradeHtfMode,
+  QUALITY1H_KILLZONE_CONFIG_HASH,
+  QUALITY1H_KILLZONE_STRATEGY_CONFIG,
+  QUALITY1H_KILLZONE_STRATEGY_PROFILE,
   QUALITY93B_STRATEGY_CONFIG,
   runBacktest,
   STRATEGY_PROFILE_NAMES,
@@ -52,9 +55,11 @@ describe("F1/F9/F10 strategy profiles, legacy migration, and cross-path consiste
       "quality93b",
       "confirm_trail",
       "trail_atr",
+      "quality1hKillzone",
     ]);
     expect(isStrategyProfileName("confirm_trail")).toBe(true);
     expect(isStrategyProfileName("trail_atr")).toBe(true);
+    expect(isStrategyProfileName("quality1hKillzone")).toBe(true);
     expect(isStrategyProfileName("unknown_profile")).toBe(false);
 
     const def = getStrategyProfile("default");
@@ -98,11 +103,27 @@ describe("F1/F9/F10 strategy profiles, legacy migration, and cross-path consiste
       setupMaxBarRangeAtr: 2.5,
     });
 
+    // quality1hKillzone matches quality93b + setupRequireKillZone=true with all other research flags OFF
+    const q1h = getStrategyProfile("quality1hKillzone");
+    expect(q1h).toBe(QUALITY1H_KILLZONE_STRATEGY_PROFILE);
+    expect(q1h.name).toBe("quality1hKillzone");
+    expect(q1h.targetTimeframe).toBe("1h");
+    expect(q1h.configHash).toBe(QUALITY1H_KILLZONE_CONFIG_HASH);
+    expect(q1h.config).toEqual(QUALITY1H_KILLZONE_STRATEGY_CONFIG);
+    expect(q1h.config).toEqual({
+      ...QUALITY93B_STRATEGY_CONFIG,
+      setupRequireKillZone: true,
+    });
+    expect(q1h.config.setupCrowdingFilter).toBe("off");
+    expect(q1h.config.setupFamilies).toEqual(["poi_rejection"]);
+
     expect(computeConfigHash(def.config)).toBe(computeConfigHash(DEFAULT_ENGINE_CONFIG));
     expect(computeConfigHash(q.config)).not.toBe(computeConfigHash(def.config));
     expect(computeConfigHash(ct.config)).not.toBe(computeConfigHash(q.config));
     expect(computeConfigHash(ta.config)).not.toBe(computeConfigHash(q.config));
     expect(computeConfigHash(ct.config)).not.toBe(computeConfigHash(ta.config));
+    expect(computeConfigHash(q1h.config)).toBe(QUALITY1H_KILLZONE_CONFIG_HASH);
+    expect(computeConfigHash(q1h.config)).not.toBe(computeConfigHash(q.config));
 
     expect(migrateLegacyTradeHtfMode({ htfMode: "score", setupRequireHtf: true })).toBe(
       "score"

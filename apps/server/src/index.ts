@@ -13,6 +13,7 @@ import {
   PHASE_93_MATRIX_VARIANTS,
   PHASE_93B_MATRIX_VARIANTS,
   TIMEFRAME_SECONDS,
+  classifySetupGrade,
   classifySymbol,
   computeJournalStats,
   evaluateSetupsMetrics,
@@ -29,6 +30,7 @@ import {
   type BacktestSuiteResult,
   type Candle,
   type HistoricalFundingRate,
+  type HistoricalOpenInterestPoint,
   type MatrixComparisonRow,
   type StrategyProfileName,
   type Timeframe,
@@ -44,9 +46,11 @@ import {
   parseExchangeInfo,
   parseFundingRates,
   parseKlines,
+  parseLongShortRatio,
   parseOpenInterest,
   parseOpenInterestHist,
   parsePremiumIndex,
+  type LongShortRatioPoint,
 } from "./binance.js";
 import { TtlCache } from "./cache.js";
 import { createBotAuth, createOwnerAuth } from "./auth.js";
@@ -58,6 +62,10 @@ import {
   type ExtendedTimeframe,
 } from "./dailyBias.js";
 import { createAppDatabase } from "./db.js";
+import {
+  createDerivativesStore,
+  type DerivativesMetricKey,
+} from "./derivativesStore.js";
 import { DrawingValidationError, createDrawingsStore } from "./drawings.js";
 import { createPinsStore } from "./pins.js";
 import { PinValidationError } from "./pins.js";
@@ -173,12 +181,17 @@ export function createApp(options: ServerOptions = {}) {
     maxEntries: 100,
     now,
   });
+  const derivativesSeriesCache = new TtlCache<{
+    readonly points: readonly unknown[];
+    readonly fetchedAt: number;
+  }>({ maxEntries: 250, now });
   const inFlightSymbols = new Map<string, Promise<SymbolsPayload>>();
   const inFlightKlines = new Map<string, Promise<Candle[]>>();
   const inFlightDerivatives = new Map<string, Promise<DerivativesSnapshot>>();
   let timeOffset: TimeOffsetState | null = null;
 
   const db = createAppDatabase(options.dbPath);
+  const derivativesStore = createDerivativesStore(db);
   const pinsStore = createPinsStore(db);
   const drawingsStore = createDrawingsStore(db);
   const tradesStore = createTradesStore(db);
@@ -535,6 +548,7 @@ export function createApp(options: ServerOptions = {}) {
     const sorted = [...byTime.values()].sort(
       (a, b) => a.fundingTime - b.fundingTime
     );
+    derivativesStore.upsertFundingRates(symbol, sorted, now());
     fundingCache.set(cacheKey, sorted, HISTORICAL_KLINES_TTL_MS);
     return sorted;
   }
@@ -1297,6 +1311,236 @@ export function createApp(options: ServerOptions = {}) {
     return pending;
   }
 
+  const FUTURES_DATA_PERIODS = new Set([
+    "5m",
+    "15m",
+    "30m",
+    "1h",
+    "2h",
+    "4h",
+    "6h",
+    "12h",
+    "1d",
+  ]);
+  const DERIVATIVES_SERIES_TTL_MS = 5 * 60_000;
+
+  function parseOptionalUnixSec(raw: unknown): number | undefined {
+    if (typeof raw !== "string" || raw.trim() === "") return undefined;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0) return Number.NaN;
+    return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+  }
+
+  async function handleDerivativesSeriesRequest(
+    req: Request,
+    res: Response,
+    metric: DerivativesMetricKey,
+    defaultPeriod: string
+  ): Promise<void> {
+    const rawSymbol =
+      typeof req.query["symbol"] === "string"
+        ? req.query["symbol"].trim().toUpperCase()
+        : "";
+    if (!SYMBOL_RE.test(rawSymbol)) {
+      res.status(400).json({ error: "Invalid symbol" });
+      return;
+    }
+
+    const period =
+      metric === "funding"
+        ? "8h"
+        : typeof req.query["period"] === "string" &&
+            req.query["period"].trim() !== ""
+          ? req.query["period"].trim()
+          : defaultPeriod;
+    if (metric !== "funding" && !FUTURES_DATA_PERIODS.has(period)) {
+      res.status(400).json({ error: "Invalid period" });
+      return;
+    }
+
+    const startSec = parseOptionalUnixSec(req.query["startTime"]);
+    const endSecParam = parseOptionalUnixSec(req.query["endTime"]);
+    if (Number.isNaN(startSec) || Number.isNaN(endSecParam)) {
+      res.status(400).json({ error: "Invalid startTime or endTime" });
+      return;
+    }
+    const nowSec = Math.floor(now() / 1000);
+    const endSec = endSecParam ?? nowSec;
+    if (startSec !== undefined && startSec > endSec) {
+      res.status(400).json({ error: "startTime must be <= endTime" });
+      return;
+    }
+    const maxLimit = metric === "funding" ? 1000 : 500;
+    const rawLimit = Number(req.query["limit"]);
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.min(maxLimit, Math.floor(rawLimit))
+        : maxLimit;
+
+    const cacheKey = `${metric}:${rawSymbol}:${period}:${String(startSec ?? "")}:${String(endSec)}:${String(limit)}`;
+    const memHit = derivativesSeriesCache.get(cacheKey);
+    if (memHit) {
+      res.json({
+        symbol: rawSymbol,
+        metric,
+        period,
+        points: memHit.points,
+        count: memHit.points.length,
+        cached: true,
+        fetchedAt: memHit.fetchedAt,
+      });
+      return;
+    }
+
+    const queryStored = (): readonly unknown[] => {
+      const range = {
+        ...(startSec !== undefined ? { startSec } : {}),
+        endSec,
+        limit,
+      };
+      if (metric === "funding") {
+        return derivativesStore.queryFundingRates(rawSymbol, range);
+      }
+      if (metric === "open_interest") {
+        return derivativesStore.queryOpenInterest(rawSymbol, period, range);
+      }
+      return derivativesStore.queryLongShortRatio(
+        rawSymbol,
+        metric,
+        period,
+        range
+      );
+    };
+
+    const coverage = derivativesStore.getCoverage(rawSymbol, metric, period);
+    const isSqliteFresh =
+      coverage.count > 0 &&
+      coverage.lastUpdatedAtMs !== null &&
+      now() - coverage.lastUpdatedAtMs < DERIVATIVES_SERIES_TTL_MS &&
+      (endSecParam === undefined ||
+        (coverage.maxTsSec !== null && coverage.maxTsSec >= endSec)) &&
+      (startSec === undefined ||
+        (coverage.minTsSec !== null && coverage.minTsSec <= startSec));
+    if (isSqliteFresh) {
+      const storedPoints = queryStored();
+      const fetchedAt = coverage.lastUpdatedAtMs;
+      derivativesSeriesCache.set(
+        cacheKey,
+        { points: storedPoints, fetchedAt },
+        DERIVATIVES_SERIES_TTL_MS
+      );
+      res.json({
+        symbol: rawSymbol,
+        metric,
+        period,
+        points: storedPoints,
+        count: storedPoints.length,
+        cached: true,
+        fetchedAt,
+      });
+      return;
+    }
+
+    try {
+      const qs = new URLSearchParams({
+        symbol: rawSymbol,
+        limit: String(limit),
+      });
+      if (metric !== "funding") {
+        qs.set("period", period);
+      }
+      if (startSec !== undefined) {
+        qs.set("startTime", String(startSec * 1000));
+      }
+      if (endSecParam !== undefined) {
+        qs.set("endTime", String(endSecParam * 1000));
+      }
+
+      const upstreamPath =
+        metric === "funding"
+          ? "/fapi/v1/fundingRate"
+          : metric === "open_interest"
+            ? "/futures/data/openInterestHist"
+            : metric === "global_ls_ratio"
+              ? "/futures/data/globalLongShortAccountRatio"
+              : "/futures/data/topLongShortPositionRatio";
+
+      const resp = await fetcher(
+        `${BINANCE_FAPI_BASE}${upstreamPath}?${qs.toString()}`
+      );
+      if (!resp.ok) {
+        const statusCode =
+          resp.status === 429 || resp.status === 418 ? 429 : 502;
+        res
+          .status(statusCode)
+          .json({ error: `Upstream ${metric} failed: ${String(resp.status)}` });
+        return;
+      }
+      const raw = await resp.json();
+      const tsNow = now();
+      if (metric === "funding") {
+        const batch = parseFundingRates(raw);
+        derivativesStore.upsertFundingRates(rawSymbol, batch, tsNow);
+      } else if (metric === "open_interest") {
+        const rawHist = parseOpenInterestHist(raw);
+        const converted: HistoricalOpenInterestPoint[] = rawHist.map((p) => ({
+          time: Math.floor(p.timestamp / 1000),
+          sumOpenInterest: p.sumOpenInterest,
+          sumOpenInterestValue: p.sumOpenInterestValue,
+        }));
+        derivativesStore.upsertOpenInterest(rawSymbol, period, converted, tsNow);
+      } else {
+        const lsPoints: LongShortRatioPoint[] = parseLongShortRatio(raw);
+        derivativesStore.upsertLongShortRatio(
+          rawSymbol,
+          metric,
+          period,
+          lsPoints,
+          tsNow
+        );
+      }
+
+      const points = queryStored();
+      derivativesSeriesCache.set(
+        cacheKey,
+        { points, fetchedAt: tsNow },
+        DERIVATIVES_SERIES_TTL_MS
+      );
+      res.json({
+        symbol: rawSymbol,
+        metric,
+        period,
+        points,
+        count: points.length,
+        cached: false,
+        fetchedAt: tsNow,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : `Failed to fetch derivatives ${metric}`,
+      });
+    }
+  }
+
+  app.get("/api/derivatives/funding", (req, res) => {
+    void handleDerivativesSeriesRequest(req, res, "funding", "8h");
+  });
+
+  app.get("/api/derivatives/open-interest", (req, res) => {
+    void handleDerivativesSeriesRequest(req, res, "open_interest", "1h");
+  });
+
+  app.get("/api/derivatives/global-long-short", (req, res) => {
+    void handleDerivativesSeriesRequest(req, res, "global_ls_ratio", "1h");
+  });
+
+  app.get("/api/derivatives/top-long-short", (req, res) => {
+    void handleDerivativesSeriesRequest(req, res, "top_ls_ratio", "1h");
+  });
+
   app.get("/api/derivatives", async (req, res) => {
     const rawSymbol =
       typeof req.query["symbol"] === "string"
@@ -1628,13 +1872,51 @@ export function createApp(options: ServerOptions = {}) {
     startScannerPrewarmScheduler(screenerService, now, async (scanRes) => {
       await runAutoScanAlertCycle({
         scanRes,
-        getCoinDetail: (sym) => screenerService.getCoinDetail(sym),
+        getCoinDetail: (sym) =>
+          screenerService.getCoinDetail(sym, false, scanRes.profile),
         countDailySignals: (dayKey) => botEvents.countDailySignals(dayKey),
         maxDailySignals: botEvents.maxDailySignals,
         hasEventByDedupeKey: (dedupeKey) =>
           botEvents.hasEventByDedupeKey(dedupeKey),
         hasRecentSymbolDirectionSignal: (sym, dir) =>
           botEvents.hasRecentSymbolDirectionSignal(sym, dir),
+        countOpenPaperTrades: () => tradesStore.countOpenPaperTrades(),
+        getDailyClosedRealizedR: (dayKey) =>
+          tradesStore.getDailyClosedPaperRealizedR(dayKey),
+        trackPaperTrade: ({ symbol, entry, currentPrice, dedupeKey, profile }) => {
+          const setup = entry.setup;
+          const autoTradeId = `auto:${dedupeKey}`.slice(0, 128);
+          const grade = entry.grade ?? classifySetupGrade(setup);
+          const status = setup.status === "active" ? "active" : "pending";
+          const filledAtMs =
+            status === "active"
+              ? (setup.filledAt ?? setup.formedAt) * 1000
+              : undefined;
+          tradesStore.trackAutoSignalIfAbsent(
+            {
+              id: autoTradeId,
+              symbol,
+              timeframe: entry.sourceTf,
+              source:
+                entry.category === "Watch Plan" ? "scanner_watch" : "scanner_live",
+              mode: "paper",
+              direction: setup.direction,
+              status,
+              entry1: setup.entry,
+              zone2Entry: setup.zone2Entry ?? null,
+              initialStopLoss: setup.stopLoss,
+              tp1: setup.tp1,
+              tp2: setup.tp2,
+              riskMultiplier:
+                entry.riskTier === "half" ? 0.5 : entry.riskMultiplier,
+              grade,
+              ...(filledAtMs !== undefined ? { filledAt: filledAtMs } : {}),
+              ...(currentPrice !== undefined ? { currentPrice } : {}),
+              notes: `Auto-tracked (${profile}; formedAt=${String(setup.formedAt)}; dedupe=${dedupeKey})`,
+            },
+            now()
+          );
+        },
         nowMs: now(),
         publishEvent: (ev) => botEvents.publishEvent(ev),
         onAlertLog: options.onAlertLog,

@@ -4,6 +4,7 @@ import { Socket } from "node:net";
 import { createApp, type FetchLike } from "../src/index.js";
 import { createAppDatabase } from "../src/db.js";
 import { createBotEventService } from "../src/botEvents.js";
+import { createTradesStore } from "../src/trades.js";
 import {
   runAutoScanAlertCycle,
   selectScannerUniverse,
@@ -735,6 +736,8 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     };
     const log7 = await runAutoScanAlertCycle({
       scanRes: sellBiasScan,
+      allowedTimeframes: ["4h"],
+      requireKillZone: false,
       getCoinDetail: (sym) => Promise.resolve(awaitDetail(sym, pepeHalfEntry)),
       countDailySignals: (k) => botEvents.countDailySignals(k),
       maxDailySignals: botEvents.maxDailySignals,
@@ -768,6 +771,8 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     };
     const log8 = await runAutoScanAlertCycle({
       scanRes: badHalfScan,
+      allowedTimeframes: ["4h"],
+      requireKillZone: false,
       getCoinDetail: (sym) =>
         Promise.resolve(
           awaitDetail(
@@ -822,6 +827,8 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     };
     const log9 = await runAutoScanAlertCycle({
       scanRes: fullVsHalfScan,
+      allowedTimeframes: ["1h", "4h"],
+      requireKillZone: false,
       getCoinDetail: (sym) =>
         Promise.resolve(
           awaitDetail(
@@ -874,6 +881,8 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     };
     const log10 = await runAutoScanAlertCycle({
       scanRes: nextUtcDayScan,
+      allowedTimeframes: ["1h", "4h"],
+      requireKillZone: false,
       getCoinDetail: (sym) =>
         Promise.resolve(
           awaitDetail(
@@ -921,6 +930,8 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
         ],
         scannedCount: 1,
       },
+      allowedTimeframes: ["4h"],
+      requireKillZone: false,
       getCoinDetail: (sym) =>
         Promise.resolve(
           awaitDetail(sym, {
@@ -1126,6 +1137,8 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
         { ...baseCoinRow, symbol: "TIGHTALTUSDT" },
         { ...baseCoinRow, symbol: "TIGHTBTCUSDT" },
       ]),
+      allowedTimeframes: ["4h"],
+      requireKillZone: false,
       getCoinDetail: (sym) => {
         if (sym === "STALEUSDT") {
           return Promise.resolve(
@@ -1183,6 +1196,8 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     expect(staleLog.reason).toBe("failed_aplus_quality_gate");
     const staleGate = await runAutoScanAlertCycle({
       scanRes: makeScan([{ ...baseCoinRow, symbol: "TIGHTBTCUSDT" }]),
+      allowedTimeframes: ["4h"],
+      requireKillZone: false,
       getCoinDetail: (sym) =>
         Promise.resolve(
           makeDetail(sym, 60000, [
@@ -1213,6 +1228,8 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     // 2. Emit 1000PEPEUSDT short (setup:short:pepe:1), then suppress BOTH new setup ID and watch ID within 24h
     const emitPepe = await runAutoScanAlertCycle({
       scanRes: makeScan([baseCoinRow]),
+      allowedTimeframes: ["4h"],
+      requireKillZone: false,
       getCoinDetail: (sym) =>
         Promise.resolve(
           makeDetail(sym, 0.01, [makeEntry({ id: "setup:short:pepe:1" })])
@@ -1232,6 +1249,8 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     const nowSec6h = Math.floor(clockMs / 1000);
     const cooldownNewSetup = await runAutoScanAlertCycle({
       scanRes: makeScan([baseCoinRow]),
+      allowedTimeframes: ["4h"],
+      requireKillZone: false,
       getCoinDetail: (sym) =>
         Promise.resolve(
           makeDetail(sym, 0.01, [
@@ -1280,6 +1299,8 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     const cooldownWatch = await runAutoScanAlertCycle({
       scanRes: makeScan([baseCoinRow]),
       allowWatchPlans: true,
+      allowedTimeframes: ["4h"],
+      requireKillZone: false,
       getCoinDetail: (sym) =>
         Promise.resolve(
           makeDetail(sym, 0.01, [], [watchPlanCooldownTarget])
@@ -1300,6 +1321,8 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     const nowSec25h = Math.floor(clockMs / 1000);
     const afterCooldown = await runAutoScanAlertCycle({
       scanRes: makeScan([baseCoinRow]),
+      allowedTimeframes: ["4h"],
+      requireKillZone: false,
       getCoinDetail: (sym) =>
         Promise.resolve(
           makeDetail(sym, 0.01, [
@@ -1622,6 +1645,8 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     // 1. Both full-risk score=75 Swing and score=86 Watch Plan are rejected by default
     const blockedLog = await runAutoScanAlertCycle({
       scanRes,
+      allowedTimeframes: ["4h"],
+      requireKillZone: false,
       getCoinDetail: () =>
         Promise.resolve(
           makeDetailObj([fullScore75Entry], [makeWatch("watch:4h:link:86", 86)])
@@ -1642,6 +1667,8 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     const score75Log = await runAutoScanAlertCycle({
       scanRes,
       allowWatchPlans: true,
+      allowedTimeframes: ["4h"],
+      requireKillZone: false,
       getCoinDetail: () =>
         Promise.resolve(
           makeDetailObj([fullScore75Entry], [makeWatch("watch:4h:link:75", 75)])
@@ -1659,6 +1686,8 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     const allowedLog = await runAutoScanAlertCycle({
       scanRes,
       allowWatchPlans: true,
+      allowedTimeframes: ["4h"],
+      requireKillZone: false,
       getCoinDetail: () =>
         Promise.resolve(
           makeDetailObj([], [makeWatch("watch:4h:link:86", 86)])
@@ -1675,5 +1704,475 @@ describe("3-Bucket Smart Coin Universe Selector, Watchlist & Structured Logs", (
     expect(watchEv?.textMessage).toContain(
       "⚠️ UNCONFIRMED WATCH LIMIT (Pre-Entry)"
     );
+  });
+
+  it("enforces Phase 2 quality1hKillzone defaults (1h timeframe, causal Kill Zone, 1h SL guards, portfolio guardrails, and idempotent auto-paper-tracking)", async () => {
+    const db = createAppDatabase(":memory:");
+    // 2026-06-10T12:00:00Z (NY AM Kill Zone in EDT = 08:00 ET)
+    const clockMs = Date.UTC(2026, 5, 10, 12, 0, 0);
+    const nowSec = Math.floor(clockMs / 1000);
+    const kzFormedSec = Math.floor(Date.parse("2026-06-10T11:30:00Z") / 1000); // 07:30 EDT (NY AM KZ)
+    const nonKzFormedSec = Math.floor(Date.parse("2026-06-10T18:00:00Z") / 1000); // 14:00 EDT (outside KZ)
+
+    const botEvents = createBotEventService(db, {
+      maxDailySignals: 10,
+      now: () => clockMs,
+    });
+    const tradesStore = createTradesStore(db);
+
+    const makeScan = (
+      coins: ScreenerResponse["coins"],
+      profile: "quality1hKillzone" | "quality93b" = "quality1hKillzone"
+    ): ScreenerResponse => ({
+      profile,
+      dailyBtcBias: {
+        dayKey: "2026-06-10",
+        bias: "BUY",
+        btcPrice: 65000,
+        d1Trend: "bullish",
+        h4Trend: "bullish",
+        inDiscount: true,
+        inPremium: false,
+        pdhSwept: false,
+        pdlSwept: true,
+        prevWeekHigh: null,
+        prevWeekLow: null,
+        prevMonthHigh: null,
+        prevMonthLow: null,
+        keyLevels: [],
+        reasons: [],
+        computedAt: clockMs,
+      },
+      btcIntradayWarning: {
+        active: false,
+        btcLivePrice: 65000,
+        intradayMovePct: 0,
+        btc24hPct: 0,
+        message: null,
+      },
+      coins,
+      universeSize: 10,
+      scannedCount: coins.length,
+      bucketCounts: {
+        volume: coins.length,
+        mover: 0,
+        watchlist: 0,
+        volumeQualified: coins.length,
+        moverQualified: 0,
+        watchlistMatched: 0,
+        deduplicatedTotal: coins.length,
+        cappedTotal: coins.length,
+      },
+      watchlist: [],
+      fetchedAt: clockMs,
+    });
+
+    const baseRow = {
+      symbol: "ETHUSDT",
+      bucket: "volume" as const,
+      buckets: ["volume" as const],
+      lastPrice: 3000,
+      priceChangePercent: 2.5,
+      quoteVolume: 500_000_000,
+      rangePct: 4.5,
+      rsVsBtc: 1.0,
+      fundingRate: 0.0001,
+      fundingExtreme: false,
+      d1Trend: "bullish" as const,
+      h4Trend: "bullish" as const,
+      screenerScore: 88,
+      hasLiveSetup: true,
+      bestSetupDirection: "long" as const,
+      bestSetupScore: 86,
+      bestSetupTimeframe: "1h" as const,
+      watchPlanCount: 0,
+      nearestWatchDirection: null,
+      nearestWatchDistancePct: null,
+      poiProximityAtr: 0.3,
+      reasons: [],
+    };
+
+    const build1hEntry = (overrides: {
+      id: string;
+      sourceTf?: "1h" | "4h";
+      formedAt?: number;
+      entry?: number;
+      stopLoss?: number;
+      tp1?: number;
+      status?: "pending" | "active";
+      filledAt?: number;
+    }): MtfLiveEntry => {
+      const entryPrice = overrides.entry ?? 3000;
+      const slPrice = overrides.stopLoss ?? 2960; // 1.33% SL
+      const tp1Price = overrides.tp1 ?? 3100; // 2.5R
+      return {
+        id: overrides.id,
+        category: "Swing",
+        sourceTf: overrides.sourceTf ?? "1h",
+        htfAlignedWith: ["4h", "1d"],
+        setup: {
+          id: overrides.id,
+          direction: "long",
+          poiKind: "ob",
+          poiId: "ob:1h:1",
+          poiLow: slPrice + 5,
+          poiHigh: entryPrice + 5,
+          entry: entryPrice,
+          effectiveEntry: entryPrice,
+          stopLoss: slPrice,
+          tp1: tp1Price,
+          tp2: null,
+          risk: Math.abs(entryPrice - slPrice),
+          tp1Rr: 2.5,
+          tp2Rr: null,
+          rewardRisk: 2.5,
+          score: 86,
+          reasons: ["HTF aligned", "Kill zone"],
+          reasonsLine: "HTF aligned · Kill zone",
+          strictMode: true,
+          htfAligned: true,
+          hasSweep: true,
+          hasValidPoiBonus: true,
+          inPdZone: true,
+          inOteZone: false,
+          inKillZone: true,
+          hasDisplacement: true,
+          dcaEnabled: false,
+          dcaAdds: [],
+          riskTier: "full",
+          riskMultiplier: 1,
+          hasVpConfluence: false,
+          hasSrConfluence: false,
+          hasAbsorption: false,
+          formedAt: overrides.formedAt ?? kzFormedSec,
+          formIndex: 100,
+          status: overrides.status ?? "pending",
+          ...(overrides.filledAt !== undefined
+            ? { filledAt: overrides.filledAt }
+            : {}),
+          realizedR: null,
+        },
+        chaseStatus:
+          overrides.status === "active" ? "active_near_entry" : "fresh",
+        progressToTp1Pct: 0,
+        riskTier: "full",
+        riskMultiplier: 1,
+        grade: "A+",
+        warnings: [],
+        inspectArtifacts: { confirmations: [] },
+      };
+    };
+
+    const wrapDetail = (
+      symbol: string,
+      lastPrice: number,
+      liveEntries: MtfLiveEntry[]
+    ): ScannerCoinDetailResponse => ({
+      profile: "quality1hKillzone",
+      symbol,
+      lastPrice,
+      dailyBtcBias: makeScan([]).dailyBtcBias,
+      btcIntradayWarning: makeScan([]).btcIntradayWarning,
+      derivatives: null,
+      mtfTrends: { d1: "bullish", h4: "bullish", h1: "bullish", m15: "bullish" },
+      liveEntries,
+      watchPlans: [],
+      scenarioMap: {
+        symbol,
+        currentPrice: lastPrice,
+        upsideMagnets: [],
+        downsideMagnets: [],
+        bullishScenario: null,
+        bearishScenario: null,
+        invalidationLevel: null,
+        summaryLines: [],
+      },
+      aiSnapshot: symbol,
+      fetchedAt: clockMs,
+    });
+
+    // 1. Default ALERT_TIMEFRAMES="1h" & ALERT_REQUIRE_KILLZONE="true" rejects 4h, outside KZ, and tight 1h SLs
+    const gateLog = await runAutoScanAlertCycle({
+      scanRes: makeScan([
+        { ...baseRow, symbol: "FOURHUSDT" },
+        { ...baseRow, symbol: "OUTKZUSDT" },
+        { ...baseRow, symbol: "TIGHTALTUSDT" },
+        { ...baseRow, symbol: "TIGHTETHUSDT" },
+      ]),
+      getCoinDetail: (sym) => {
+        if (sym === "FOURHUSDT") {
+          return Promise.resolve(
+            wrapDetail(sym, 100, [
+              build1hEntry({
+                id: "setup:4h:1",
+                sourceTf: "4h",
+                entry: 100,
+                stopLoss: 98,
+                tp1: 105,
+              }),
+            ])
+          );
+        }
+        if (sym === "OUTKZUSDT") {
+          return Promise.resolve(
+            wrapDetail(sym, 100, [
+              build1hEntry({
+                id: "setup:outkz:1",
+                formedAt: nonKzFormedSec,
+                entry: 100,
+                stopLoss: 98,
+                tp1: 105,
+              }),
+            ])
+          );
+        }
+        if (sym === "TIGHTALTUSDT") {
+          return Promise.resolve(
+            wrapDetail(sym, 100, [
+              // 0.6% SL < 0.8% altcoin 1h minimum
+              build1hEntry({
+                id: "setup:tightalt:1",
+                entry: 100,
+                stopLoss: 99.4,
+                tp1: 102,
+              }),
+            ])
+          );
+        }
+        return Promise.resolve(
+          wrapDetail(sym, 3000, [
+            // 0.4% SL < 0.5% ETHUSDT 1h minimum
+            build1hEntry({
+              id: "setup:tighteth:1",
+              entry: 3000,
+              stopLoss: 2988,
+              tp1: 3040,
+            }),
+          ])
+        );
+      },
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      nowMs: clockMs,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+    });
+    expect(gateLog.outcome).toBe("skipped");
+    expect(gateLog.reason).toBe("failed_aplus_quality_gate");
+    expect(
+      gateLog.gateRejections?.find((r) => r.symbol === "FOURHUSDT")?.reasons
+    ).toContain("timeframe_not_enabled");
+    expect(
+      gateLog.gateRejections?.find((r) => r.symbol === "OUTKZUSDT")?.reasons
+    ).toContain("outside_kill_zone");
+    expect(
+      gateLog.gateRejections?.find((r) => r.symbol === "TIGHTALTUSDT")?.reasons
+    ).toContain("sl_too_tight");
+
+    // 2. Valid 1h Kill Zone signal emits [1h · KZ] header and auto-creates paper trade idempotently
+    const validEntry = build1hEntry({
+      id: "setup:1h:eth:valid:1",
+      entry: 3000,
+      stopLoss: 2970, // 1.0% >= 0.5%
+      tp1: 3075,
+      status: "active",
+      filledAt: kzFormedSec,
+    });
+    const emitResult = await runAutoScanAlertCycle({
+      scanRes: makeScan([{ ...baseRow, symbol: "ETHUSDT" }]),
+      getCoinDetail: (sym) => Promise.resolve(wrapDetail(sym, 3005, [validEntry])),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      countOpenPaperTrades: () => tradesStore.countOpenPaperTrades(),
+      getDailyClosedRealizedR: (d) =>
+        tradesStore.getDailyClosedPaperRealizedR(d),
+      trackPaperTrade: ({ symbol, entry, currentPrice, dedupeKey, profile }) => {
+        const setup = entry.setup;
+        tradesStore.trackAutoSignalIfAbsent(
+          {
+            id: `auto:${dedupeKey}`.slice(0, 128),
+            symbol,
+            timeframe: entry.sourceTf,
+            source: "scanner_live",
+            mode: "paper",
+            direction: setup.direction,
+            status: setup.status === "active" ? "active" : "pending",
+            entry1: setup.entry,
+            zone2Entry: setup.zone2Entry ?? null,
+            initialStopLoss: setup.stopLoss,
+            tp1: setup.tp1,
+            tp2: setup.tp2,
+            riskMultiplier: entry.riskMultiplier,
+            grade: entry.grade,
+            filledAt: (setup.filledAt ?? setup.formedAt) * 1000,
+            ...(currentPrice !== undefined ? { currentPrice } : {}),
+            notes: `Auto-tracked (${profile}; formedAt=${String(setup.formedAt)})`,
+          },
+          clockMs
+        );
+      },
+      nowMs: clockMs,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+    });
+    expect(emitResult.outcome).toBe("emitted");
+    expect(emitResult.autoPaperTracked).toBe(true);
+
+    const kzSignalEv = botEvents
+      .listEvents({ afterId: 0, limit: 20 })
+      .events.find((e) => e.eventType === "signal" && e.symbol === "ETHUSDT");
+    expect(kzSignalEv?.textMessage).toContain("*ETHUSDT LONG 📈* [1h · KZ]");
+
+    const allPaper = tradesStore.listTrades();
+    expect(allPaper).toHaveLength(1);
+    expect(allPaper[0]).toMatchObject({
+      symbol: "ETHUSDT",
+      timeframe: "1h",
+      mode: "paper",
+      status: "active",
+      grade: "A+",
+    });
+    expect(allPaper[0]?.notes).toContain("quality1hKillzone");
+
+    // Verify trackAutoSignalIfAbsent is strictly idempotent (does not overwrite existing trade)
+    const idemp = tradesStore.trackAutoSignalIfAbsent(
+      {
+        id: allPaper[0]?.id ?? "missing",
+        symbol: "ETHUSDT",
+        timeframe: "1h",
+        source: "scanner_live",
+        mode: "paper",
+        direction: "long",
+        status: "pending",
+        entry1: 9999,
+        zone2Entry: null,
+        initialStopLoss: 9000,
+        tp1: 11000,
+        tp2: null,
+        riskMultiplier: 1,
+      },
+      clockMs + 10_000
+    );
+    expect(idemp.created).toBe(false);
+    expect(idemp.trade.entry1).toBe(3000);
+
+    // 3. Portfolio guardrail: ALERT_MAX_OPEN_TRADES blocks once 3 open paper trades exist
+    for (const sym of ["SOLUSDT", "LINKUSDT"]) {
+      tradesStore.createTrade(
+        {
+          id: `manual:open:${sym}`,
+          symbol: sym,
+          timeframe: "1h",
+          source: "scanner_live",
+          mode: "paper",
+          direction: "long",
+          status: "pending",
+          entry1: 100,
+          initialStopLoss: 98,
+          tp1: 105,
+        },
+        clockMs
+      );
+    }
+    expect(tradesStore.countOpenPaperTrades()).toBe(3);
+
+    const maxOpenLog = await runAutoScanAlertCycle({
+      scanRes: makeScan([{ ...baseRow, symbol: "AVAXUSDT" }]),
+      getCoinDetail: (sym) =>
+        Promise.resolve(
+          wrapDetail(sym, 25, [
+            build1hEntry({
+              id: "setup:1h:avax:1",
+              entry: 25,
+              stopLoss: 24.5,
+              tp1: 26.5,
+            }),
+          ])
+        ),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      countOpenPaperTrades: () => tradesStore.countOpenPaperTrades(),
+      getDailyClosedRealizedR: (d) =>
+        tradesStore.getDailyClosedPaperRealizedR(d),
+      nowMs: clockMs,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+    });
+    expect(maxOpenLog.outcome).toBe("skipped");
+    expect(maxOpenLog.reason).toBe("max_open_trades_reached");
+
+    // 4. Portfolio guardrail: ALERT_DAILY_LOSS_LIMIT_R skips for rest of UTC day when daily realizedR <= -2R
+    tradesStore.applyManualAction("manual:open:SOLUSDT", "cancel", undefined, clockMs);
+    tradesStore.applyManualAction("manual:open:LINKUSDT", "cancel", undefined, clockMs);
+    const firstTracked = allPaper[0];
+    if (!firstTracked) throw new Error("Expected auto-tracked trade");
+    tradesStore.saveTrade({
+      ...firstTracked,
+      status: "closed",
+      realizedR: -2.15,
+      closedAt: clockMs + 60_000,
+      updatedAt: clockMs + 60_000,
+    });
+    expect(tradesStore.getDailyClosedPaperRealizedR("2026-06-10")).toBeLessThanOrEqual(
+      -2
+    );
+
+    const dailyLossLog = await runAutoScanAlertCycle({
+      scanRes: makeScan([{ ...baseRow, symbol: "AVAXUSDT" }]),
+      getCoinDetail: (sym) =>
+        Promise.resolve(
+          wrapDetail(sym, 25, [
+            build1hEntry({
+              id: "setup:1h:avax:2",
+              entry: 25,
+              stopLoss: 24.5,
+              tp1: 26.5,
+            }),
+          ])
+        ),
+      countDailySignals: (k) => botEvents.countDailySignals(k),
+      maxDailySignals: botEvents.maxDailySignals,
+      countOpenPaperTrades: () => tradesStore.countOpenPaperTrades(),
+      getDailyClosedRealizedR: (d) =>
+        tradesStore.getDailyClosedPaperRealizedR(d),
+      nowMs: clockMs,
+      publishEvent: (ev) => botEvents.publishEvent(ev),
+    });
+    expect(dailyLossLog.outcome).toBe("skipped");
+    expect(dailyLossLog.reason).toBe("daily_loss_limit_reached");
+    expect(nowSec).toBeGreaterThan(0);
+
+    // 5. Stage 2 computeScreenerCoinRowPure accepts optional h1Candles and quality1hKillzone profile cleanly
+    const synthBars = (count: number, stepSec: number) => {
+      const bars = [];
+      const start = kzFormedSec - count * stepSec;
+      for (let i = 0; i < count; i++) {
+        const px = 100 + Math.sin(i / 4) * 5;
+        bars.push({
+          time: start + i * stepSec,
+          open: px,
+          high: px + 1,
+          low: px - 1,
+          close: px + 0.5,
+          volume: 1000,
+        });
+      }
+      return bars;
+    };
+    const stage2Row = computeScreenerCoinRowPure({
+      profile: "quality1hKillzone",
+      symbol: "ETHUSDT",
+      lastPrice: 101,
+      priceChangePercent: 2,
+      quoteVolume: 500_000_000,
+      highPrice: 106,
+      lowPrice: 96,
+      btcChange24h: 1,
+      fundingRate: 0.0001,
+      d1Candles: synthBars(60, 86_400),
+      h4Candles: synthBars(120, 14_400),
+      h1Candles: synthBars(160, 3_600),
+      dailyBtcBias: makeScan([]).dailyBtcBias,
+      nowMs: clockMs,
+    });
+    expect(stage2Row.symbol).toBe("ETHUSDT");
+    expect(stage2Row.bestSetupTimeframe).toBeNull();
   });
 });

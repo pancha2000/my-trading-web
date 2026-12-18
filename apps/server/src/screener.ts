@@ -1,5 +1,7 @@
 import {
   formatTradeSignalMessage,
+  isStrategyProfileName,
+  isTimestampInKillZone,
   validateCandleSeriesQuality,
   watchPlanToInspectEntry,
   type DailyBtcBiasResult,
@@ -715,12 +717,14 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
           const ticker = pick.ticker;
           try {
             const nowMs = deps.now();
-            const [d1Raw, h4Raw] = await Promise.all([
+            const [d1Raw, h4Raw, h1Raw] = await Promise.all([
               deps.fetchSeries(ticker.symbol, "1d", 250),
               deps.fetchSeries(ticker.symbol, "4h", 600),
+              deps.fetchSeries(ticker.symbol, "1h", 300).catch(() => []),
             ]);
             const d1Candles = filterClosedCandles(d1Raw, "1d", nowMs);
             const h4Candles = filterClosedCandles(h4Raw, "4h", nowMs);
+            const h1Candles = filterClosedCandles(h1Raw, "1h", nowMs);
             const h4Quality = validateCandleSeriesQuality(h4Candles, {
               expectedStepSec: 14400,
               minCandles: minHistoryCandles,
@@ -757,6 +761,7 @@ export function createScreenerService(deps: ScreenerServiceDeps) {
               fundingRate,
               d1Candles,
               h4Candles,
+              h1Candles,
               dailyBtcBias,
               nowMs,
             };
@@ -1050,11 +1055,85 @@ export function isWatchPlanAlertAllowed(override?: boolean): boolean {
   return process.env["ALERT_ALLOW_WATCH_PLANS"]?.trim().toLowerCase() === "true";
 }
 
+export function resolveAlertTimeframes(
+  override?: readonly string[]
+): string[] {
+  if (override !== undefined) {
+    const cleaned = override.map((s) => s.trim()).filter((s) => s.length > 0);
+    return cleaned.length > 0 ? cleaned : ["1h"];
+  }
+  const envVal = process.env["ALERT_TIMEFRAMES"]?.trim();
+  if (envVal) {
+    const parsed = envVal
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    if (parsed.length > 0) return parsed;
+  }
+  return ["1h"];
+}
+
+export function isAlertKillZoneRequired(override?: boolean): boolean {
+  if (override !== undefined) return override;
+  const envVal = process.env["ALERT_REQUIRE_KILLZONE"]?.trim().toLowerCase();
+  if (envVal === "false" || envVal === "0") return false;
+  return true;
+}
+
+export function resolveAlertMaxOpenTrades(override?: number): number {
+  if (override !== undefined && Number.isFinite(override)) {
+    return Math.max(0, Math.floor(override));
+  }
+  const envVal = process.env["ALERT_MAX_OPEN_TRADES"];
+  if (envVal !== undefined && envVal.trim() !== "") {
+    const parsed = Number(envVal);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Math.floor(parsed);
+    }
+  }
+  return 3;
+}
+
+export function resolveAlertDailyLossLimitR(override?: number): number {
+  if (override !== undefined && Number.isFinite(override)) {
+    return Math.max(0, override);
+  }
+  const envVal = process.env["ALERT_DAILY_LOSS_LIMIT_R"];
+  if (envVal !== undefined && envVal.trim() !== "") {
+    const parsed = Number(envVal);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  return 2;
+}
+
+export function isAutoPaperTrackEnabled(override?: boolean): boolean {
+  if (override !== undefined) return override;
+  const envVal = process.env["ALERT_AUTO_PAPER_TRACK"]?.trim().toLowerCase();
+  if (envVal === "false" || envVal === "0") return false;
+  return true;
+}
+
+export function resolveAutoScannerProfile(
+  override?: StrategyProfileName
+): StrategyProfileName {
+  if (override && isStrategyProfileName(override)) return override;
+  const envProfile = process.env["SCANNER_AUTO_PROFILE"]?.trim();
+  if (isStrategyProfileName(envProfile)) return envProfile;
+  if (isAlertKillZoneRequired() && resolveAlertTimeframes().includes("1h")) {
+    return "quality1hKillzone";
+  }
+  return "quality93b";
+}
+
 function getAPlusRejectionReasons(
   candidate: APlusSignalCandidate,
   dailyBtcBias?: DailyBtcBiasResult,
   nowSec?: number,
-  allowWatchPlansOverride?: boolean
+  allowWatchPlansOverride?: boolean,
+  allowedTimeframesOverride?: readonly string[],
+  requireKillZoneOverride?: boolean
 ): string[] {
   const { entry } = candidate;
   const reasons: string[] = [];
@@ -1065,6 +1144,19 @@ function getAPlusRejectionReasons(
     entry.id.startsWith("watch:");
   if (isWatchPlan && !isWatchPlanAlertAllowed(allowWatchPlansOverride)) {
     reasons.push("watch_plan_disabled_for_auto_alert");
+  }
+
+  const allowedTfs = new Set(resolveAlertTimeframes(allowedTimeframesOverride));
+  if (!allowedTfs.has(entry.sourceTf)) {
+    reasons.push("timeframe_not_enabled");
+  }
+
+  const requireKz = isAlertKillZoneRequired(requireKillZoneOverride);
+  if (requireKz && entry.category !== "Watch Plan") {
+    const kz = isTimestampInKillZone(entry.setup.formedAt);
+    if (!kz.inKillZone) {
+      reasons.push("outside_kill_zone");
+    }
   }
 
   if (
@@ -1095,12 +1187,19 @@ function getAPlusRejectionReasons(
     }
   }
 
-  if (entry.sourceTf === "4h" && entry.setup.entry > 0) {
+  if ((entry.sourceTf === "4h" || entry.sourceTf === "1h") && entry.setup.entry > 0) {
     const slDistPct =
       Math.abs(entry.setup.entry - entry.setup.stopLoss) / entry.setup.entry;
     const cleanSym = candidate.symbol.trim().toUpperCase();
+    const isMajor = cleanSym === "BTCUSDT" || cleanSym === "ETHUSDT";
     const minSlDist =
-      cleanSym === "BTCUSDT" || cleanSym === "ETHUSDT" ? 0.006 : 0.01;
+      entry.sourceTf === "4h"
+        ? isMajor
+          ? 0.006
+          : 0.01
+        : isMajor
+          ? 0.005
+          : 0.008;
     if (!Number.isFinite(slDistPct) || slDistPct < minSlDist) {
       reasons.push("sl_too_tight");
     }
@@ -1144,7 +1243,9 @@ export function diagnoseAPlusRejections(
   dailyBtcBiasOrLimit?: DailyBtcBiasResult | number,
   maybeLimit = 3,
   nowSec?: number,
-  allowWatchPlans?: boolean
+  allowWatchPlans?: boolean,
+  allowedTimeframes?: readonly string[],
+  requireKillZone?: boolean
 ): GateRejectionSummary[] {
   const dailyBtcBias =
     typeof dailyBtcBiasOrLimit === "number" ? undefined : dailyBtcBiasOrLimit;
@@ -1164,7 +1265,9 @@ export function diagnoseAPlusRejections(
       c,
       dailyBtcBias,
       nowSec,
-      allowWatchPlans
+      allowWatchPlans,
+      allowedTimeframes,
+      requireKillZone
     );
     if (reasons.length === 0 || bestPerSymbol.has(c.symbol)) continue;
     bestPerSymbol.set(c.symbol, {
@@ -1191,6 +1294,8 @@ export function rankAPlusAutoSignals(input: {
   readonly maxDailySignals: number;
   readonly nowSec?: number;
   readonly allowWatchPlans?: boolean;
+  readonly allowedTimeframes?: readonly string[];
+  readonly requireKillZone?: boolean;
 }): APlusSignalCandidate[] {
   if (input.dailySignalCount >= input.maxDailySignals) return [];
   if (input.dailyBtcBias.bias === "RANGING") return [];
@@ -1202,7 +1307,9 @@ export function rankAPlusAutoSignals(input: {
         c,
         input.dailyBtcBias,
         input.nowSec,
-        input.allowWatchPlans
+        input.allowWatchPlans,
+        input.allowedTimeframes,
+        input.requireKillZone
       ).length === 0
   );
 
@@ -1228,12 +1335,15 @@ export function evaluateAPlusAutoSignals(input: {
   readonly dailySignalCount: number;
   readonly maxDailySignals: number;
   readonly allowWatchPlans?: boolean;
+  readonly allowedTimeframes?: readonly string[];
+  readonly requireKillZone?: boolean;
 }): APlusSignalCandidate | null {
   return rankAPlusAutoSignals(input)[0] ?? null;
 }
 
 export interface AlertCycleLog {
   readonly event: "alert_cycle";
+  readonly profile?: StrategyProfileName;
   readonly dayKey: string;
   readonly bias: string;
   readonly btcIntradayWarning: boolean;
@@ -1245,6 +1355,9 @@ export interface AlertCycleLog {
   readonly candidateCount: number;
   readonly dailySignalCount: number;
   readonly maxDailySignals: number;
+  readonly openPaperTrades?: number;
+  readonly dailyRealizedR?: number;
+  readonly autoPaperTracked?: boolean;
   readonly outcome: "emitted" | "deduped" | "skipped";
   readonly reason: string;
   readonly dedupeKey?: string;
@@ -1266,8 +1379,22 @@ export async function runAutoScanAlertCycle(input: {
     symbol: string,
     direction: "long" | "short"
   ) => boolean;
+  readonly countOpenPaperTrades?: () => number;
+  readonly getDailyClosedRealizedR?: (dayKey: string) => number;
+  readonly maxOpenTrades?: number;
+  readonly dailyLossLimitR?: number;
+  readonly autoPaperTrack?: boolean;
+  readonly trackPaperTrade?: (args: {
+    readonly symbol: string;
+    readonly entry: MtfLiveEntry;
+    readonly currentPrice?: number;
+    readonly dedupeKey: string;
+    readonly profile: StrategyProfileName;
+  }) => unknown;
   readonly nowMs?: number;
   readonly allowWatchPlans?: boolean;
+  readonly allowedTimeframes?: readonly string[];
+  readonly requireKillZone?: boolean;
   readonly publishEvent: (ev: {
     readonly dedupeKey: string;
     readonly eventType: "signal" | "daily_bias";
@@ -1301,6 +1428,10 @@ export async function runAutoScanAlertCycle(input: {
     (c) => c.watchPlanCount > 0 && (c.nearestWatchDistancePct ?? 99) <= 1.0
   ).length;
   const dailySignalCount = input.countDailySignals(bias.dayKey);
+  const maxOpenTrades = resolveAlertMaxOpenTrades(input.maxOpenTrades);
+  const dailyLossLimitR = resolveAlertDailyLossLimitR(input.dailyLossLimitR);
+  const openPaperTrades = input.countOpenPaperTrades?.();
+  const dailyRealizedR = input.getDailyClosedRealizedR?.(bias.dayKey);
 
   const emitLog = (
     partial: Pick<
@@ -1316,10 +1447,12 @@ export async function runAutoScanAlertCycle(input: {
       | "emittedDirection"
       | "emittedScore"
       | "emittedRiskTier"
+      | "autoPaperTracked"
     >
   ): AlertCycleLog => {
     const entry: AlertCycleLog = {
       event: "alert_cycle",
+      profile: scanRes.profile,
       dayKey: bias.dayKey,
       bias: bias.bias,
       btcIntradayWarning: scanRes.btcIntradayWarning.active,
@@ -1331,6 +1464,11 @@ export async function runAutoScanAlertCycle(input: {
       candidateCount: partial.candidateCount,
       dailySignalCount,
       maxDailySignals: input.maxDailySignals,
+      ...(openPaperTrades !== undefined ? { openPaperTrades } : {}),
+      ...(dailyRealizedR !== undefined ? { dailyRealizedR } : {}),
+      ...(partial.autoPaperTracked !== undefined
+        ? { autoPaperTracked: partial.autoPaperTracked }
+        : {}),
       outcome: partial.outcome,
       reason: partial.reason,
       ...(partial.dedupeKey ? { dedupeKey: partial.dedupeKey } : {}),
@@ -1363,6 +1501,30 @@ export async function runAutoScanAlertCycle(input: {
     return emitLog({
       outcome: "skipped",
       reason: "daily_limit_reached",
+      evaluatedSymbols: [],
+      candidateCount: 0,
+    });
+  }
+  if (
+    maxOpenTrades > 0 &&
+    openPaperTrades !== undefined &&
+    openPaperTrades >= maxOpenTrades
+  ) {
+    return emitLog({
+      outcome: "skipped",
+      reason: "max_open_trades_reached",
+      evaluatedSymbols: [],
+      candidateCount: 0,
+    });
+  }
+  if (
+    dailyLossLimitR > 0 &&
+    dailyRealizedR !== undefined &&
+    dailyRealizedR <= -dailyLossLimitR + 1e-9
+  ) {
+    return emitLog({
+      outcome: "skipped",
+      reason: "daily_loss_limit_reached",
       evaluatedSymbols: [],
       candidateCount: 0,
     });
@@ -1435,6 +1597,8 @@ export async function runAutoScanAlertCycle(input: {
     (scanRes.fetchedAt > 0 ? scanRes.fetchedAt : Date.now());
   const nowSec = Math.floor(refNowMs / 1000);
   const allowWatchPlans = isWatchPlanAlertAllowed(input.allowWatchPlans);
+  const allowedTimeframes = resolveAlertTimeframes(input.allowedTimeframes);
+  const requireKillZone = isAlertKillZoneRequired(input.requireKillZone);
 
   const ranked = rankAPlusAutoSignals({
     candidates,
@@ -1444,12 +1608,22 @@ export async function runAutoScanAlertCycle(input: {
     maxDailySignals: input.maxDailySignals,
     nowSec,
     allowWatchPlans,
+    allowedTimeframes,
+    requireKillZone,
   });
 
   if (ranked.length === 0) {
     const gateRejections =
       candidates.length > 0
-        ? diagnoseAPlusRejections(candidates, bias, 3, nowSec, allowWatchPlans)
+        ? diagnoseAPlusRejections(
+            candidates,
+            bias,
+            3,
+            nowSec,
+            allowWatchPlans,
+            allowedTimeframes,
+            requireKillZone
+          )
         : undefined;
     return emitLog({
       outcome: "skipped",
@@ -1489,6 +1663,10 @@ export async function runAutoScanAlertCycle(input: {
 
     const winnerRiskMultiplier: 1 | 0.5 =
       winner.entry.riskTier === "half" ? 0.5 : winner.entry.riskMultiplier;
+    const isKz =
+      requireKillZone ||
+      scanRes.profile === "quality1hKillzone" ||
+      isTimestampInKillZone(winner.entry.setup.formedAt).inKillZone;
     const formatted = formatTradeSignalMessage({
       symbol: winner.symbol,
       direction: winner.entry.setup.direction,
@@ -1503,6 +1681,7 @@ export async function runAutoScanAlertCycle(input: {
       category: winner.entry.category,
       tradeId: winner.entry.setup.id,
       timeframe: winner.entry.sourceTf,
+      ...(isKz ? { profileTag: "KZ" } : {}),
       score: winner.entry.setup.score,
       warnings: winner.entry.warnings,
     });
@@ -1520,12 +1699,29 @@ export async function runAutoScanAlertCycle(input: {
     });
 
     if (published) {
+      let autoPaperTracked: boolean | undefined;
+      if (isAutoPaperTrackEnabled(input.autoPaperTrack) && input.trackPaperTrade) {
+        try {
+          input.trackPaperTrade({
+            symbol: winner.symbol,
+            entry: winner.entry,
+            currentPrice: winner.currentPrice,
+            dedupeKey,
+            profile: scanRes.profile,
+          });
+          autoPaperTracked = true;
+        } catch (err) {
+          autoPaperTracked = false;
+          console.error("[scanner-alert] Auto paper tracking failed:", err);
+        }
+      }
       return emitLog({
         outcome: "emitted",
         reason: dedupedCount > 0 ? "published_after_dedupe" : "published",
         evaluatedSymbols,
         candidateCount: candidates.length,
         ...(dedupedCount > 0 ? { dedupedCandidates: dedupedCount } : {}),
+        ...(autoPaperTracked !== undefined ? { autoPaperTracked } : {}),
         dedupeKey,
         emittedSymbol: winner.symbol,
         emittedDirection: winner.entry.setup.direction,
@@ -1546,7 +1742,9 @@ export async function runAutoScanAlertCycle(input: {
           bias,
           3,
           nowSec,
-          allowWatchPlans
+          allowWatchPlans,
+          allowedTimeframes,
+          requireKillZone
         )
       : undefined;
 
@@ -1593,8 +1791,10 @@ export function startScannerPrewarmScheduler(
 
     lastWarmedBucket = bucket;
     running = true;
+    const profile = resolveAutoScannerProfile();
     void screener
       .scanMarket({
+        profile,
         cryptoOnly: true,
         forceRefresh: true,
       })

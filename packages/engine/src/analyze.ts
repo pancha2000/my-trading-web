@@ -29,6 +29,7 @@ import {
   type AnalysisResult,
   type Candle,
   type EngineConfig,
+  type TradeSetupDerivativesContext,
 } from "./types.js";
 
 /**
@@ -38,7 +39,8 @@ export function analyze(
   candles: readonly Candle[],
   config: EngineConfig = DEFAULT_ENGINE_CONFIG,
   nyTimeResolver: NyTimeResolver = createIntlNyTimeResolver(),
-  htfContext?: TradeSetupHtfContext
+  htfContext?: TradeSetupHtfContext,
+  derivatives?: TradeSetupDerivativesContext
 ): AnalysisResult {
   const atr = computeAtr(candles, 14);
   const internalSwings = detectSwings(
@@ -114,6 +116,7 @@ export function analyze(
       displacements,
       srZones,
       orderFlow,
+      ...(derivatives !== undefined ? { derivatives } : {}),
     },
     htfContext ? { ...config, htfContext } : config
   );

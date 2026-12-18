@@ -15,6 +15,7 @@ import {
   type PreEntryWatchPlan,
   type ScenarioMapResult,
   type StrategyProfileName,
+  type Timeframe,
   type TradeSetupFamily,
   type TrendDirection,
 } from "@trading-app/engine";
@@ -40,6 +41,7 @@ export interface ScreenerCoinRow {
   readonly bestSetupDirection: "long" | "short" | null;
   readonly bestSetupScore: number | null;
   readonly bestSetupFamily?: TradeSetupFamily | null;
+  readonly bestSetupTimeframe?: Timeframe | null;
   readonly watchPlanCount: number;
   readonly nearestWatchDirection: "long" | "short" | null;
   readonly nearestWatchDistancePct: number | null;
@@ -61,6 +63,7 @@ export interface ScreenerAnalyzeCoinInput {
   readonly fundingRate: number;
   readonly d1Candles: readonly Candle[];
   readonly h4Candles: readonly Candle[];
+  readonly h1Candles?: readonly Candle[];
   readonly dailyBtcBias: DailyBtcBiasResult;
   readonly nowMs?: number;
 }
@@ -137,13 +140,22 @@ function computePoiProximityAtr(
 export function computeScreenerCoinRowPure(
   input: ScreenerAnalyzeCoinInput
 ): ScreenerCoinRow {
-  const cfg = getStrategyProfile(input.profile ?? "quality93b").config;
+  const profileObj = getStrategyProfile(input.profile ?? "quality93b");
+  const cfg = profileObj.config;
   const d1Analysis = analyze(input.d1Candles, cfg);
   const h4Analysis = analyze(input.h4Candles, cfg, undefined, {
     overlays: [{ htf: "1d", rawAnalysis: d1Analysis }],
     enabled: true,
     mode: cfg.setupHtfMode,
   });
+  const h1Analysis =
+    input.h1Candles && input.h1Candles.length > 0
+      ? analyze(input.h1Candles, cfg, undefined, {
+          overlays: [{ htf: "4h", rawAnalysis: h4Analysis }],
+          enabled: true,
+          mode: cfg.setupHtfMode,
+        })
+      : null;
 
   const d1Trend = getCurrentMarketTrend(d1Analysis);
   const h4Trend = getCurrentMarketTrend(h4Analysis);
@@ -232,12 +244,18 @@ export function computeScreenerCoinRowPure(
   }
 
   const lastH4Time = input.h4Candles[input.h4Candles.length - 1]?.time;
+  const lastH1Time =
+    input.h1Candles && input.h1Candles.length > 0
+      ? input.h1Candles[input.h1Candles.length - 1]?.time
+      : undefined;
   const refNowSec =
     input.nowMs !== undefined && Number.isFinite(input.nowMs)
       ? Math.floor(input.nowMs / 1000)
-      : lastH4Time !== undefined
-        ? lastH4Time + 14_400
-        : undefined;
+      : lastH1Time !== undefined
+        ? lastH1Time + 3_600
+        : lastH4Time !== undefined
+          ? lastH4Time + 14_400
+          : undefined;
   const live4hSetups = h4Analysis.tradeSetups.filter(
     (s) =>
       (s.status === "active" || s.status === "pending") &&
@@ -246,7 +264,34 @@ export function computeScreenerCoinRowPure(
       !isSetupInvalidatedOrCompleted(s, { currentPrice: input.lastPrice }) &&
       (refNowSec === undefined || !isLiveSetupStale(s, "4h", refNowSec))
   );
-  const topSetup = live4hSetups[live4hSetups.length - 1];
+  const live1hSetups = h1Analysis
+    ? h1Analysis.tradeSetups.filter(
+        (s) =>
+          (s.status === "active" || s.status === "pending") &&
+          s.score >= cfg.setupMinScore &&
+          (cfg.setupHtfMode !== "required" || s.htfAligned) &&
+          !isSetupInvalidatedOrCompleted(s, { currentPrice: input.lastPrice }) &&
+          (refNowSec === undefined || !isLiveSetupStale(s, "1h", refNowSec))
+      )
+    : [];
+
+  const targetTfOnly1h = profileObj.targetTimeframe === "1h";
+  const candidatePool: { readonly tf: Timeframe; readonly setup: (typeof live4hSetups)[number] }[] =
+    targetTfOnly1h
+      ? live1hSetups.map((setup) => ({ tf: "1h", setup }))
+      : [
+          ...live1hSetups.map((setup) => ({ tf: "1h" as const, setup })),
+          ...live4hSetups.map((setup) => ({ tf: "4h" as const, setup })),
+        ];
+  candidatePool.sort((a, b) => {
+    if (b.setup.score !== a.setup.score) {
+      return b.setup.score - a.setup.score;
+    }
+    return b.setup.formedAt - a.setup.formedAt;
+  });
+  const topPick = candidatePool[0] ?? null;
+  const topSetup = topPick?.setup;
+  const topSetupTf = topPick?.tf ?? null;
 
   const watchPlans = detectPreEntryWatchPlans({
     symbol: input.symbol,
@@ -279,6 +324,7 @@ export function computeScreenerCoinRowPure(
     bestSetupDirection: topSetup ? topSetup.direction : null,
     bestSetupScore: topSetup ? topSetup.score : null,
     bestSetupFamily: topSetup ? (topSetup.family ?? "poi_rejection") : null,
+    bestSetupTimeframe: topSetupTf,
     watchPlanCount: watchPlans.length,
     nearestWatchDirection: nearestWatch ? nearestWatch.direction : null,
     nearestWatchDistancePct: nearestWatch ? nearestWatch.distancePct : null,

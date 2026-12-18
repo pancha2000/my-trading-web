@@ -528,6 +528,8 @@ describe("Phase 10 Self-Service Bot Keys, Strict A+ Signal Gate, bot_events & /a
         btcIntradayWarningActive: false,
         dailySignalCount: 0,
         maxDailySignals: 4,
+        allowedTimeframes: ["4h"],
+        requireKillZone: false,
       })
     ).toBeNull();
 
@@ -539,6 +541,8 @@ describe("Phase 10 Self-Service Bot Keys, Strict A+ Signal Gate, bot_events & /a
         btcIntradayWarningActive: true,
         dailySignalCount: 0,
         maxDailySignals: 4,
+        allowedTimeframes: ["4h"],
+        requireKillZone: false,
       })
     ).toBeNull();
 
@@ -555,6 +559,8 @@ describe("Phase 10 Self-Service Bot Keys, Strict A+ Signal Gate, bot_events & /a
         btcIntradayWarningActive: false,
         dailySignalCount: 0,
         maxDailySignals: 4,
+        allowedTimeframes: ["4h"],
+        requireKillZone: false,
       })
     ).toBeNull();
 
@@ -566,6 +572,8 @@ describe("Phase 10 Self-Service Bot Keys, Strict A+ Signal Gate, bot_events & /a
         btcIntradayWarningActive: false,
         dailySignalCount: 4,
         maxDailySignals: 4,
+        allowedTimeframes: ["4h"],
+        requireKillZone: false,
       })
     ).toBeNull();
 
@@ -576,6 +584,8 @@ describe("Phase 10 Self-Service Bot Keys, Strict A+ Signal Gate, bot_events & /a
       btcIntradayWarningActive: false,
       dailySignalCount: 1,
       maxDailySignals: 4,
+      allowedTimeframes: ["4h"],
+      requireKillZone: false,
     });
     expect(winner?.symbol).toBe("ETHUSDT");
 

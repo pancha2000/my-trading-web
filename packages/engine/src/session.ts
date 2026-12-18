@@ -47,6 +47,7 @@ import {
   type StructureLabel,
   type SwingPoint,
   type TradeSetup,
+  type TradeSetupDerivativesContext,
   type TrendDirection,
   type Trendline,
   type VolumeProfileResult,
@@ -75,6 +76,7 @@ export class IncrementalEngineSession {
   private candles: Candle[] = [];
   private config: EngineConfig = DEFAULT_ENGINE_CONFIG;
   private htfContext: TradeSetupHtfContext | undefined;
+  private derivatives: TradeSetupDerivativesContext | undefined;
   private hasState = false;
 
   private atr: number[] = [];
@@ -140,12 +142,14 @@ export class IncrementalEngineSession {
   reset(
     candles: readonly Candle[],
     config: EngineConfig = this.config,
-    htfContext: TradeSetupHtfContext | undefined = this.htfContext
+    htfContext: TradeSetupHtfContext | undefined = this.htfContext,
+    derivatives: TradeSetupDerivativesContext | undefined = this.derivatives
   ): AnalysisResult {
     const startIdx = Math.max(0, candles.length - this.maxCandles);
     this.candles = candles.slice(startIdx);
     this.config = config;
     this.htfContext = htfContext;
+    this.derivatives = derivatives;
 
     this.atr = computeAtr(this.candles, ATR_PERIOD);
     this.initialTrSum = 0;
@@ -247,17 +251,24 @@ export class IncrementalEngineSession {
    */
   reconfig(
     config: EngineConfig,
-    htfContext: TradeSetupHtfContext | undefined = this.htfContext
+    htfContext: TradeSetupHtfContext | undefined = this.htfContext,
+    derivatives: TradeSetupDerivativesContext | undefined = this.derivatives
   ): AnalysisResult {
     if (!this.hasState) {
-      return this.reset(this.candles, config, htfContext);
+      return this.reset(this.candles, config, htfContext, derivatives);
     }
 
     const prev = this.config;
     const prevHtf = this.htfContext;
+    const prevDerivatives = this.derivatives;
     this.config = config;
     this.htfContext = htfContext;
+    this.derivatives = derivatives;
     const htfChanged = !htfContextsEqual(prevHtf, htfContext);
+    const derivativesChanged = !derivativesContextsEqual(
+      prevDerivatives,
+      derivatives
+    );
 
     const internalSwingChanged = config.internalSwingN !== prev.internalSwingN;
     const majorSwingChanged = config.majorSwingN !== prev.majorSwingN;
@@ -460,7 +471,14 @@ export class IncrementalEngineSession {
         config.newsBlackoutWindowsUtc,
         prev.newsBlackoutWindowsUtc
       ) ||
-      config.newsBlackoutMinutes !== prev.newsBlackoutMinutes;
+      config.newsBlackoutMinutes !== prev.newsBlackoutMinutes ||
+      config.setupCrowdingFilter !== prev.setupCrowdingFilter ||
+      config.setupCrowdingFundingWindowDays !==
+        prev.setupCrowdingFundingWindowDays ||
+      config.setupCrowdingFundingHighPct !== prev.setupCrowdingFundingHighPct ||
+      config.setupCrowdingFundingLowPct !== prev.setupCrowdingFundingLowPct ||
+      config.setupCrowdingOiMode !== prev.setupCrowdingOiMode ||
+      config.setupCrowdingOiLookbackBars !== prev.setupCrowdingOiLookbackBars;
     if (
       internalSwingChanged ||
       majorSwingChanged ||
@@ -472,7 +490,8 @@ export class IncrementalEngineSession {
       orderFlowChanged ||
       vpChanged ||
       setupFlagsChanged ||
-      htfChanged
+      htfChanged ||
+      derivativesChanged
     ) {
       this.tradeSetups = this.computeTradeSetups();
     }
@@ -642,7 +661,13 @@ export class IncrementalEngineSession {
   }
 
   setHtfContext(htfContext: TradeSetupHtfContext | undefined): AnalysisResult {
-    return this.reconfig(this.config, htfContext);
+    return this.reconfig(this.config, htfContext, this.derivatives);
+  }
+
+  setDerivatives(
+    derivatives: TradeSetupDerivativesContext | undefined
+  ): AnalysisResult {
+    return this.reconfig(this.config, this.htfContext, derivatives);
   }
 
   private computeTradeSetups(): TradeSetup[] {
@@ -671,6 +696,9 @@ export class IncrementalEngineSession {
         displacements: this.displacements,
         srZones: this.srZones,
         orderFlow: this.orderFlow,
+        ...(this.derivatives !== undefined
+          ? { derivatives: this.derivatives }
+          : {}),
       },
       this.htfContext
         ? { ...this.config, htfContext: this.htfContext }
@@ -821,6 +849,12 @@ function configsEqual(a: EngineConfig, b: EngineConfig): boolean {
     a.setupShockBlackoutBars === b.setupShockBlackoutBars &&
     numberArraysEqual(a.newsBlackoutWindowsUtc, b.newsBlackoutWindowsUtc) &&
     a.newsBlackoutMinutes === b.newsBlackoutMinutes &&
+    a.setupCrowdingFilter === b.setupCrowdingFilter &&
+    a.setupCrowdingFundingWindowDays === b.setupCrowdingFundingWindowDays &&
+    a.setupCrowdingFundingHighPct === b.setupCrowdingFundingHighPct &&
+    a.setupCrowdingFundingLowPct === b.setupCrowdingFundingLowPct &&
+    a.setupCrowdingOiMode === b.setupCrowdingOiMode &&
+    a.setupCrowdingOiLookbackBars === b.setupCrowdingOiLookbackBars &&
     a.vpLookbackCandles === b.vpLookbackCandles &&
     a.vpBins === b.vpBins &&
     a.shockAtrMultiple === b.shockAtrMultiple &&
@@ -851,4 +885,16 @@ function htfContextsEqual(
     }
   }
   return true;
+}
+
+function derivativesContextsEqual(
+  a: TradeSetupDerivativesContext | undefined,
+  b: TradeSetupDerivativesContext | undefined
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.fundingRates === b.fundingRates &&
+    a.openInterestHist === b.openInterestHist
+  );
 }

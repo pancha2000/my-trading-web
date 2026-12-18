@@ -30,14 +30,18 @@ import {
   type AnalysisResult,
   type Candle,
   type EngineConfig,
+  type HistoricalOpenInterestPoint,
   type SetupGrade,
   type TradeConfirmEntryMode,
+  type TradeCrowdingFilterMode,
+  type TradeCrowdingOiMode,
   type TradeDirection,
   type TradeEntryMode,
   type TradeExitMode,
   type TradeHtfMode,
   type TradeRegimeFilterMode,
   type TradeSetup,
+  type TradeSetupDerivativesContext,
   type TradeSetupFamily,
   type TradeSetupFunnel,
   type TradeSetupStatus,
@@ -143,6 +147,13 @@ export interface BacktestParams {
   readonly shockBlackoutBars?: number;
   readonly newsBlackoutWindowsUtc?: readonly number[];
   readonly newsBlackoutMinutes?: number;
+  readonly crowdingFilter?: TradeCrowdingFilterMode;
+  readonly crowdingFundingWindowDays?: number;
+  readonly crowdingFundingHighPct?: number;
+  readonly crowdingFundingLowPct?: number;
+  readonly crowdingOiMode?: TradeCrowdingOiMode;
+  readonly crowdingOiLookbackBars?: number;
+  readonly openInterestHist?: readonly HistoricalOpenInterestPoint[];
   readonly feeRatePerSide?: number;
   readonly slippageRatePerSide?: number;
   readonly stopSlippageMultiplier?: number;
@@ -302,6 +313,7 @@ export interface BacktestSuiteOptions {
   readonly minTrainTrades?: number;
   readonly minTestTrades?: number;
   readonly fundingRates?: readonly HistoricalFundingRate[];
+  readonly openInterestHist?: readonly HistoricalOpenInterestPoint[];
 }
 
 export interface BacktestSuiteResult {
@@ -385,7 +397,8 @@ export function prepareBacktestContext(
   candles: readonly Candle[],
   baseConfig: EngineConfig = DEFAULT_ENGINE_CONFIG,
   nyTimeResolver: NyTimeResolver = createIntlNyTimeResolver(),
-  htfSeries: readonly HtfCandleSeriesInput[] = []
+  htfSeries: readonly HtfCandleSeriesInput[] = [],
+  derivatives?: TradeSetupDerivativesContext
 ): PreparedBacktestContext {
   const atr = computeAtr(candles, 14);
   const internalSwings = detectSwings(
@@ -485,6 +498,7 @@ export function prepareBacktestContext(
       displacements,
       srZones,
       orderFlow,
+      ...(derivatives !== undefined ? { derivatives } : {}),
     },
     htfInputs,
   };
@@ -938,6 +952,21 @@ export function evaluateBacktestParams(
   params: BacktestParams
 ): BacktestRunResult {
   const effectiveHtfMode: TradeHtfMode = params.htfMode;
+  const mergedFundingRates =
+    params.fundingRates ?? context.inputs.derivatives?.fundingRates;
+  const mergedOpenInterest =
+    params.openInterestHist ?? context.inputs.derivatives?.openInterestHist;
+  const crowdingDerivatives: TradeSetupDerivativesContext | undefined =
+    mergedFundingRates !== undefined || mergedOpenInterest !== undefined
+      ? {
+          ...(mergedFundingRates !== undefined
+            ? { fundingRates: mergedFundingRates }
+            : {}),
+          ...(mergedOpenInterest !== undefined
+            ? { openInterestHist: mergedOpenInterest }
+            : {}),
+        }
+      : undefined;
   const detection = detectTradeSetupsWithDiagnostics(context.inputs, {
     setupStrictMode: params.strictMode,
     setupExitMode: params.exitMode,
@@ -995,6 +1024,15 @@ export function evaluateBacktestParams(
     setupShockBlackoutBars: params.shockBlackoutBars,
     newsBlackoutWindowsUtc: params.newsBlackoutWindowsUtc,
     newsBlackoutMinutes: params.newsBlackoutMinutes,
+    setupCrowdingFilter: params.crowdingFilter,
+    setupCrowdingFundingWindowDays: params.crowdingFundingWindowDays,
+    setupCrowdingFundingHighPct: params.crowdingFundingHighPct,
+    setupCrowdingFundingLowPct: params.crowdingFundingLowPct,
+    setupCrowdingOiMode: params.crowdingOiMode,
+    setupCrowdingOiLookbackBars: params.crowdingOiLookbackBars,
+    ...(crowdingDerivatives !== undefined
+      ? { derivatives: crowdingDerivatives }
+      : {}),
     htfContext: {
       overlays: context.htfInputs,
       enabled: context.htfInputs.length > 0,
@@ -1115,6 +1153,20 @@ export function runBacktest(
       params.newsBlackoutWindowsUtc ?? baseConfig.newsBlackoutWindowsUtc,
     newsBlackoutMinutes:
       params.newsBlackoutMinutes ?? baseConfig.newsBlackoutMinutes,
+    crowdingFilter: params.crowdingFilter ?? baseConfig.setupCrowdingFilter,
+    crowdingFundingWindowDays:
+      params.crowdingFundingWindowDays ??
+      baseConfig.setupCrowdingFundingWindowDays,
+    crowdingFundingHighPct:
+      params.crowdingFundingHighPct ?? baseConfig.setupCrowdingFundingHighPct,
+    crowdingFundingLowPct:
+      params.crowdingFundingLowPct ?? baseConfig.setupCrowdingFundingLowPct,
+    crowdingOiMode: params.crowdingOiMode ?? baseConfig.setupCrowdingOiMode,
+    crowdingOiLookbackBars:
+      params.crowdingOiLookbackBars ?? baseConfig.setupCrowdingOiLookbackBars,
+    ...(params.openInterestHist !== undefined
+      ? { openInterestHist: params.openInterestHist }
+      : {}),
     feeRatePerSide: params.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE,
     slippageRatePerSide:
       params.slippageRatePerSide ?? getDefaultSlippageForSymbol(params.symbol),
@@ -1266,6 +1318,23 @@ function buildSweepGrid(
   const newsBlackoutMinutes =
     options.baselineParams?.newsBlackoutMinutes ??
     baseConfig.newsBlackoutMinutes;
+  const crowdingFilter =
+    options.baselineParams?.crowdingFilter ?? baseConfig.setupCrowdingFilter;
+  const crowdingFundingWindowDays =
+    options.baselineParams?.crowdingFundingWindowDays ??
+    baseConfig.setupCrowdingFundingWindowDays;
+  const crowdingFundingHighPct =
+    options.baselineParams?.crowdingFundingHighPct ??
+    baseConfig.setupCrowdingFundingHighPct;
+  const crowdingFundingLowPct =
+    options.baselineParams?.crowdingFundingLowPct ??
+    baseConfig.setupCrowdingFundingLowPct;
+  const crowdingOiMode =
+    options.baselineParams?.crowdingOiMode ?? baseConfig.setupCrowdingOiMode;
+  const crowdingOiLookbackBars =
+    options.baselineParams?.crowdingOiLookbackBars ??
+    baseConfig.setupCrowdingOiLookbackBars;
+  const openInterestHist = options.baselineParams?.openInterestHist;
   const feeRatePerSide =
     options.baselineParams?.feeRatePerSide ?? DEFAULT_FEE_RATE_PER_SIDE;
   const slippageRatePerSide =
@@ -1335,6 +1404,13 @@ function buildSweepGrid(
                 shockBlackoutBars,
                 newsBlackoutWindowsUtc,
                 newsBlackoutMinutes,
+                crowdingFilter,
+                crowdingFundingWindowDays,
+                crowdingFundingHighPct,
+                crowdingFundingLowPct,
+                crowdingOiMode,
+                crowdingOiLookbackBars,
+                ...(openInterestHist !== undefined ? { openInterestHist } : {}),
                 feeRatePerSide,
                 slippageRatePerSide,
                 stopSlippageMultiplier,
@@ -1396,6 +1472,7 @@ export interface RollingWalkForwardOptions {
   readonly minTrainTrades?: number;
   readonly minTestTrades?: number;
   readonly fundingRates?: readonly HistoricalFundingRate[];
+  readonly openInterestHist?: readonly HistoricalOpenInterestPoint[];
 }
 
 /**
@@ -1425,6 +1502,15 @@ export function evaluateRollingWalkForward(
   );
   const fundingRates =
     options.baselineParams?.fundingRates ?? options.fundingRates;
+  const openInterestHist =
+    options.baselineParams?.openInterestHist ?? options.openInterestHist;
+  const wfDerivatives: TradeSetupDerivativesContext | undefined =
+    fundingRates !== undefined || openInterestHist !== undefined
+      ? {
+          ...(fundingRates !== undefined ? { fundingRates } : {}),
+          ...(openInterestHist !== undefined ? { openInterestHist } : {}),
+        }
+      : undefined;
 
   const grid: readonly BacktestParams[] =
     options.paramGrid && options.paramGrid.length > 0
@@ -1479,6 +1565,25 @@ export function evaluateRollingWalkForward(
             tpTradeThroughTick:
               options.baselineParams?.tpTradeThroughTick ??
               baseConfig.setupTpTradeThroughTick,
+            crowdingFilter:
+              options.baselineParams?.crowdingFilter ??
+              baseConfig.setupCrowdingFilter,
+            crowdingFundingWindowDays:
+              options.baselineParams?.crowdingFundingWindowDays ??
+              baseConfig.setupCrowdingFundingWindowDays,
+            crowdingFundingHighPct:
+              options.baselineParams?.crowdingFundingHighPct ??
+              baseConfig.setupCrowdingFundingHighPct,
+            crowdingFundingLowPct:
+              options.baselineParams?.crowdingFundingLowPct ??
+              baseConfig.setupCrowdingFundingLowPct,
+            crowdingOiMode:
+              options.baselineParams?.crowdingOiMode ??
+              baseConfig.setupCrowdingOiMode,
+            crowdingOiLookbackBars:
+              options.baselineParams?.crowdingOiLookbackBars ??
+              baseConfig.setupCrowdingOiLookbackBars,
+            ...(openInterestHist !== undefined ? { openInterestHist } : {}),
             feeRatePerSide:
               options.baselineParams?.feeRatePerSide ??
               DEFAULT_FEE_RATE_PER_SIDE,
@@ -1518,7 +1623,8 @@ export function evaluateRollingWalkForward(
       trainSlice,
       baseConfig,
       nyResolver,
-      htfSeries
+      htfSeries,
+      wfDerivatives
     );
     const trainRows: BacktestSweepRow[] = grid.map((p) => ({
       params: p,
@@ -1531,7 +1637,8 @@ export function evaluateRollingWalkForward(
       testSlice,
       baseConfig,
       nyResolver,
-      htfSeries
+      htfSeries,
+      wfDerivatives
     );
     const testRes = evaluateBacktestParams(testCtx, bestTrain.params);
     allOosSetups.push(...testRes.setups);
@@ -1725,6 +1832,15 @@ export function runBacktestSuite(
   );
   const fundingRates =
     options.baselineParams?.fundingRates ?? options.fundingRates;
+  const openInterestHist =
+    options.baselineParams?.openInterestHist ?? options.openInterestHist;
+  const wfDerivatives: TradeSetupDerivativesContext | undefined =
+    fundingRates !== undefined || openInterestHist !== undefined
+      ? {
+          ...(fundingRates !== undefined ? { fundingRates } : {}),
+          ...(openInterestHist !== undefined ? { openInterestHist } : {}),
+        }
+      : undefined;
 
   const baseParams: BacktestParams = {
     ...(options.symbol !== undefined ? { symbol: options.symbol } : {}),
@@ -1814,7 +1930,8 @@ export function runBacktestSuite(
     candles,
     baseConfig,
     nyResolver,
-    htfSeries
+    htfSeries,
+    wfDerivatives
   );
   const dcaOff = evaluateBacktestParams(fullContext, {
     ...baseParams,

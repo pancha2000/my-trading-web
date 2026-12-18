@@ -5,6 +5,7 @@ import {
   DEFAULT_ENGINE_CONFIG,
   detectSessions,
   IncrementalEngineSession,
+  isTimestampInKillZone,
   selectSessionLevels,
   selectSessionSweeps,
   type Candle,
@@ -117,6 +118,17 @@ describe("sessions and NY kill zones", () => {
     expect(mar10LondonClose?.endTime).toBe(
       Date.parse("2025-03-10T15:00:00Z") / 1000
     );
+
+    // Causal timestamp Kill Zone lookup (EDT vs non-KZ NY afternoon)
+    expect(
+      isTimestampInKillZone(Date.parse("2025-03-10T06:30:00Z") / 1000, resolver)
+    ).toMatchObject({ inKillZone: true, kind: "londonKz" });
+    expect(
+      isTimestampInKillZone(Date.parse("2025-03-10T11:30:00Z") / 1000, resolver)
+    ).toMatchObject({ inKillZone: true, kind: "nyAmKz" });
+    expect(
+      isTimestampInKillZone(Date.parse("2025-03-10T18:00:00Z") / 1000, resolver)
+    ).toEqual({ inKillZone: false, kind: null, label: null });
 
     // Fall-back: 2025-11-02 02:00 EDT -> 01:00 EST (at 06:00 UTC)
     const fallWindow = makeHourlySeries("2025-11-01T00:00:00Z", 48);
